@@ -1359,7 +1359,7 @@ class Logo(QWidget):
     soft glow of the brand gradient, like the Start button while a batch runs."""
 
     clicked = Signal()
-    secret = Signal()  # Shift + click: the pond (an easter egg)
+    secret = Signal()  # Shift + click: the aquarium (an easter egg)
     ICON, GLOW = 36, 9  # the icon's size, and the room kept around it for the glow
 
     def __init__(self) -> None:

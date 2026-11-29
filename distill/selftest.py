@@ -13,7 +13,7 @@ from . import constants
 
 BUNDLED_PACKAGES = ("py7zr", "libtorrent", "mutagen")  # PyInstaller can't see all these need: a packaged build without one is broken
 SEVENZIP_BACKENDS = ("bcj", "pyppmd", "pyzstd", "inflate64", "brotli", "Cryptodome", "multivolumefile", "texttable", "psutil")
-CATALOGS = ("emulators.json", "recomps.json")
+CATALOGS = ("emulators.json", "recomps.json", "recomp_sources.json")
 
 
 class Report:

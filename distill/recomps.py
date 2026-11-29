@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import html as html_lib
 
+import filecmp
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -35,9 +37,9 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable
 
 from . import apikeys, lbthrottle
@@ -143,6 +145,27 @@ class Recomp:
     updated: str = ""  # date of the last commit (YYYY-MM-DD), when the source says
     score: float = 0.0  # the source's own quality score, used to pick one project per game
     others: tuple[tuple[str, str], ...] = ()  # (name, repo) of other projects for the same game that curation folded in
+    ai: str = ""  # what the project says about AI in its code: "none", "assisted" or "generated" ("" = it doesn't say, or nobody asked)
+    ai_note: str = ""  # the project's own words on it
+    latest: str = ""  # the newest stable release tag the catalog knows (a hint: GitHub has the last word), "" = not known
+    latest_at: str = ""  # the date of that release (YYYY-MM-DD)
+    host: str = ""  # where a project that isn't on GitHub lives: its site's https address ("https://git.magicbean.dev"); "" = GitHub
+    completeness: str = ""  # how far along the project says it is: "playable", "mostly", "partial" or "wip" ("" = it doesn't say)
+    completeness_note: str = ""  # the project's own words on it
+    deck: str = ""  # what it says about the Steam Deck: "verified", "works" or "mentioned" ("" = nothing)
+    deck_note: str = ""
+    features: tuple[tuple[str, str], ...] = ()  # (kind, the project's own words) for what it offers: kinds in FEATURE_LABELS
+    uploaded_by: str = ""  # who put its release files up: "owner", "bot", "regular" (a regular contributor) or "other"
+    uploaders: tuple[str, ...] = ()
+    license: str = ""
+    owner_since: str = ""  # when the owner's account was made (YYYY-MM-DD)
+    scanned_at: str = ""  # when its downloads were last scanned for malware, and nothing was found (YYYY-MM-DD)
+    downloads: int = 0  # how many times its releases have been downloaded
+    takedown: bool = False  # Decomp Buddy says its host took it down
+    archived: bool = False  # its owner archived it: no more builds
+    listed: str = ""  # when Decomp Buddy first listed it (YYYY-MM-DD)
+    delisted: bool = False  # installed here, but no longer in any list Distill reads (see build_catalog)
+    folded: tuple["Recomp", ...] = ()  # the other projects for this game that curation put behind this one (see `others`, which names them)
 
 
 def _tuple(v) -> tuple:
@@ -150,6 +173,9 @@ def _tuple(v) -> tuple:
 
 
 def _recomp(d: dict) -> Recomp:
+    host = forge_base(str(d.get("host") or ""))
+    if d.get("host") and not host:
+        raise KeyError("host")  # a site Distill won't contact: the entry is skipped, not quietly read as a GitHub project of the same name
     r = d.get("rom") or {}
     rom = RomSpec(tuple(s.lower() for s in _tuple(r.get("sha1"))), tuple(s.lower().zfill(8) for s in _tuple(r.get("crc32"))),
                   tuple(tuple(w.lower() for w in (n.split() if isinstance(n, str) else n)) for n in _tuple(r.get("names"))),
@@ -159,7 +185,7 @@ def _recomp(d: dict) -> Recomp:
         description=d.get("description", ""), tags=_tuple(d.get("tags")), website=d.get("website", ""),
         discord=d.get("discord", ""), cover=d.get("cover", ""), cover_path=d.get("cover_path", ""),
         launchbox_id=str(d.get("launchbox_id", "")), asset=dict(d.get("asset") or {}), exe=d.get("exe", ""), rom=rom,
-        platforms=_tuple(d.get("platforms")) or ("windows", "linux", "macos"), setup=d.get("setup", ""))
+        platforms=_tuple(d.get("platforms")) or ("windows", "linux", "macos"), setup=d.get("setup", ""), host=host)
 
 
 def load_catalog(paths: Iterable[Path] | None = None) -> list[Recomp]:
@@ -198,12 +224,56 @@ def parse_repo(text: str) -> str:
     return f"{owner}/{name}"
 
 
+_HOST_LIKE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.IGNORECASE)
+_PAGE_WORDS = {"releases", "tags", "issues", "merge_requests", "pulls", "tree", "blob", "commits", "wikis", "src", "raw", "actions", "packages"}
+_PROJECT_HELP = "Enter a GitHub address like github.com/owner/name (or owner/name), or a project on another site like https://git.example.com/owner/name."
+
+
+def parse_project(text: str) -> tuple[str, str]:
+    """(host, 'owner/name') from what the person typed: a GitHub address or the short form (host ''), or the address of a project on
+    another site, GitLab or a Forgejo/Gitea server of its own (host is that site's https address). A page of the project (its
+    releases, an issue) is fine: the address is cut back to the project. Anything else is an error in plain words."""
+    t = (text or "").strip()
+    gh = re.match(r"^(?:https?://)?(?:www\.)?github\.com/(.*)$", t, re.IGNORECASE)
+    scheme = re.match(r"^([a-z][a-z0-9+.-]*)://", t, re.IGNORECASE)
+    parts = [p for p in t.split("?")[0].split("#")[0].split("/") if p]
+    # (owner/name is two parts, so a name that looks like a site followed by two more parts is an address without its https://)
+    bare = not scheme and len(parts) >= 3 and bool(_HOST_LIKE.fullmatch(parts[0]))
+    if gh or not (scheme or bare):
+        try:
+            return "", parse_repo(gh.group(1) if gh else t)
+        except RecompError as exc:
+            raise RecompError(_PROJECT_HELP if "Enter a GitHub address" in str(exc) else str(exc)) from exc
+    url = t if scheme else "https://" + t
+    base = forge_base(url)
+    if not base:
+        if scheme and scheme.group(1).lower() != "https":
+            raise RecompError("Only https:// addresses can be added.")
+        raise RecompError("Distill can only use a public https:// site (not an address made of numbers or one on your own network).")
+    segs = [urllib.parse.unquote(p) for p in urllib.parse.urlsplit(url).path.split("/") if p]
+    if "-" in segs:  # GitLab's own marker between a project and its pages
+        segs = segs[:segs.index("-")]
+    else:
+        for i, seg in enumerate(segs):
+            if i >= 2 and seg in _PAGE_WORDS:
+                segs = segs[:i]
+                break
+    if forge_kind(base) != "gitlab":
+        segs = segs[:2]  # (Forgejo and Gitea have no sub-groups)
+    if segs:
+        segs[-1] = re.sub(r"\.git$", "", segs[-1])
+    if len(segs) < 2 or not all(re.fullmatch(r"[\w.-]+", seg) for seg in segs):
+        raise RecompError(f"That doesn't look like a project address on {urllib.parse.urlsplit(base).hostname}. It should end in owner/name.")
+    return base, "/".join(segs)
+
+
 def is_custom(r: Recomp) -> bool:
     return r.source == CUSTOM_SOURCE
 
 
-def custom_id(repo: str) -> str:
-    return "custom-" + _slug(repo.replace("/", "-"))
+def custom_id(repo: str, host: str = "") -> str:
+    site = urllib.parse.urlsplit(host).hostname + "-" if host else ""  # (the same owner/name can exist on two sites)
+    return "custom-" + _slug(site + repo.replace("/", "-"))
 
 
 def read_user_entries() -> list[dict]:
@@ -253,11 +323,12 @@ def _phrases(text: str) -> list[str]:
 
 def custom_entry(repo: str, name: str, game: str, system: str, *, kind: str = "Static recompilation", description: str = "", website: str = "",
                  discord: str = "", platforms: Iterable[str] = (), setup: str = "", cover: str = "", asset: dict | None = None, exe: str = "",
-                 rom_names: str = "", rom_exts: str = "", rom_sha1: str = "", rom_note: str = "", rid: str = "") -> dict:
+                 rom_names: str = "", rom_exts: str = "", rom_sha1: str = "", rom_note: str = "", rid: str = "", host: str = "") -> dict:
     """One entry for the player's own file, checked. Raises RecompError in plain words for anything that would make a broken entry.
     `rom_names` is phrases separated by ';' or newlines (each phrase's words must all appear in a dump's name); `rom_exts` and
-    `rom_sha1` are lists separated by spaces or commas."""
-    repo = parse_repo(repo)
+    `rom_sha1` are lists separated by spaces or commas. `repo` is a project address (see parse_project), so a project on GitLab or its own
+    Forgejo can be given as its address; `host` names the site when `repo` is only owner/name."""
+    host, repo = parse_project(f"{host.rstrip('/')}/{repo}" if host else repo)
     name, game, system = name.strip(), game.strip(), system.strip()
     if not name:
         raise RecompError("Give the project a name.")
@@ -281,7 +352,7 @@ def custom_entry(repo: str, name: str, game: str, system: str, *, kind: str = "S
     exts = [("." + e.lstrip(".")).lower() for e in re.split(r"[\s,;]+", rom_exts.strip()) if e.strip(".")]
     rom = {k: v for k, v in (("names", [n.split() for n in _phrases(rom_names) if n.split()]), ("exts", exts), ("sha1", sha1),
                              ("note", rom_note.strip())) if v}
-    entry = {"id": rid or custom_id(repo), "name": name, "game": game, "system": system, "repo": repo,
+    entry = {"id": rid or custom_id(repo, host), "name": name, "game": game, "system": system, "repo": repo, "host": host,
              "description": description.strip(), "tags": [CUSTOM_KINDS[kind]] if kind in CUSTOM_KINDS else [],
              "website": website.strip(), "discord": discord.strip(), "cover": cover.strip(),
              "platforms": list(plats) if set(plats) != set(PLATFORM_NAMES) else [], "setup": setup.strip(),
@@ -325,6 +396,7 @@ def guess_system(topics: Iterable[str], description: str) -> str:
 class RepoReport:
     """What Distill could see about a repository before it is added to the player's own list."""
     repo: str
+    host: str = ""  # the site a project that isn't on GitHub lives on ("" = GitHub)
     error: str = ""
     name: str = ""
     game: str = ""
@@ -354,10 +426,12 @@ def inspect_repo(text: str, store: Store | None = None) -> RepoReport:
     """Look at a repository for the Add recomp window: what it says it is, how active it is, and which of this app's platforms it
     publishes a download for. Never raises: a problem comes back in `error`. Nothing is saved or downloaded."""
     try:
-        repo = parse_repo(text)
+        host, repo = parse_project(text)
     except RecompError as exc:
         return RepoReport(repo=str(text), error=str(exc))
-    rep = RepoReport(repo=repo)
+    rep = RepoReport(repo=repo, host=host)
+    if host:
+        return _inspect_forge(rep, store)
     try:
         facts = json.loads(_get(f"https://api.github.com/repos/{repo}", store.token() if store else "", "application/vnd.github+json"))
     except urllib.error.HTTPError as exc:
@@ -382,7 +456,12 @@ def inspect_repo(text: str, store: Store | None = None) -> RepoReport:
     except RecompError as exc:
         rep.error = str(exc) if "rate-limiting" in str(exc) or "reach" in str(exc) else ""
         return rep  # no releases yet is not an error: a new project can be added before its first build
-    probe = Recomp("probe", rep.name or repo, rep.game, rep.system, rep.repo)
+    return _fill_downloads(rep, rels)
+
+
+def _fill_downloads(rep: RepoReport, rels: list[Release]) -> RepoReport:
+    """Which of this app's platforms the releases have a download for (the same test an install uses), and the newest release."""
+    probe = Recomp("probe", rep.name or rep.repo, rep.game, rep.system, rep.repo)
     for plat in PLATFORM_NAMES:
         found = choose_release(rels, probe, plat, "arm64" if plat == "macos" else "x64")
         if found:
@@ -392,6 +471,40 @@ def inspect_repo(text: str, store: Store | None = None) -> RepoReport:
         rep.release, rep.released = rels[0].tag, rels[0].published
         rep.prerelease_only = all(r.prerelease for r in rels)
     return rep
+
+
+def _inspect_forge(rep: RepoReport, store: Store | None) -> RepoReport:
+    """inspect_repo for a project on GitLab or a Forgejo/Gitea server: the same questions, asked of that site's own API. No login is sent."""
+    base, repo = rep.host, rep.repo
+    kind, site = forge_kind(base), urllib.parse.urlsplit(base).hostname
+    url = f"{base}/api/v4/projects/{urllib.parse.quote(repo, safe='')}" if kind == "gitlab" else f"{base}/api/v1/repos/{repo}"
+    try:
+        facts = json.loads(_get(url, accept="application/json"))
+    except urllib.error.HTTPError as exc:
+        rep.error = (f"That project doesn't exist on {site}, or it is private." if exc.code in (401, 403, 404) else
+                     f"{site} is rate-limiting this PC. Try again later." if exc.code == 429 else f"{site} answered {exc.code}.")
+        return rep
+    except (urllib.error.URLError, OSError, ValueError):
+        rep.error = f"Couldn't reach {site}."
+        return rep
+    if isinstance(facts, dict):
+        gitlab = kind == "gitlab"
+        rep.description = str(facts.get("description") or "").strip()
+        homepage = "" if gitlab else str(facts.get("website") or "").strip()  # (a GitLab project's own address is not a homepage)
+        rep.website = homepage if re.match(r"https://", homepage) else ""
+        rep.stars = int(facts.get("star_count" if gitlab else "stars_count") or 0)
+        rep.archived = bool(facts.get("archived"))
+        rep.pushed = str(facts.get("last_activity_at" if gitlab else "updated_at") or "")[:10]
+        topics = [str(t) for t in (facts.get("topics") or facts.get("tag_list") or [])]
+        rep.name = _pretty_name(str(facts.get("name") or repo.split("/")[-1]))
+        rep.kind, rep.system = guess_kind(topics, rep.description), guess_system(topics, rep.description)
+        rep.game = tidy_game(resolve_game(rep.name, rep.description, always=True))
+    try:
+        rels = forge_releases(base, repo, store, force=True)
+    except RecompError as exc:
+        rep.error = str(exc) if "rate-limiting" in str(exc) or "reach" in str(exc) else ""
+        return rep  # no releases yet is not an error: a new project can be added before its first build
+    return _fill_downloads(rep, rels)
 
 
 # ---- extra catalogs: community lists and GitHub topic search ---------------------------------------------------
@@ -589,11 +702,194 @@ def parse_decomp_games(data: dict, source: str = "") -> list[Recomp]:
     return out
 
 
+DECOMP_BUDDY_URL = "https://tanookistudios.com/decomp-buddy/catalog.json"
+DECOMP_BUDDY_LABEL = "Decomp Buddy"
+AI_LABELS = {"none": "No AI", "assisted": "AI-assisted", "generated": "Made with AI"}
+AI_MADE = ("assisted", "generated")  # what "hide AI-made" hides: a project that doesn't say is not hidden
+_BUDDY_SYSTEMS = {"pc (windows)": "PC", "ibm pc (ms-dos)": "DOS", "others": UNKNOWN_SYSTEM}  # its console names that systems.py doesn't know
+_PC_BUILDS = ("windows", "linux", "macos")  # the builds Distill can run; a port that is only for Android or a console isn't listed
+AI_NOTE_MAX = 300
+
+
+def is_decomp_buddy(data) -> bool:
+    """Decomp Buddy's catalog ({schema, generatedAt, count, sources: {...}, games: [{id, repoUrl, ...}]}). Told from the awesome-decomp
+    list, which also has a top-level "games", by the games' own `repoUrl` and the `sources` table."""
+    return (isinstance(data, dict) and isinstance(data.get("sources"), dict) and isinstance(data.get("games"), list)
+            and any(isinstance(g, dict) and "repoUrl" in g for g in data["games"][:20]))
+
+
+def _buddy_repo(g: dict) -> tuple[str, str]:
+    """(host, 'owner/name') of an entry: host is '' for GitHub, else the https address of the site it lives on (GitLab, a project's own
+    Forgejo). ('', '') when it is neither, or the site's address isn't one Distill will contact (see forge_base)."""
+    if str(g.get("host") or "github").lower() == "github":
+        repo = str(g.get("repo") or "").strip().strip("/")
+        return ("", repo) if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) else ("", "")
+    url = str(g.get("repoUrl") or "")
+    base = forge_base(url)
+    path = urllib.parse.urlsplit(url).path.strip("/").removesuffix(".git")
+    return (base, path) if base and re.fullmatch(r"[\w.-]+(?:/[\w.-]+)+", path) else ("", "")
+
+
+def release_core(tag: str) -> tuple[int, ...]:
+    """The version a release tag names ('v5.0.1-android.3' -> (5, 0, 1); 'windows-v1.9.8.6' -> (1, 9, 8, 6)), or () when it names none
+    ('rolling-pre-release'). Only the first dotted number counts, so a suffix on the tag can't make one build look newer than itself."""
+    m = re.search(r"\d+(?:\.\d+)*", tag or "")
+    return tuple(int(x) for x in m[0].split(".")) if m else ()
+
+
+def newer_by_number(installed: str, latest: str) -> bool:
+    """True only when both tags name a version and `latest` is plainly the higher. Unlike is_newer, a tag that is merely different
+    (a rolling or named release) says nothing: this is for the catalog's hint, which may be wrong about what Distill would install."""
+    a, b = release_core(installed), release_core(latest)
+    if not a or not b:
+        return False
+    n = max(len(a), len(b))
+    return b + (0,) * (n - len(b)) > a + (0,) * (n - len(a))
+
+
+COMPLETENESS_LABELS = {"playable": "Playable start to finish", "mostly": "Mostly playable", "partial": "Partly playable", "wip": "Not playable yet"}
+DECK_LABELS = {"verified": "Steam Deck verified", "works": "Works on Steam Deck", "mentioned": "Steam Deck: mentioned"}
+FEATURE_LABELS = {"fps60": "60 FPS+", "widescreen": "Widescreen", "hd": "HD", "mods": "Mods"}  # (the order the chips come in)
+UPLOADERS = ("owner", "bot", "regular", "other")
+NOTE_MAX = 200
+
+
+def _note(text, limit: int = NOTE_MAX) -> str:
+    """A project's own words, tidied onto one line and held to `limit`."""
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+def _buddy_facts(g: dict) -> dict:
+    """What one Decomp Buddy entry tells about its project, as Recomp field values ('' where it says nothing)."""
+    facts = g.get("facts") if isinstance(g.get("facts"), dict) else {}
+    ai = facts.get("aiUse") if facts.get("aiUse") in AI_LABELS else ""
+    note = " ".join(str(facts.get("aiQuote") or "").split()) if ai else ""
+    if len(note) > AI_NOTE_MAX:
+        note = note[:AI_NOTE_MAX - 3].rstrip() + "..."
+    stable = g.get("status") == "latest" and g.get("version")  # a pre-release isn't what Distill installs, so it isn't a hint
+    complete = facts.get("completeness") if facts.get("completeness") in COMPLETENESS_LABELS else ""
+    deck = facts.get("steamDeck") if facts.get("steamDeck") in DECK_LABELS else ""
+    offered = facts.get("features") if isinstance(facts.get("features"), dict) else {}
+    trust = g.get("trust") if isinstance(g.get("trust"), dict) else {}
+    scan = g.get("scan") if isinstance(g.get("scan"), dict) else {}
+    count = g.get("downloads")
+    return {"ai": ai, "ai_note": note, "latest": str(g.get("version")) if stable else "",
+            "latest_at": str(g.get("updatedAt") or "")[:10] if stable else "",
+            "completeness": complete, "completeness_note": _note(facts.get("completenessQuote")) if complete else "",
+            "deck": deck, "deck_note": _note(facts.get("deckQuote")) if deck else "",
+            "features": tuple((k, _note(offered[k])) for k in FEATURE_LABELS if isinstance(offered.get(k), str) and offered[k].strip()),
+            "uploaded_by": trust.get("uploadedBy") if trust.get("uploadedBy") in UPLOADERS else "",
+            "uploaders": tuple(str(u)[:40] for u in (trust.get("uploaders") if isinstance(trust.get("uploaders"), list) else []) if isinstance(u, str))[:3],
+            "license": _note(trust.get("license"), 60), "owner_since": str(trust.get("ownerSince") or "")[:10],
+            "scanned_at": str(scan.get("at") or "")[:10],
+            "downloads": count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0,
+            "takedown": bool(facts.get("takedown")), "archived": bool(facts.get("archived")), "listed": str(g.get("listedAt") or "")[:10]}
+
+
+def _buddy_prefer(g: dict) -> dict:
+    """What Decomp Buddy has measured itself, for a project another list only copied: it wins over a built-in list's figure. (Its stars and last
+    push are read from GitHub by the site; the builds are the release files it found, where the other list assumes all three.)"""
+    facts = g.get("facts") if isinstance(g.get("facts"), dict) else {}
+    stars = g.get("stars")
+    platforms = tuple(p for p in (str(x).lower() for x in g.get("platforms") or []) if p in _PC_BUILDS)
+    return {k: v for k, v in {"stars": stars if isinstance(stars, int) and not isinstance(stars, bool) and stars > 0 else 0,
+                              "updated": str(facts.get("pushedAt") or g.get("updatedAt") or "")[:10], "platforms": platforms}.items() if v}
+
+
+def buddy_facts(data) -> dict[str, dict]:
+    """repo_key -> what Decomp Buddy knows of it (AI use, newest stable release, how far along, the Steam Deck, who uploaded it, a malware scan...):
+    laid over projects from any list. Under "_prefer" are the figures it measures itself, which replace a built-in list's (see apply_buddy_facts)."""
+    out: dict[str, dict] = {}
+    if is_decomp_buddy(data):
+        count: dict[str, int] = {}
+        for g in data["games"]:
+            if isinstance(g, dict) and (hr := _buddy_repo(g))[1]:
+                key = f"{hr[0]}|{hr[1]}".lower()
+                count[key] = count.get(key, 0) + 1
+        for g in data["games"]:
+            if isinstance(g, dict) and (hr := _buddy_repo(g))[1]:
+                key = f"{hr[0]}|{hr[1]}".lower()
+                site = str(g.get("website") or "")
+                extra = {"_prefer": _buddy_prefer(g), "website": site if site.startswith("https://") else "",
+                         "description": " ".join(str(g.get("description") or "").split()) if count[key] == 1 else ""}  # (a repo of several games: no one line fits)
+                out.setdefault(key, {**_buddy_facts(g), **extra})
+    return out
+
+
+def known_to_buddy(r: Recomp) -> bool:
+    """True when Decomp Buddy has something to say about the project (it is listed there, scanned, or described): its entries carry more than any
+    other list gives, so among rivals for one game they come first."""
+    return bool(r.listed or r.scanned_at or r.uploaded_by or r.completeness or r.ai or r.latest)
+
+
+def apply_buddy_facts(entries: Iterable[Recomp], facts: dict[str, dict]) -> list[Recomp]:
+    """Lay what Decomp Buddy knows over projects from any list. What a list already says is kept, except for a project the built-in list (awesome-
+    decomp-games) gave: there Decomp Buddy's own figures win (stars, last push, the builds it really has), because it measures them and the
+    other list only copies them."""
+    out = []
+    for r in entries:
+        f = facts.get(repo_key(r))
+        if f:
+            fill = {k: v for k, v in f.items() if k != "_prefer" and v and not getattr(r, k)}
+            if r.source == DECOMP_GAMES_LABEL:
+                fill.update({k: v for k, v in (f.get("_prefer") or {}).items() if v != getattr(r, k)})
+            if fill:
+                r = replace(r, **fill)
+        if r.folded:  # (the projects behind it are listed projects too)
+            r = replace(r, folded=tuple(apply_buddy_facts(r.folded, facts)))
+        out.append(r)
+    return out
+
+
+def parse_decomp_buddy(data, source: str = "", github: bool = True) -> list[Recomp]:
+    """One project per repository, on GitHub or on another site (GitLab, a project's own Forgejo: `github=False` leaves the GitHub ones
+    out). Left out: archived or taken-down projects, ones with no release (nothing to install), and ports that only run on Android or
+    a console. A repository that ships several games is one project that says so.
+    The feed doesn't say what kind of project it is, so that is read from the project's name (and left as 'Other' when it says
+    nothing); it has no quality score, so curation ranks by stars."""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for g in data.get("games") or []:
+        if isinstance(g, dict) and (hr := _buddy_repo(g))[1] and (github or hr[0]):
+            groups.setdefault((hr[0], hr[1].lower()), []).append(g)
+    out = []
+    for entries in groups.values():
+        g = entries[0]
+        facts = g.get("facts") if isinstance(g.get("facts"), dict) else {}
+        if facts.get("archived") or facts.get("takedown") or g.get("status") == "none":
+            continue
+        platforms = tuple(p for p in (str(x).lower() for x in g.get("platforms") or []) if p in _PC_BUILDS)
+        if not platforms:
+            continue
+        host, repo = _buddy_repo(g)
+        name = str(g.get("project") or repo.split("/")[-1])
+        title = str(g.get("title") or name)
+        if title.lower().endswith(f"({name})".lower()):  # "Game (Project)": the project is named beside the game already
+            title = title[:-len(name) - 2].rstrip() or title
+        game = tidy_game(title)
+        console = str(g.get("console") or "")
+        system = _BUDDY_SYSTEMS.get(console.lower()) or _PLATFORM_ALIASES.get(console.lower()) or system_of_name(console) or console or UNKNOWN_SYSTEM
+        more = [tidy_game(str(e.get("title") or "")) for e in entries[1:] if e.get("title")]
+        about = str(g.get("description") or "").strip()
+        if more:
+            about = (about + " " if about else "") + "Also plays: " + ", ".join(more[:6]) + (" and more." if len(more) > 6 else ".")
+        kind = CUSTOM_KINDS.get(guess_kind((), f"{name} {repo}"), "")
+        site = str(g.get("website") or "")
+        words = tuple(sorted(_sig_words(game)))
+        out.append(Recomp(
+            id=_slug(f"{urllib.parse.urlsplit(host).hostname}/{repo}" if host else repo), name=name, game=game, system=system, repo=repo, description=about, tags=(kind,) if kind else (),
+            website=site if site.startswith("https://") else "", platforms=platforms, rom=RomSpec(names=(words,) if words else ()), source=source, host=host,
+            stars=int(g.get("stars") or 0), updated=str(facts.get("pushedAt") or g.get("updatedAt") or "")[:10], **_buddy_facts(g)))
+    return out
+
+
 def parse_catalog(data, source: str = "") -> list[Recomp]:
-    """Our own format ({"recomps": [...]} or a bare list), Quiver's ({"apps": [...]}) or awesome-decomp-games' ({"games": [...]}),
-    told apart by their shape."""
+    """Our own format ({"recomps": [...]} or a bare list), Quiver's ({"apps": [...]}), awesome-decomp-games' ({"games": [...]}) or
+    Decomp Buddy's, told apart by their shape."""
     if isinstance(data, dict) and "apps" in data:
         return parse_quiver_list(data, source)
+    if is_decomp_buddy(data):
+        return parse_decomp_buddy(data, source)  # (before the next test: its list is called "games" too)
     if isinstance(data, dict) and isinstance(data.get("games"), list):
         return parse_decomp_games(data, source)
     out = []
@@ -629,16 +925,54 @@ def _read_source(spec: str, force: bool) -> object | None:
             return json.loads(cache.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
+    check = _validators(cache) if cache.exists() else {}  # what the server said about the copy we hold: ask it whether that is still the one
+    ask = {"If-None-Match": check["etag"]} if check.get("etag") else {"If-Modified-Since": check["modified"]} if check.get("modified") else {}
     try:
-        raw = _get(spec, timeout=20)
+        raw = _get(spec, timeout=20, **({"headers": ask} if ask else {}))
         data = json.loads(raw)
         cache.write_bytes(raw)
+        _keep_validators(cache, getattr(_LAST, "headers", None))
         return data
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:  # "not modified": the copy we hold is current, so nothing was downloaded; it is good for another few hours
+            try:
+                data = json.loads(cache.read_text(encoding="utf-8"))
+                os.utime(cache, None)
+                return data
+            except (OSError, ValueError):
+                pass
+        return _stale_source(cache)
     except (urllib.error.URLError, OSError, ValueError):
-        try:
-            return json.loads(cache.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
+        return _stale_source(cache)
+
+
+def _stale_source(cache: Path) -> object | None:
+    try:
+        return json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _validators(cache: Path) -> dict[str, str]:
+    """The ETag and Last-Modified the server gave for the cached copy (kept beside it), or {}."""
+    try:
+        data = json.loads(cache.with_name(cache.name + ".check").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if k in ("etag", "modified") and isinstance(v, str) and v} if isinstance(data, dict) else {}
+
+
+def _keep_validators(cache: Path, headers) -> None:
+    """Remember what the server said identifies the copy just saved (nothing when it said nothing: the next refresh then downloads it)."""
+    mine = cache.with_name(cache.name + ".check")
+    got = {"etag": str(headers.get("ETag") or ""), "modified": str(headers.get("Last-Modified") or "")} if headers is not None else {}
+    try:
+        if any(got.values()):
+            mine.write_text(json.dumps(got), encoding="utf-8")
+        else:
+            mine.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def fetch_source(spec: str, force: bool = False, _depth: int = 0) -> list[Recomp]:
@@ -647,7 +981,7 @@ def fetch_source(spec: str, force: bool = False, _depth: int = 0) -> list[Recomp
     data = _read_source(spec, force)
     if data is None:
         return []
-    label = (data.get("name") if isinstance(data, dict) else "") or (DECOMP_GAMES_LABEL if isinstance(data, dict) and "games" in data else "") or Path(urllib.parse.urlparse(spec).path).stem or spec
+    label = (data.get("name") if isinstance(data, dict) else "") or (DECOMP_BUDDY_LABEL if is_decomp_buddy(data) else "") or (DECOMP_GAMES_LABEL if isinstance(data, dict) and "games" in data else "") or Path(urllib.parse.urlparse(spec).path).stem or spec
     if isinstance(data, dict) and isinstance(data.get("lists"), list) and _depth < 1:
         out: list[Recomp] = []
         for item in data["lists"][:30]:
@@ -723,7 +1057,8 @@ def curate(entries: Iterable[Recomp], now: float | None = None) -> list[Recomp]:
             out.append(r)
             continue
         age = _days_since(r.updated, now)
-        active = age is not None and age <= ACTIVE_DAYS and r.stars >= ACTIVE_MIN_STARS
+        unrated = bool(r.host) and r.stars == 0  # a site that gives no star count: 0 means "not known", not "nobody likes it"
+        active = age is not None and age <= ACTIVE_DAYS and (r.stars >= ACTIVE_MIN_STARS or unrated)
         if active:
             out.append(r)
         elif r.stars >= POPULAR_STARS:
@@ -731,12 +1066,17 @@ def curate(entries: Iterable[Recomp], now: float | None = None) -> list[Recomp]:
     return out
 
 
-def _game_key(r: Recomp) -> tuple[str, str]:
-    return "".join(sorted(_sig_words(r.game))), r.system.casefold()
+def _game_key(r: Recomp) -> tuple[str, str, str]:
+    """What makes two projects rivals for one slot in the catalog: the same game on the same system, on the same site. A project on
+    another site (GitLab, its own Forgejo) is never folded under a GitHub one, or the other way round: finding those is what the extra
+    sources are for, and there are few enough that they don't crowd the list."""
+    return "".join(sorted(_sig_words(r.game))), r.system.casefold(), r.host
 
 
 def _rank(r: Recomp) -> tuple:
-    return (r.score, r.stars, r.updated)
+    # A project Decomp Buddy knows comes before one it doesn't (its entries say more: how far along, the Steam Deck, who uploaded it, a malware
+    # scan), then by the list's own score and the stars. (downloads: a site with no star count still has a measure of who uses it)
+    return (known_to_buddy(r), r.score, r.stars, r.downloads, r.updated)
 
 
 PRIOR_STARS = 100  # how many stars a project needs before its own score counts as much as the catalog-wide average
@@ -756,48 +1096,96 @@ def weighted_scores(catalog: Iterable[Recomp], prior: int = PRIOR_STARS) -> dict
     return out
 
 
+def snapshot(r: Recomp) -> dict:
+    """What is needed to list a project again from nothing but this (the form a saved entry of the player's own takes, plus where it
+    was listed): kept for every installed project, so that one a list stops mentioning can still be shown, and uninstalled."""
+    return {"id": r.id, "name": r.name, "game": r.game, "system": r.system, "repo": r.repo, "host": r.host, "description": r.description,
+            "tags": list(r.tags), "website": r.website, "discord": r.discord, "cover": r.cover, "cover_path": r.cover_path,
+            "launchbox_id": r.launchbox_id, "platforms": list(r.platforms), "setup": r.setup, "source": r.source,
+            "rom": {"sha1": list(r.rom.sha1), "crc32": list(r.rom.crc32), "names": [" ".join(n) for n in r.rom.names], "exts": list(r.rom.exts), "note": r.rom.note}}
+
+
+def from_snapshot(rid: str, snap: dict | None) -> Recomp:
+    """A project listed again from what was remembered of it; with nothing remembered, from its id alone (no address, so no links)."""
+    try:
+        if isinstance(snap, dict):
+            return replace(_recomp(dict(snap, id=rid)), source=str(snap.get("source") or ""))
+    except (KeyError, TypeError, AttributeError):
+        pass
+    name = _pretty_name(rid.removeprefix("custom-"))
+    return Recomp(rid, name, name, UNKNOWN_SYSTEM, "")
+
+
 def build_catalog(sources: Iterable[str] = (), find_new: bool = False, force: bool = False, curation: str = "curated",
-                  builtin: bool = True) -> list[Recomp]:
+                  builtin: bool = True, buddy_list: bool = False, store: Store | None = None) -> list[Recomp]:
     """Everything the page lists: the bundled catalog, the built-in community list (awesome-decomp-games), the person's own
     sources, GitHub search, and finally the player's own catalog file.
+
+    Decomp Buddy's catalog is read as well (with the built-in list). It tells, for any project from any list, whether the project
+    says it uses AI and what its newest stable release is, and that is laid over what is listed. It also lists the projects that
+    aren't on GitHub (a handful: GitLab, a project's own Forgejo), which nothing else here can. `buddy_list` lists its GitHub projects
+    too (a few thousand: curation keeps about a third), after every other list.
+
+    Decomp Buddy is the favoured source: where it knows a project the built-in list also gave, its stars, last push and builds replace that
+    list's, and among rivals for one game the project it knows is the one that is kept in front (the others are behind it).
 
     A project already listed (same repo) is never replaced by a later source, so the checked entries win; only the
     player's own file overrides by id. In 'curated' mode the lists' entries are filtered to in-progress or popular
     projects, and only the best project per game and console is kept (the others are named on its page); the bundled
-    entries are always kept. 'all' lists everything."""
+    entries are always kept. 'all' lists everything.
+
+    With `store`, a project that is installed here is never dropped or folded away, whatever curation says; and one that no list mentions
+    any more (while the lists did load: offline says nothing about it) is listed from what was remembered of it, marked `delisted`.
+    Each project that folds others behind it carries them in `folded`."""
+    keep = store.installed_ids() if store is not None else set()
     base = {r.id: r for r in load_catalog([bundled_catalog()])}
-    repos = {r.repo.lower() for r in base.values()}
+    repos = {repo_key(r) for r in base.values()}
     extra = [r for spec in ([DECOMP_GAMES_URL] if builtin else []) + list(sources) for r in fetch_source(spec, force)]
+    buddy = _read_source(DECOMP_BUDDY_URL, force) if builtin else None
+    facts = buddy_facts(buddy)
+    if facts:  # last of the lists, so a project listed above is not listed twice. Its projects on other sites are always listed: nothing else
+        extra += parse_decomp_buddy(buddy, DECOMP_BUDDY_LABEL, github=buddy_list)  # here can list them. Its GitHub ones only when asked for.
     if find_new:
         extra += discover(force)
+    if facts:  # Decomp Buddy's word comes first: its figures and facts are on the projects before curation looks at them and picks the best of each game
+        extra = apply_buddy_facts(extra, facts)
+    lists_loaded = bool(extra) or bool(facts)  # (a catalog built offline has nothing to say about what is no longer listed)
     if curation != "all":
-        extra = sorted(curate(extra), key=_rank, reverse=True)  # best first, so the best of each game is the one kept
+        mine = [r for r in extra if r.id in keep or _slug(r.repo) in keep]  # installed here: curation doesn't get to drop these
+        extra = sorted(curate([r for r in extra if r not in mine]) + mine, key=_rank, reverse=True)  # best first, so the best of each game is the one kept
     winners: dict[tuple[str, str], str] = {}
     folded: dict[str, list[tuple[str, str]]] = {}
+    folded_full: dict[str, list[Recomp]] = {}
     if curation != "all":
         for r in base.values():
             winners.setdefault(_game_key(r), r.id)
     for r in extra:
-        if r.repo.lower() in repos:
+        if repo_key(r) in repos:
             continue
         rid = r.id if r.id not in base else _slug(r.repo)
         if rid in base:
             continue
         if curation != "all":
             key = _game_key(r)
-            if key in winners:
-                folded.setdefault(winners[key], []).append((r.name, r.repo))
-                repos.add(r.repo.lower())
+            if key in winners and rid not in keep:  # (an installed project is never put behind another)
+                folded.setdefault(winners[key], []).append((r.name, repo_url(r) if r.host else r.repo))  # (a full address when it isn't on GitHub)
+                folded_full.setdefault(winners[key], []).append(r if r.id == rid else replace(r, id=rid))
+                repos.add(repo_key(r))
                 continue
-            winners[key] = rid
-        repos.add(r.repo.lower())
+            winners.setdefault(key, rid)
+        repos.add(repo_key(r))
         base[rid] = r if rid == r.id else replace(r, id=rid)
     for rid, more in folded.items():
         if rid in base and more:
-            base[rid] = replace(base[rid], others=base[rid].others + tuple(more))
+            base[rid] = replace(base[rid], others=base[rid].others + tuple(more), folded=base[rid].folded + tuple(c for c in folded_full[rid] if c.id not in base))
     for r in load_catalog([user_catalog()]):
         base[r.id] = replace(r, source=r.source or CUSTOM_SOURCE)  # the player's own entries say so on their page, and can be edited there
-    return sorted(base.values(), key=lambda r: (r.game.casefold(), r.name.casefold()))
+    if store is not None:
+        for rid in sorted(keep - set(base)):  # installed, and in no list now
+            back = from_snapshot(rid, store.known(rid))
+            base[rid] = replace(back, delisted=lists_loaded and repo_key(back) not in repos)
+        store.remember(r for r in base.values() if r.id in keep and not r.delisted)
+    return sorted(apply_buddy_facts(base.values(), facts), key=lambda r: (r.game.casefold(), r.name.casefold()))
 
 
 # ---- saved state ----------------------------------------------------------------------------------------------
@@ -863,6 +1251,29 @@ class Store:
         except (KeyError, TypeError):
             return None
 
+    def installed_ids(self) -> set[str]:
+        with self._lock:
+            table = self.data.get("installed")
+        return {k for k in table if isinstance(k, str)} if isinstance(table, dict) else set()
+
+    def known(self, rid: str) -> dict | None:
+        """What was remembered about an installed project while a list still named it (see snapshot), or None."""
+        with self._lock:
+            table = self.data.get("known")
+            snap = table.get(rid) if isinstance(table, dict) else None
+        return snap if isinstance(snap, dict) else None
+
+    def remember(self, projects: Iterable[Recomp]) -> None:
+        """Keep a snapshot of each of these (installed) projects, saving only when one changed."""
+        fresh = {r.id: snapshot(r) for r in projects}
+        with self._lock:
+            table = self.data.get("known")
+            table = table if isinstance(table, dict) else {}
+            if any(table.get(k) != v for k, v in fresh.items()):
+                table.update(fresh)
+                self.data["known"] = table
+                self.save()
+
     def set_installed(self, inst: Installed | None, rid: str = "") -> None:
         with self._lock:
             table = self.data.setdefault("installed", {})
@@ -890,6 +1301,38 @@ class Store:
             self.data["owned_at"] = time.time()
             self.save()
 
+    # -- the bookmarks: projects the person wants to keep an eye on without installing them
+    def bookmarks(self) -> dict[str, str]:
+        """id -> the release tag the person last saw for it ('' = no release seen yet)."""
+        with self._lock:
+            raw = self.data.get("bookmarks")
+        if not isinstance(raw, dict):
+            return {}
+        return {k: str(v.get("seen", "")) if isinstance(v, dict) else "" for k, v in raw.items() if isinstance(k, str)}
+
+    def is_bookmarked(self, rid: str) -> bool:
+        return rid in self.bookmarks()
+
+    def set_bookmarked(self, rid: str, on: bool, seen: str = "") -> None:
+        with self._lock:
+            table = self.data.get("bookmarks")
+            table = table if isinstance(table, dict) else {}
+            if on:
+                table.setdefault(rid, {"seen": seen, "when": time.time()})
+            else:
+                table.pop(rid, None)
+            self.data["bookmarks"] = table
+            self.save()
+
+    def mark_seen(self, rid: str, tag: str) -> None:
+        """Note the newest release the person has looked at for a bookmarked project (a project that isn't bookmarked is left alone)."""
+        with self._lock:
+            table = self.data.get("bookmarks")
+            entry = table.get(rid) if isinstance(table, dict) else None
+            if isinstance(entry, dict) and entry.get("seen") != tag:
+                entry["seen"] = tag
+                self.save()
+
     def sources(self) -> list[str]:
         """The person's own extra project lists (the community list is built in, not a setting)."""
         with self._lock:
@@ -902,6 +1345,53 @@ class Store:
     def set_curation(self, mode: str) -> None:
         with self._lock:
             self.data["curation"] = mode if mode in CURATION_MODES else "curated"
+            self.save()
+
+    def install_from(self, rid: str) -> tuple[str, str] | None:
+        """(host, 'owner/name') the person chose to install this project from, or None. Checked again on every read: the file can be
+        edited by hand, and an address Distill won't contact is ignored."""
+        with self._lock:
+            raw = (self.data.get("install_from") or {}).get(rid) if isinstance(self.data.get("install_from"), dict) else None
+        if not isinstance(raw, dict):
+            return None
+        try:
+            host, repo = parse_project(f"{raw.get('host')}/{raw.get('repo')}" if raw.get("host") else str(raw.get("repo") or ""))
+        except RecompError:
+            return None
+        return host, repo
+
+    def set_install_from(self, rid: str, host: str, repo: str) -> None:
+        with self._lock:
+            table = self.data.get("install_from")
+            table = table if isinstance(table, dict) else {}
+            table[rid] = {"host": host, "repo": repo}
+            self.data["install_from"] = table
+            self.save()
+
+    def clear_install_from(self, rid: str) -> None:
+        with self._lock:
+            table = self.data.get("install_from")
+            if isinstance(table, dict) and table.pop(rid, None) is not None:
+                self.save()
+
+    def buddy_list(self) -> bool:
+        """Also list Decomp Buddy's own projects (off unless asked for; its AI and release information is used either way)."""
+        with self._lock:
+            return self.data.get("buddy_list") is True
+
+    def set_buddy_list(self, on: bool) -> None:
+        with self._lock:
+            self.data["buddy_list"] = bool(on)
+            self.save()
+
+    def hide_ai(self) -> bool:
+        """The person's standing choice to hide projects that say they were written with AI."""
+        with self._lock:
+            return self.data.get("hide_ai") is True
+
+    def set_hide_ai(self, on: bool) -> None:
+        with self._lock:
+            self.data["hide_ai"] = bool(on)
             self.save()
 
     def set_sources(self, sources: list[str], find_new: bool) -> None:
@@ -971,8 +1461,12 @@ class RecompError(RuntimeError):
     """Something the person should be told in plain words."""
 
 
-def _get(url: str, token: str = "", accept: str = "", timeout: int = 20) -> bytes:
-    headers = {"User-Agent": USER_AGENT}
+_LAST = threading.local()  # the headers of the last answer _get got on this thread (what a conditional request needs to remember)
+
+
+def _get(url: str, token: str = "", accept: str = "", timeout: int = 20, headers: dict | None = None) -> bytes:
+    headers = {"User-Agent": USER_AGENT, **(headers or {})}
+    _LAST.headers = None
     if accept:
         headers["Accept"] = accept
     host = urllib.parse.urlparse(url).hostname
@@ -981,6 +1475,7 @@ def _get(url: str, token: str = "", accept: str = "", timeout: int = 20) -> byte
     throttle = lbthrottle.for_host(host)
     if throttle is None:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            _LAST.headers = getattr(resp, "headers", None)
             return resp.read()
     # The LaunchBox Games Database: only as many requests at once as it is putting up with (see lbthrottle), and a "slow down" is waited out
     # and asked again, not taken for "no such game".
@@ -1004,6 +1499,123 @@ def _release_of(d: dict) -> Release:
                    bool(d.get("prerelease")), d.get("html_url", ""),
                    tuple({"name": a.get("name", ""), "size": a.get("size", 0), "url": a.get("browser_download_url", ""),
                           "digest": a.get("digest") or ""} for a in d.get("assets") or []))
+
+
+# ---- projects that don't live on GitHub ------------------------------------------------------------------------
+# Some projects host their own releases (Longshot is on its own Forgejo, several are on GitLab). Forgejo and Gitea answer the same
+# kind of release listing as GitHub, under /api/v1; GitLab has its own, under /api/v4. Nothing here is ever sent a login.
+_LOCAL_NAMES = (".local", ".localhost", ".internal", ".lan", ".home", ".intranet", ".corp", ".private", ".test", ".example", ".invalid")
+
+
+def forge_base(url: str) -> str:
+    """The https address of a site that hosts projects ('https://git.magicbean.dev'), or '' when Distill won't talk to it. The address
+    can come from a list somebody else keeps, so it must be a plain https name: no address typed as numbers, no 'localhost' or
+    local-network name, no login or odd port in it. (Which stops a list from pointing this PC at something on its own network.)"""
+    try:
+        parts = urllib.parse.urlsplit((url or "").strip())
+        host, port = (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        return ""
+    if parts.scheme != "https" or not host or not host.isascii() or parts.username or parts.password or port not in (None, 443):
+        return ""
+    if "." not in host or host == "localhost" or host.endswith(_LOCAL_NAMES):
+        return ""
+    try:
+        ipaddress.ip_address(host)
+        return ""
+    except ValueError:
+        return f"https://{host}"
+
+
+def forge_kind(base: str) -> str:
+    """'gitlab' for GitLab, 'gitea' for anything else (Forgejo and Gitea answer the same API)."""
+    return "gitlab" if "gitlab" in (urllib.parse.urlsplit(base).hostname or "").split(".") else "gitea"
+
+
+def source_name(r: Recomp) -> str:
+    """Where the project lives, as the person reads it: GitHub, GitLab, or the site's name."""
+    if not r.host:
+        return "GitHub"
+    return "GitLab" if forge_kind(r.host) == "gitlab" else (urllib.parse.urlsplit(r.host).hostname or "its own site")
+
+
+def repo_url(r: Recomp) -> str:
+    return f"{r.host or 'https://github.com'}/{r.repo}"
+
+
+def repo_links(r: Recomp) -> list[tuple[str, str]]:
+    """(label, address) of the project's page, its releases and its issues."""
+    if not r.repo:
+        return []  # (a project remembered without an address: there is no page to link to)
+    base, dash = repo_url(r), ("/-" if r.host and forge_kind(r.host) == "gitlab" else "")
+    return [(source_name(r), base), ("All releases", f"{base}{dash}/releases"), ("Report an issue", f"{base}{dash}/issues")]
+
+
+def repo_key(r: Recomp) -> str:
+    """What makes two entries the same project: the host as well as the name, since 'owner/name' can exist on two sites."""
+    return f"{r.host}|{r.repo}".lower()
+
+
+_FILE_ENDINGS = ARCHIVE_SUFFIXES + (".exe", ".appimage", ".dmg", ".msi", ".gz", ".xz", ".bz2", ".rar")  # what a release file's name ends in
+
+
+def _gitlab_release(d: dict) -> dict:
+    """A GitLab release in the shape GitHub (and Gitea) give. The release's own links are its files; a link's name often has no
+    extension, so the file's name is read from its address then."""
+    assets = []
+    for a in (d.get("assets") or {}).get("links") or []:
+        url = str(a.get("direct_asset_url") or a.get("url") or "")
+        if not forge_base(url):
+            continue
+        name = str(a.get("name") or "")
+        if not name.lower().endswith(_FILE_ENDINGS):
+            name = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]) or name
+        assets.append({"name": name, "size": 0, "browser_download_url": url, "digest": ""})
+    return {"tag_name": d.get("tag_name"), "name": d.get("name"), "body": d.get("description"), "draft": False,
+            "published_at": d.get("released_at") or d.get("created_at"), "prerelease": bool(d.get("upcoming_release")),
+            "html_url": str((d.get("_links") or {}).get("self") or ""), "assets": assets}
+
+
+def forge_releases(base: str, repo: str, store: Store | None = None, force: bool = False) -> list[Release]:
+    """Recent releases of a project on Forgejo, Gitea or GitLab, newest first, with the same cache and the same fallbacks as
+    `releases`. A file is only offered when its address is a plain https one (see forge_base)."""
+    base = forge_base(base)
+    if not base:
+        raise RecompError("That project's site isn't an address Distill will contact.")
+    kind, site = forge_kind(base), urllib.parse.urlsplit(base).hostname
+    key = f"rel:{base}/{repo}"
+    if store and not force and (hit := store.cache_get(key)) is not None:
+        return [_release_of(d) for d in hit]
+    url = (f"{base}/api/v4/projects/{urllib.parse.quote(repo, safe='')}/releases?per_page=15" if kind == "gitlab"
+           else f"{base}/api/v1/repos/{repo}/releases?limit=15")
+    try:
+        raw = json.loads(_get(url, accept="application/json"))
+        if not isinstance(raw, list):
+            raise ValueError("not a list of releases")
+    except urllib.error.HTTPError as exc:
+        if store and (stale := store.cache_stale(key)) is not None:
+            return [_release_of(d) for d in stale]
+        if exc.code == 429:
+            raise RecompError(f"{site} is rate-limiting this PC. Try again later.") from exc
+        if exc.code in (401, 403, 404):
+            raise RecompError(f"{repo} has no public releases on {site}.") from exc
+        raise RecompError(f"{site} answered {exc.code}.") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        if store and (stale := store.cache_stale(key)) is not None:
+            return [_release_of(d) for d in stale]
+        raise RecompError(f"Couldn't reach {site}.") from exc
+    keep = [_gitlab_release(d) if kind == "gitlab" else d for d in raw if isinstance(d, dict) and not d.get("draft")]
+    clean = [{k: d.get(k) for k in ("tag_name", "name", "body", "published_at", "prerelease", "html_url")}
+             | {"assets": [{k: a.get(k) for k in ("name", "size", "browser_download_url", "digest")}
+                           for a in d.get("assets") or [] if forge_base(str(a.get("browser_download_url") or ""))]} for d in keep]
+    if store:
+        store.cache_put(key, clean)
+    return [_release_of(d) for d in clean]
+
+
+def releases_for(r: Recomp, store: Store | None = None, force: bool = False) -> list[Release]:
+    """The project's recent releases from wherever it lives."""
+    return forge_releases(r.host, r.repo, store, force) if r.host else releases(r.repo, store, force)
 
 
 def releases(repo: str, store: Store | None = None, force: bool = False) -> list[Release]:
@@ -1112,9 +1724,12 @@ def is_newer(installed: str, latest: str) -> bool:
 ABOUT_TTL = 24 * 3600
 
 
-def project_about(repo: str, store: Store | None = None, force: bool = False, fallback: str = "") -> str:
+def project_about(repo: str, store: Store | None = None, force: bool = False, fallback: str = "", host: str = "") -> str:
     """The one-line description the developers gave the repository on GitHub, else `fallback`. Cached for a day; when
-    GitHub can't be reached the last copy is used."""
+    GitHub can't be reached the last copy is used. A project on another site is not looked up on GitHub (an 'owner/name' there
+    could be somebody else's project): it keeps `fallback`."""
+    if host:
+        return fallback
     key = f"about:{repo}"
     if store and not force and (hit := store.cache_get(key, ABOUT_TTL)) is not None:
         return str(hit)
@@ -1331,6 +1946,8 @@ def _merge_tree(src: Path, dest: Path) -> None:
 class Installer:
     """One install or update. `progress(text, done, total)` is called from the worker thread; `cancel` stops it."""
 
+    keep_undo = True  # an update keeps what it replaces so it can be taken back (see rollback). Installers for other things turn this off.
+
     def __init__(self, store: Store, progress: Callable[[str, int, int], None] = lambda *_: None,
                  cancel: threading.Event | None = None):
         self.store, self.progress, self.cancel = store, progress, cancel or threading.Event()
@@ -1416,6 +2033,7 @@ class Installer:
                 else:
                     break
             live = self.live_for(rc)
+            undo = _start_undo(rc.id, live, stage, self.store.installed(rc.id)) if self.keep_undo else None  # (what this update changes, kept so it can be taken back)
             _merge_tree(stage, live)
             exe = self.find_exe(live, rc)
             if exe is None:
@@ -1424,10 +2042,188 @@ class Installer:
                 exe.chmod(exe.stat().st_mode | 0o111)
             inst = self.record_for(rc, rel, asset, live, exe)
             self.store.set_installed(inst)
+            _finish_undo(undo, inst)
             self.progress("Installed.", 1, 1)
             return inst
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def deletable_folder(store: Store, inst: Installed | None) -> Path | None:
+    """The folder uninstalling would delete: only inside a folder Distill installs into, never one of those folders themselves, and
+    never a copy the person linked. None for anything else."""
+    if inst is None or inst.linked:
+        return None
+    folder = Path(inst.folder)
+    try:
+        here = folder.resolve()
+        homes = [m.resolve() for m in managed_roots(store)]
+    except OSError:
+        return None
+    return folder if any(m in here.parents for m in homes) and here not in homes else None
+
+
+def dir_size(path: Path) -> int:
+    """Bytes in a folder, all the way down (0 when it isn't there)."""
+    total = 0
+    try:
+        for p in path.rglob("*"):
+            try:
+                if p.is_file() and not p.is_symlink():
+                    total += p.stat().st_size
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return total
+
+
+def install_size(store: Store, rid: str) -> int | None:
+    """How much room an install Distill made takes: everything uninstalling would delete. That is its folder and the project's own
+    folder under games/, which for a default install is the folder around it (games/<id>/app, with saves and settings beside it):
+    whichever holds the other is counted once. None when there is nothing Distill would delete: not installed, or a copy the person
+    linked (that one is only forgotten, never deleted)."""
+    folder = deletable_folder(store, store.installed(rid))
+    if folder is None:
+        return None
+    own = root() / "games" / rid
+    try:
+        a, b = folder.resolve(), own.resolve()
+    except OSError:
+        return dir_size(folder) + dir_size(own)
+    if a == b or b in a.parents:  # the install is the project's folder, or inside it: that folder holds everything
+        return dir_size(own)
+    if a in b.parents:  # (the other way round: the project's folder is inside the install)
+        return dir_size(folder)
+    return dir_size(folder) + dir_size(own)
+
+
+# ---- taking an update back ---------------------------------------------------------------------------------------
+# An update is merged over the folder the project is in (see _merge_tree), so the files it replaces are gone. Before merging, the ones it
+# is about to change are copied aside (games/<id>/previous), and the ones it adds are listed, which is enough to put the folder back as it
+# was: no second copy of the whole program, and nothing the player's own saves or settings are mixed up in unless the update replaced
+# that very file. Only the last update can be taken back: the next one starts a fresh journal.
+UNDO_DIR = "previous"
+UNDO_MANIFEST = "undo.json"
+
+
+def _undo_dir(rid: str) -> Path:
+    return root() / "games" / rid / UNDO_DIR
+
+
+def _safe_relative(rel: object) -> PurePosixPath | None:
+    """A path inside a folder, written with '/', or None for anything that could point outside it."""
+    if not isinstance(rel, str) or not rel or "\\" in rel or ":" in rel:
+        return None
+    path = PurePosixPath(rel)
+    return None if path.is_absolute() or ".." in path.parts or str(path) != rel else path  # (only the plain form a journal writes: no "./", "//" or trailing "/")
+
+
+def _start_undo(rid: str, live: Path, stage: Path, before: Installed | None) -> Path | None:
+    """Called right before an update's files are merged in: keeps what it will change. Best effort: when the room isn't there, the update
+    goes ahead without a way back. Returns the journal's manifest (None for a first install, or when it couldn't be kept)."""
+    undo = _undo_dir(rid)
+    shutil.rmtree(undo, ignore_errors=True)  # (an older update's journal: this one replaces it)
+    if before is None or not live.is_dir():
+        return None
+    replaced: list[str] = []
+    added: list[str] = []
+    try:
+        for src in sorted(stage.rglob("*")):
+            if src.is_dir() or src.is_symlink():
+                continue
+            rel = src.relative_to(stage)
+            target = live / rel
+            if target.is_symlink() or target.is_dir():
+                continue
+            if not target.exists():
+                added.append(rel.as_posix())
+            elif not filecmp.cmp(src, target, shallow=False):  # (a file the update leaves as it was needs no copy)
+                (undo / "files" / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, undo / "files" / rel)
+                replaced.append(rel.as_posix())
+        manifest = undo / UNDO_MANIFEST
+        manifest.write_text(json.dumps({"status": "pending", "before": asdict(before), "added": added, "replaced": replaced, "after": ""}), encoding="utf-8")
+        return manifest
+    except OSError:
+        shutil.rmtree(undo, ignore_errors=True)
+        return None
+
+
+def _finish_undo(manifest: Path | None, after: Installed) -> None:
+    """The update went in: the journal now says what it is the way back from."""
+    if manifest is None:
+        return
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data.update(status="done", after=after.version, after_folder=after.folder)
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+    except (OSError, ValueError):
+        shutil.rmtree(manifest.parent, ignore_errors=True)
+
+
+def rollback_info(store: Store, rid: str) -> dict | None:
+    """{'version': what an undo goes back to, 'from': what is installed now, 'files': how many files it puts back or takes out} when the
+    last update of an install Distill made can be taken back, else None. The journal must belong to the install as it is now."""
+    try:
+        data = json.loads((_undo_dir(rid) / UNDO_MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    inst = store.installed(rid)
+    before = data.get("before") if isinstance(data, dict) else None
+    if (inst is None or not isinstance(before, dict) or data.get("status") != "done" or data.get("after") != inst.version
+            or data.get("after_folder") != inst.folder or not before.get("version")):
+        return None
+    return {"version": str(before["version"]), "from": inst.version, "files": len(data.get("added") or []) + len(data.get("replaced") or [])}
+
+
+def rollback(store: Store, rid: str) -> str:
+    """Put the project back as it was before its last update: the files that update replaced are restored, the ones it added are removed,
+    and the installed version is what it was. Saves and settings are left alone, except a file the update itself replaced. Raises
+    RecompError, with the journal kept so it can be tried again, when a file can't be written (is the program running?)."""
+    info = rollback_info(store, rid)
+    inst = store.installed(rid)
+    if info is None or inst is None:
+        raise RecompError("There is no update to take back.")
+    undo = _undo_dir(rid)
+    data = json.loads((undo / UNDO_MANIFEST).read_text(encoding="utf-8"))
+    live = Path(inst.folder)
+    try:
+        live_real = live.resolve()
+    except OSError as exc:
+        raise RecompError(f"Couldn't reach {live}.") from exc
+    if not live.is_dir():
+        raise RecompError("The program's folder is gone, so there is nothing to put back.")
+    replaced = [_safe_relative(x) for x in data.get("replaced") or []]
+    added = [_safe_relative(x) for x in data.get("added") or []]
+    if None in replaced or None in added:
+        raise RecompError("The saved undo information is damaged, so Distill won't use it.")
+    for rel in replaced:
+        src, dst = undo / "files" / rel, live / rel
+        if not src.is_file() or live_real not in dst.resolve().parents:
+            raise RecompError("The saved undo information is incomplete, so Distill won't use it.")
+    for rel in replaced:
+        dst = live / rel
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(undo / "files" / rel, dst)
+        except OSError as exc:
+            raise RecompError(f"Couldn't put {rel} back: {exc.strerror or exc}. Is the program still running?") from exc
+    for rel in added:
+        dst = live / rel
+        try:
+            if dst.is_file() and not dst.is_symlink() and live_real in dst.resolve().parents:
+                dst.unlink()
+            folder = dst.parent  # (a folder that held only what the update added goes too)
+            while folder != live and live_real in folder.resolve().parents and not any(folder.iterdir()):
+                folder.rmdir()
+                folder = folder.parent
+        except OSError:
+            pass
+    before = data["before"]
+    store.set_installed(Installed(**{k: v for k, v in before.items() if k in Installed.__dataclass_fields__}))
+    shutil.rmtree(undo, ignore_errors=True)
+    return f"Rolled back to {info['version']}."
 
 
 def uninstall(store: Store, rc: Recomp) -> str:
@@ -1436,17 +2232,10 @@ def uninstall(store: Store, rc: Recomp) -> str:
     inst = store.installed(rc.id)
     if inst is not None and inst.linked:
         store.set_installed(None, rc.id)
+        shutil.rmtree(_undo_dir(rc.id), ignore_errors=True)  # (the way back from an update of a copy that is no longer Distill's to manage)
         return "Removed from Distill. Your files were left where they are."
-    if inst is not None:
-        folder = Path(inst.folder)
-        try:
-            here = folder.resolve()
-            homes = [m.resolve() for m in managed_roots(store)]
-            # only inside a folder Distill installs into, and never that folder itself
-            if any(m in here.parents for m in homes) and here not in homes:
-                shutil.rmtree(folder, ignore_errors=True)
-        except OSError:
-            pass
+    if (folder := deletable_folder(store, inst)) is not None:
+        shutil.rmtree(folder, ignore_errors=True)
     shutil.rmtree(root() / "games" / rc.id, ignore_errors=True)
     store.set_installed(None, rc.id)
     return "Uninstalled."
@@ -1493,6 +2282,193 @@ def folder_name(rc: Recomp) -> str:
 def update_available(inst: Installed | None, latest_tag: str) -> bool:
     """A project whose version isn't known (one the person already had) is never reported as out of date: there is nothing to compare."""
     return bool(inst and inst.version and is_newer(inst.version, latest_tag))
+
+
+def _ago(iso_date: str, today: datetime) -> str:
+    """'3 days ago', '5 weeks ago', '8 months ago' for a YYYY-MM-DD date; '' when it isn't one."""
+    try:
+        days = (today.date() - datetime.strptime(iso_date[:10], "%Y-%m-%d").date()).days
+    except ValueError:
+        return ""
+    if days < 0:
+        return ""
+    if days < 14:
+        return "today" if days == 0 else f"{days} day{'s' if days != 1 else ''} ago"
+    if days < 60:
+        return f"{days // 7} weeks ago"
+    return f"{days // 30} months ago" if days < 700 else f"{days // 365} years ago"
+
+
+def new_within(r: Recomp, days: int, today: datetime | None = None) -> bool:
+    """True when Decomp Buddy first listed the project in the last `days` days. A project from a list that gives no date is never "new":
+    nothing says when it appeared."""
+    today = today or datetime.now(timezone.utc)
+    try:
+        age = (today.date() - datetime.strptime(r.listed[:10], "%Y-%m-%d").date()).days
+    except ValueError:
+        return False
+    return 0 <= age < days
+
+
+def gone_state(r: Recomp) -> str:
+    """Why a project can't be downloaded again from here: 'takedown' (Decomp Buddy says its host took it down), 'delisted' (no list
+    mentions it any more), or '' (nothing is wrong). Only an installed project can be in either state: nothing else is kept once it is gone."""
+    return "takedown" if r.takedown else "delisted" if r.delisted else ""
+
+
+def gone_notes(r: Recomp) -> list[tuple[str, str]]:
+    """(level, text) notes for a project that is gone or archived, said plainly: what it means for the copy that is installed."""
+    out: list[tuple[str, str]] = []
+    state = gone_state(r)
+    if state == "takedown":
+        out.append(("bad", "Taken down. Decomp Buddy reports that this project's host took it down. Your installed copy still runs, but there will be "
+                           "no updates, and it may not be possible to download it again."))
+    elif state == "delisted":
+        out.append(("warn", "No longer listed. No list Distill reads has this project now: it may have been removed, renamed or moved. Your installed "
+                            "copy still runs, but it may not be possible to download it again or to update it."))
+    if r.archived:
+        out.append(("warn", "Archived by its owner: it won't get any more updates."))
+    return out
+
+
+def reinstall_warning(projects: Iterable[Recomp]) -> str:
+    """A sentence for the confirmation before uninstalling, naming the projects that couldn't be downloaded again; '' when there are none."""
+    names = [p.name for p in projects if gone_state(p)]
+    if not names:
+        return ""
+    return (f"{names[0]} is no longer available to download, so once it is uninstalled it may be gone for good." if len(names) == 1 else
+            f"{', '.join(names[:3])}{' and more' if len(names) > 3 else ''} are no longer available to download, so once uninstalled they may be gone for good.")
+
+
+NEW_ACCOUNT_DAYS = 30  # an owner account younger than this is pointed out (most projects' owners are young: the scene is new)
+
+
+def fact_chips(r: Recomp) -> list[tuple[str, str, str]]:
+    """(text, tone, tip) for the chips under a project's title: how far along it is, the Steam Deck, and what it offers. The tip is the
+    project's own sentence behind the chip. tone: 'ok', 'accent', 'warn', 'bad' or 'muted'."""
+    out: list[tuple[str, str, str]] = []
+    if r.completeness:
+        tone = {"playable": "ok", "mostly": "accent", "partial": "warn", "wip": "bad"}[r.completeness]
+        out.append((COMPLETENESS_LABELS[r.completeness], tone, r.completeness_note))
+    if r.deck:
+        out.append((DECK_LABELS[r.deck], "muted" if r.deck == "mentioned" else "ok", r.deck_note))
+    out.extend((FEATURE_LABELS[k], "muted", quote) for k, quote in r.features if k in FEATURE_LABELS)
+    return out
+
+
+def trust_rows(r: Recomp, today: datetime | None = None) -> list[tuple[str, str, str]]:
+    """(label, text, level) for what is known about who stands behind a project's downloads; level is 'warn' for what deserves a look and
+    '' otherwise. The uploader kinds are Decomp Buddy's own (who put the release files up); nothing here says a download is safe."""
+    today = today or datetime.now(timezone.utc)
+    out: list[tuple[str, str, str]] = []
+    who = ", ".join(r.uploaders)
+    if r.uploaded_by == "owner":
+        out.append(("Release files", "Uploaded by the project's owner", ""))
+    elif r.uploaded_by == "bot":
+        out.append(("Release files", "Uploaded by an automated build", ""))
+    elif r.uploaded_by == "regular":
+        out.append(("Release files", f"Uploaded by {who or 'a regular contributor'}" + (" (a regular contributor)" if who else ""), ""))
+    elif r.uploaded_by == "other":
+        out.append(("Release files", f"Uploaded by {who or 'someone'}, who isn't the owner or a regular contributor", "warn"))
+    if r.owner_since:
+        ago = _ago(r.owner_since, today)
+        try:
+            young = (today.date() - datetime.strptime(r.owner_since[:10], "%Y-%m-%d").date()).days < NEW_ACCOUNT_DAYS
+        except ValueError:
+            young = False
+        if ago:
+            out.append(("Owner account", f"Created {r.owner_since[:10]} ({ago})", "warn" if young else ""))
+    if r.license:
+        out.append(("License", r.license, ""))
+    if r.scanned_at:
+        out.append(("Malware scan", f"Nothing found when Decomp Buddy scanned its downloads ({r.scanned_at})", ""))
+    if r.downloads:
+        out.append(("Downloads", f"{r.downloads:,}", ""))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class SourceChoice:
+    """One repository a project can be installed from."""
+    label: str
+    host: str  # "" = GitHub
+    repo: str
+    note: str = ""
+    recommended: bool = False  # what is used until the person chooses
+    original: bool = False  # the repository the project was listed with
+
+
+_ALTERNATIVES: dict[str, tuple[int, list[dict]]] = {}  # path -> (modified time, what it said): it is asked about for every project listed
+
+
+def _alternative_table() -> list[dict]:
+    path = ASSETS_DIR / "recomp_sources.json"
+    try:
+        stamp = path.stat().st_mtime_ns
+        held = _ALTERNATIVES.get(str(path))
+        if held is not None and held[0] == stamp:
+            return held[1]
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    table = [a for a in data.get("alternatives", []) if isinstance(a, dict)] if isinstance(data, dict) else []
+    _ALTERNATIVES[str(path)] = (stamp, table)
+    return table
+
+
+def alternatives_for(r: Recomp) -> list[SourceChoice]:
+    """The repositories this project can be installed from: the recommended one (if the bundled table knows one) first, then the project's
+    own listing, then any others the table knows. Every address in the table is checked like one the person types."""
+    here = (r.host, r.repo.lower())
+    choices: list[SourceChoice] = []
+    for entry in _alternative_table():
+        mine = entry.get("for") or {}
+        if (forge_base(str(mine.get("host") or "")) if mine.get("host") else "", str(mine.get("repo") or "").lower()) != here:
+            continue
+        for o in entry.get("options") or []:
+            try:
+                host, repo = parse_project(f"{o.get('host')}/{o.get('repo')}" if o.get("host") else str(o.get("repo") or ""))
+            except (RecompError, AttributeError):
+                continue
+            choices.append(SourceChoice(str(o.get("label") or repo), host, repo, str(o.get("note") or ""), bool(o.get("recommended")),
+                                        (host, repo.lower()) == here))
+    if not any(c.original for c in choices):
+        choices.append(SourceChoice(f"{r.name} as listed", r.host, r.repo, "", False, True))
+    return sorted(choices, key=lambda c: (not c.recommended, not c.original))
+
+
+def with_chosen_source(r: Recomp, store: Store) -> Recomp:
+    """The project as it will be installed: from the repository the person chose, else the bundled table's recommended one, else the one
+    it was listed with. What the catalog said about the newest release belonged to the listed repository, so it is dropped for another."""
+    pick = store.install_from(r.id)
+    if pick is None:
+        pick = next(((c.host, c.repo) for c in alternatives_for(r) if c.recommended), None)
+    if pick is None or (pick[0], pick[1].lower()) == (r.host, r.repo.lower()):
+        return r
+    return replace(r, host=pick[0], repo=pick[1], latest="", latest_at="")
+
+
+def update_hinted(inst: Installed | None, r: Recomp) -> bool:
+    """update_available on the catalog's word for the newest release, before GitHub has been asked: only when the installed version and
+    the catalog's both name a version and the catalog's is higher. It never reports a mere difference of tags."""
+    return bool(inst and inst.version and r.latest and newer_by_number(inst.version, r.latest))
+
+
+def news_hinted(seen: str | None, r: Recomp) -> bool:
+    """bookmark_news on the catalog's word for the newest release (same strictness as update_hinted)."""
+    return bool(seen and r.latest and newer_by_number(seen, r.latest))
+
+
+def bookmark_news(seen: str | None, latest_tag: str) -> bool:
+    """True when a bookmarked project has a release newer than the one the person last saw. `seen` is that tag as `Store.bookmarks()` holds it
+    (None = not bookmarked, '' = bookmarked before any release was known: nothing to compare with yet)."""
+    return bool(seen and latest_tag and is_newer(seen, latest_tag))
+
+
+def note_release(store: Store, rid: str, latest_tag: str) -> None:
+    """A project bookmarked before any release was known takes the first release seen as its starting point, so that one is not news."""
+    if latest_tag and store.bookmarks().get(rid) == "":
+        store.mark_seen(rid, latest_tag)
 
 
 @dataclass(slots=True)
@@ -1817,9 +2793,32 @@ def match_library(recomps: Iterable[Recomp], entries: Iterable, stop: threading.
 _IMG_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"RIFF")  # PNG, JPEG, GIF, WebP
 
 
+_KEPT_COVERS = ("custom", "romm", "steamgriddb")  # where a poster came from that a change in how LaunchBox boxes are chosen can't have got wrong
+
+
+def _recheck_found_covers(d: Path) -> None:
+    """Once, after boxes began to be chosen by console: let go of the posters Distill found by itself (the LaunchBox ones), so each is looked for again and a PS3 case that was kept for the PC or Xbox 360 version is replaced. A poster the person
+    chose, one from their RomM server and one from SteamGridDB stay."""
+    for src in d.glob("*.src"):
+        try:
+            kept = src.read_text(encoding="utf-8").strip() in _KEPT_COVERS
+        except OSError:
+            continue
+        if not kept:
+            for pic in d.glob(f"{src.stem}.*"):
+                if pic.suffix.lower() in (".jpg", ".png", ".gif", ".webp", ".src"):
+                    pic.unlink(missing_ok=True)
+    (d / ".by-console").write_text("1", encoding="utf-8")
+
+
 def art_dir() -> Path:
     d = root() / "posters-v3"
     d.mkdir(parents=True, exist_ok=True)
+    if not (d / ".by-console").exists():
+        try:
+            _recheck_found_covers(d)
+        except OSError:  # (a poster the window has open this moment goes next time)
+            pass
     return d
 
 
@@ -1845,10 +2844,40 @@ _LB_IMAGES = "https://gamesdb.launchbox-app.com/games/images/"
 _LB_IMG = re.compile(r"https?://(?:images\.launchbox-app\.com|gamesdb-images\.launchbox\.gg)/+(?:r2_)?[0-9a-f-]{36}\.(?:jpg|jpeg|png|webp)", re.IGNORECASE)  # (two hosts; the older pictures are written with a double slash)
 _LB_LINK = re.compile(r"/games/(?:details|images)/(\d+)(?:-([a-z0-9-]+))?", re.IGNORECASE)
 _OG_IMG = re.compile(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', re.IGNORECASE)
-LB_PLATFORMS = {"GameCube": "Nintendo GameCube", "Wii": "Nintendo Wii", "Xbox": "Microsoft Xbox", "Xbox 360": "Microsoft Xbox 360",
+LB_PLATFORMS = {"GameCube": "Nintendo GameCube", "Wii": "Nintendo Wii", "Wii U": "Nintendo Wii U", "Xbox": "Microsoft Xbox", "Xbox 360": "Microsoft Xbox 360",
                 "PlayStation": "Sony Playstation", "PlayStation 2": "Sony Playstation 2", "PlayStation 3": "Sony Playstation 3",
-                "PlayStation 4": "Sony Playstation 4", "SNES": "Super Nintendo Entertainment System", "NES": "Nintendo Entertainment System",
-                "Dreamcast": "Sega Dreamcast", "Saturn": "Sega Saturn"}
+                "PlayStation 4": "Sony Playstation 4", "PSP": "Sony PSP", "PS Vita": "Sony Playstation Vita", "SNES": "Super Nintendo Entertainment System",
+                "NES": "Nintendo Entertainment System", "Nintendo 64": "Nintendo 64", "Nintendo DS": "Nintendo DS", "Nintendo 3DS": "Nintendo 3DS",
+                "3DS": "Nintendo 3DS", "Switch": "Nintendo Switch", "Dreamcast": "Sega Dreamcast", "Saturn": "Sega Saturn", "Sega Saturn": "Sega Saturn",
+                "PC": "Windows", "DOS": "MS-DOS"}
+# Consoles whose box is told apart from the same game's box on another console (a game is on a PC, an Xbox 360 and a PS3 at once). An entry the
+# site shows on a different one of these is never used for the game: a PS3 case on the PC or Xbox 360 version is wrong, a plain placeholder is not.
+_LB_STRICT = frozenset(_c for _c in ("Windows", "MS-DOS", "Microsoft Xbox", "Microsoft Xbox 360", "Sony Playstation", "Sony Playstation 2", "Sony Playstation 3",
+                                     "Sony Playstation 4", "Sony PSP", "Sony Playstation Vita", "Nintendo GameCube", "Nintendo Wii", "Nintendo Wii U",
+                                     "Nintendo Switch", "Nintendo 3DS", "Nintendo DS", "Nintendo 64", "Sega Dreamcast", "Sega Saturn"))
+_LB_PLATFORM_LINK = re.compile(r"/platforms/games/\d+-([^\"'/<>?#\s]+)", re.IGNORECASE)
+
+
+def lb_platform(system: str) -> str:
+    """LaunchBox's name for one of Distill's systems ('PC' -> 'Windows', 'Xbox 360' -> 'Microsoft Xbox 360'); a name it already is, or one with no
+    entry in the table, as it is; '' for an unknown system."""
+    return "" if not system or system == UNKNOWN_SYSTEM else LB_PLATFORMS.get(system, system)
+
+
+def _entry_platform(page: str) -> str:
+    """The platform a LaunchBox game page says the game is on (the first platform link under its heading), or '' when it can't be read."""
+    link = _LB_PLATFORM_LINK.search(page, max(page.find("<h1"), 0))
+    return urllib.parse.unquote(link[1]).replace("-", " ") if link else ""
+
+
+def _on_other_console(want: str, page: str) -> bool:
+    """True when the page is for the game on a console other than `want` (and `want` is one whose boxes differ). A page that doesn't say is not."""
+    if want not in _LB_STRICT:
+        return False
+    have = _entry_platform(page)
+    return bool(have) and _squash(have) != _squash(want)
+
+
 # image types worth showing as a cover, best first: the front box, a rebuilt front box scan (when there is no plain one), then (for games with no box scan) a poster,
 # and an advertisement flyer last. Several of one type are put in the person's region order (Settings > General > Cover art).
 _LB_TYPES = (("box front", re.compile(r"box\s*-\s*front(?!\s*-\s*reconstructed)", re.IGNORECASE)),
@@ -1978,14 +3007,20 @@ def _search_queries(title: str) -> list[str]:
     return list(dict.fromkeys([title, " ".join(_name_words(title.replace("'", ""))), roman]))
 
 
-def _lb_posters_for(ids: list[str]) -> list[str]:
-    for gid in ids[:3]:
-        out: list[str] = []
+def _lb_posters_for(ids: list[str], platform: str = "") -> list[str]:
+    """Pictures for the first of these entries that has any. With a `platform`, an entry whose page says it is on another console (see
+    _LB_STRICT) is passed over, however well its title fits: its box is that console's."""
+    for gid in ids[:5 if platform else 3]:
+        pages: dict[str, str] = {}
         for url in (_LB_IMAGES + gid, _LB_DETAIL + gid):
             try:
-                page = _get(url, timeout=15).decode("utf-8", "replace")
+                pages[url] = _get(url, timeout=15).decode("utf-8", "replace")
             except (urllib.error.URLError, OSError, ValueError):
                 continue
+        if platform and (detail := pages.get(_LB_DETAIL + gid)) is not None and _on_other_console(platform, detail):
+            continue
+        out: list[str] = []
+        for url, page in pages.items():
             out += [u for u in _lb_posters(page) if u not in out]
             if url.startswith(_LB_DETAIL) and (m := _OG_IMG.search(page)):
                 out.append(urllib.parse.urljoin(_LB_DETAIL, m[1]))
@@ -1999,16 +3034,16 @@ def launchbox_covers(rc: Recomp) -> list[str]:
     search (title and console checked), then each likely game's images page, then its details page. Best effort: when
     the site's layout changes this finds nothing and the grid shows a plain placeholder instead."""
     if rc.launchbox_id:
-        return _lb_posters_for([rc.launchbox_id])
-    platform = LB_PLATFORMS.get(rc.system, rc.system if rc.system != UNKNOWN_SYSTEM else "")
+        return _lb_posters_for([rc.launchbox_id])  # (an entry that was picked, or matched, is trusted)
+    platform = lb_platform(rc.system)
     for title in _title_fallbacks(rc.game):
-        for q in _search_queries(title):
+        for q in ([f"{title} {platform}"] if platform else []) + _search_queries(title):  # (the console in the words first: the entry on it comes up top)
             try:
                 page = _get(_LB_SEARCH + urllib.parse.quote(q), timeout=15).decode("utf-8", "replace")
             except (urllib.error.URLError, OSError, ValueError):
                 continue
             if ids := _lb_game_ids(page, title, platform):
-                if out := _lb_posters_for(ids):
+                if out := _lb_posters_for(ids, platform):
                     return out
                 break
     return []
@@ -2234,7 +3269,8 @@ def fetch_cover(rc: Recomp, token: str = "", retry: bool = False, sgdb_key: str 
         if rc.cover:
             sources.append(("other", lambda: [rc.cover]))
         if rc.cover_path:
-            sources.append(("other", lambda: [f"https://raw.githubusercontent.com/{rc.repo}/HEAD/{rc.cover_path.lstrip('/')}"]))
+            if not rc.host:  # (a path inside a GitHub repository)
+                sources.append(("other", lambda: [f"https://raw.githubusercontent.com/{rc.repo}/HEAD/{rc.cover_path.lstrip('/')}"]))
     # No README picture or owner avatar as a last resort: those are banners and logos, and a plain placeholder looks tidier.
     spare: tuple[str, bytes] | None = None  # first picture that worked but is not portrait: used only if nothing portrait turns up
     chosen: tuple[str, bytes] | None = None

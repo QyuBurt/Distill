@@ -1021,6 +1021,8 @@ class EmulatorInstaller(rc.Installer):
     """An install or update. Fresh installs go to <Emulators folder>/<Name> (or Distill's own folder when none is set); an update
     goes where the emulator already is, linked or not. Files are merged over what's there, never replaced wholesale."""
 
+    keep_undo = False  # (taking an update back is a recomps feature: no journal is kept for an emulator)
+
     def folder_for(self, em) -> Path:  # staging: downloads and unpacking happen here, never in the person's folder
         return rc.root() / "emulators" / em.id
 

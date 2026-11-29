@@ -1,0 +1,974 @@
+{
+ "schema": 1,
+ "generatedAt": "2026-11-22T18:58:41.918Z",
+ "count": 20,
+ "sources": {
+  "finds": {
+   "label": "Individual Finds",
+   "url": "https://tanookistudios.com/decomp-buddy/finds.json",
+   "count": 13
+  }
+ },
+ "games": [
+  {
+   "id": "github:harbourmasters/2ship2harkinian",
+   "title": "The Legend of Zelda: Majora’s Mask",
+   "console": "Nintendo 64",
+   "project": "2 Ship 2 Harkinian",
+   "repo": "HarbourMasters/2ship2harkinian",
+   "repoUrl": "https://github.com/HarbourMasters/2ship2harkinian",
+   "host": "github",
+   "website": "https://www.harbourmasters.org/game/2ship2harkinian",
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS"
+   ],
+   "version": "5.0.1",
+   "status": "latest",
+   "updatedAt": "2026-08-25T17:54:43Z",
+   "stars": 2511,
+   "repoGames": null,
+   "description": null,
+   "downloads": 763459,
+   "trust": {
+    "uploadedBy": "regular",
+    "uploaders": [
+     "Eblo"
+    ],
+    "license": "Creative Commons Zero v1.0 Universal",
+    "ownerSince": "2026-09-17T20:47:58Z",
+    "ownerIsOrg": true
+   },
+   "scan": {
+    "at": "2026-10-18T18:19:59.360Z",
+    "engine": "ClamAV 1.5.4/28157/Sun Oct 18 02:24:14 2026",
+    "files": 3
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-09-18T23:00:31Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": {
+     "mods": "To use custom assets, place them in the mods folder."
+    }
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:danielgomesvieira2000/burnout3-pc",
+   "title": "Burnout 3: Takedown",
+   "console": "PlayStation 2",
+   "project": "burnout3-pc",
+   "repo": "danielgomesvieira2000/burnout3-pc",
+   "repoUrl": "https://github.com/danielgomesvieira2000/burnout3-pc",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Windows"
+   ],
+   "version": "v0.4.0-alpha",
+   "status": "prerelease",
+   "updatedAt": "2026-11-15T10:11:12Z",
+   "stars": 222,
+   "repoGames": null,
+   "description": "Burnout 3: Takedown as a native Windows port, through a PS2 decompilation toolchain. Unofficial; bring your own disc. No game content included.",
+   "downloads": 14633,
+   "trust": {
+    "uploadedBy": "owner",
+    "uploaders": [
+     "danielgomesvieira2000"
+    ],
+    "license": null,
+    "ownerSince": "2024-07-14T16:36:30Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-10-19T01:42:35.279Z",
+    "engine": "ClamAV 1.5.4/28157/Sun Oct 18 02:24:14 2026",
+    "files": 1
+   },
+   "facts": {
+    "aiUse": "generated",
+    "aiQuote": "written by Claude, working from the game itself, PCSX2 as a reference and",
+    "archived": false,
+    "pushedAt": "2026-10-17T22:13:49Z",
+    "takedown": false,
+    "completeness": "mostly",
+    "completenessQuote": "The whole game, natively",
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": {
+     "fps60": "High frame rates: PC SETTINGS VIDEO FRAME RATE - 60, 120 or",
+     "widescreen": "Widescreen: 4:3, 16:9 or the window's own shape, with the HUD kept in",
+     "hd": "screen's own rate, up to 4x the PS2's resolution, modern graphics, widescreen",
+     "mods": "Texture packs: PCSX2 texture packs for the game work as they are",
+     "coop": "Two players on one PC: MULTIPLAYER SPLITSCREEN - each player presses"
+    }
+   },
+   "listedAt": "2026-10-17"
+  },
+  {
+   "id": "github:banjorecomp/banjorecomp",
+   "title": "Banjo-Kazooie",
+   "console": "Nintendo 64",
+   "project": "BanjoRecomp",
+   "repo": "BanjoRecomp/BanjoRecomp",
+   "repoUrl": "https://github.com/BanjoRecomp/BanjoRecomp",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS"
+   ],
+   "version": "v1.0.2",
+   "status": "latest",
+   "updatedAt": "2026-07-31T19:43:17Z",
+   "stars": 2149,
+   "repoGames": null,
+   "description": null,
+   "downloads": 159144,
+   "trust": {
+    "uploadedBy": "regular",
+    "uploaders": [
+     "DarioSamo"
+    ],
+    "license": "GNU General Public License v3.0",
+    "ownerSince": "2025-02-17T21:28:55Z",
+    "ownerIsOrg": true
+   },
+   "scan": {
+    "at": "2026-10-18T18:21:43.944Z",
+    "engine": "ClamAV 1.5.4/28157/Sun Oct 18 02:24:14 2026",
+    "files": 3
+   },
+   "facts": {
+    "aiUse": "none",
+    "aiQuote": "The Banjo: Recompiled team has not, does not, and will not use generative AI tools in the development of this project for any purpose.",
+    "archived": false,
+    "pushedAt": "2026-08-22T13:05:11Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "works",
+    "deckQuote": "To play on Steam Deck, extract the Linux build onto your deck. Then, in desktop mode, right click the BanjoRecompiled executable file and select \"Add to Steam\".",
+    "features": {
+     "fps60": "Play at any framerate you want thanks to functionality provided by RT64!",
+     "widescreen": "Any aspect ratio is supported, with all effects modded to work correctly in widescreen.",
+     "mods": "Install community made mods and texture packs! Mods can change any part of the game, including adding completely new features and content."
+    }
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:bryanthaboi/gen1recomp#pok-mon-red-and-blue",
+   "title": "Pokémon Red and Blue",
+   "console": "Game Boy",
+   "project": "Gen1Recomp",
+   "repo": "bryanthaboi/gen1recomp",
+   "repoUrl": "https://github.com/bryanthaboi/gen1recomp",
+   "host": "github",
+   "website": "https://gen1re.com/",
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS",
+    "Android",
+    "iOS",
+    "Switch"
+   ],
+   "version": "v0.4.8",
+   "status": "latest",
+   "updatedAt": "2026-11-17T01:16:00Z",
+   "stars": 4203,
+   "repoGames": 4,
+   "description": null,
+   "downloads": 1457158,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": null,
+    "ownerSince": "2022-10-28T16:24:12Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-11-17T03:18:02.925Z",
+    "engine": "ClamAV 1.5.4/28185/Mon Nov 16 01:24:29 2026",
+    "files": 5
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-10-18T18:11:25Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:bryanthaboi/gen1recomp#pok-mon-gold-and-silver",
+   "title": "Pokémon Gold and Silver",
+   "console": "Game Boy Color",
+   "project": "Gen1Recomp",
+   "repo": "bryanthaboi/gen1recomp",
+   "repoUrl": "https://github.com/bryanthaboi/gen1recomp",
+   "host": "github",
+   "website": "https://gen1re.com/",
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS",
+    "Android",
+    "iOS",
+    "Switch"
+   ],
+   "version": "v0.4.8",
+   "status": "latest",
+   "updatedAt": "2026-11-17T01:16:00Z",
+   "stars": 4203,
+   "repoGames": 4,
+   "description": null,
+   "downloads": 1457158,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": null,
+    "ownerSince": "2022-10-28T16:24:12Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-11-17T03:18:02.925Z",
+    "engine": "ClamAV 1.5.4/28185/Mon Nov 16 01:24:29 2026",
+    "files": 5
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-10-18T18:11:25Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:bryanthaboi/gen1recomp#pok-mon-firered",
+   "title": "Pokémon FireRed",
+   "console": "Game Boy Advance",
+   "project": "Gen1Recomp",
+   "repo": "bryanthaboi/gen1recomp",
+   "repoUrl": "https://github.com/bryanthaboi/gen1recomp",
+   "host": "github",
+   "website": "https://gen1re.com/",
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS",
+    "Android",
+    "iOS",
+    "Switch"
+   ],
+   "version": "v0.4.8",
+   "status": "latest",
+   "updatedAt": "2026-11-17T01:16:00Z",
+   "stars": 4203,
+   "repoGames": 4,
+   "description": null,
+   "downloads": 1457158,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": null,
+    "ownerSince": "2022-10-28T16:24:12Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-11-17T03:18:02.925Z",
+    "engine": "ClamAV 1.5.4/28185/Mon Nov 16 01:24:29 2026",
+    "files": 5
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-10-18T18:11:25Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:bryanthaboi/gen1recomp#pok-mon-leafgreen",
+   "title": "Pokémon LeafGreen",
+   "console": "Game Boy Advance",
+   "project": "Gen1Recomp",
+   "repo": "bryanthaboi/gen1recomp",
+   "repoUrl": "https://github.com/bryanthaboi/gen1recomp",
+   "host": "github",
+   "website": "https://gen1re.com/",
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS",
+    "Android",
+    "iOS",
+    "Switch"
+   ],
+   "version": "v0.4.8",
+   "status": "latest",
+   "updatedAt": "2026-11-17T01:16:00Z",
+   "stars": 4203,
+   "repoGames": 4,
+   "description": null,
+   "downloads": 1457158,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": null,
+    "ownerSince": "2022-10-28T16:24:12Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-11-17T03:18:02.925Z",
+    "engine": "ClamAV 1.5.4/28185/Mon Nov 16 01:24:29 2026",
+    "files": 5
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-10-18T18:11:25Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:zwaetschge/acgc-android-port",
+   "title": "Animal Crossing",
+   "console": "GameCube",
+   "project": "ACGC-Android-Port",
+   "repo": "zwaetschge/ACGC-Android-Port",
+   "repoUrl": "https://github.com/zwaetschge/ACGC-Android-Port",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Android"
+   ],
+   "version": "v0.5.0",
+   "status": "latest",
+   "updatedAt": "2026-10-06T11:38:44Z",
+   "stars": 58,
+   "repoGames": null,
+   "description": "Android port of the Animal Crossing (GameCube) PC port, built with Z.ai, OpenAI Codex and Claude – bring your own disc; HD textures and translations are fetched/generated in the app",
+   "downloads": 4791,
+   "trust": {
+    "uploadedBy": "owner",
+    "uploaders": [
+     "zwaetschge"
+    ],
+    "license": null,
+    "ownerSince": "2023-05-07T15:12:20Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-11-12T18:11:28.875Z",
+    "engine": "ClamAV 1.5.4/28181/Thu Nov 12 01:27:14 2026",
+    "files": 1
+   },
+   "facts": {
+    "aiUse": "assisted",
+    "aiQuote": "This Android port was developed with AI coding agents, supervised and tested on real hardware by a human:",
+    "archived": false,
+    "pushedAt": "2026-10-06T11:38:43Z",
+    "takedown": false,
+    "completeness": "playable",
+    "completenessQuote": "Full game, Dolphin-compatible GCI saves (app-private storage), 32- and 64-bit ARM",
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": {
+     "mods": "HD texture pack: one-tap download of the community Animal Crossing HD Texture Pack and on-device BC7 → ASTC conversion",
+     "hd": "HD texture pack: one-tap download of the community Animal Crossing HD Texture Pack and on-device BC7 → ASTC conversion",
+     "widescreen": "Fullscreen with hor+ widescreen (16:9, 16:10, …) and a widened UI (dialogs, choices, inventory, HUD)"
+    }
+   },
+   "listedAt": "2026-11-12"
+  },
+  {
+   "id": "github:lemon32767/ccleste",
+   "title": "Celeste Classic (ccleste)",
+   "console": "Others",
+   "project": "ccleste",
+   "repo": "lemon32767/ccleste",
+   "repoUrl": "https://github.com/lemon32767/ccleste",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Windows"
+   ],
+   "version": "v1.4.0",
+   "status": "latest",
+   "updatedAt": "2021-11-24T14:44:24Z",
+   "stars": 256,
+   "repoGames": null,
+   "description": "Celeste Classic C source port for 3DS and PC.",
+   "downloads": 13642,
+   "trust": {
+    "uploadedBy": "owner",
+    "uploaders": [
+     "lemon32767"
+    ],
+    "license": null,
+    "ownerSince": "2018-07-12T15:38:09Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-10-20T00:02:48.402Z",
+    "engine": "ClamAV 1.5.4/28158/Mon Oct 19 02:26:01 2026",
+    "files": 1
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": true,
+    "pushedAt": "2021-11-25T11:31:41Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-10-19"
+  },
+  {
+   "id": "github:blackandblue95/strikers-wiicompiled",
+   "title": "Mario Strikers: Charged",
+   "console": "Wii",
+   "project": "Strikers-WiiCompiled",
+   "repo": "BlackAndBlue95/Strikers-WiiCompiled",
+   "repoUrl": "https://github.com/BlackAndBlue95/Strikers-WiiCompiled",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS"
+   ],
+   "version": "v0.1.0",
+   "status": "none",
+   "updatedAt": "2026-10-02T22:54:57Z",
+   "stars": 19,
+   "repoGames": null,
+   "description": "Native PC port of Mario Strikers Charged via static recompilation (fork of WiiCompiled). No game data included.",
+   "downloads": 0,
+   "trust": {
+    "uploadedBy": null,
+    "uploaders": [],
+    "license": "GNU General Public License v3.0",
+    "ownerSince": "2022-01-19T19:08:41Z",
+    "ownerIsOrg": false
+   },
+   "scan": null,
+   "facts": {
+    "aiUse": "assisted",
+    "aiQuote": "AI coding tools were used heavily in developing this port.",
+    "archived": false,
+    "pushedAt": "2026-10-03T09:04:29Z",
+    "takedown": false,
+    "completeness": "partial",
+    "completenessQuote": "This is an early, work-in-progress port, developed and tested on macOS (Apple Silicon).",
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": {
+     "mods": "Mods are Riivolution packs, the format Wii mods use, so the same pack runs here, in Dolphin and on a"
+    }
+   },
+   "listedAt": "2026-10-01"
+  },
+  {
+   "id": "gitlab:ethan4love/psx-recomp-port",
+   "title": "Digimon World",
+   "console": "PlayStation",
+   "project": "Digimon World — Recompiled",
+   "repo": "ethan4love/psx-recomp-port",
+   "repoUrl": "https://gitlab.com/ethan4love/psx-recomp-port",
+   "host": "gitlab",
+   "website": null,
+   "platforms": [
+    "Windows"
+   ],
+   "version": "v0.3.5",
+   "status": "latest",
+   "updatedAt": "2026-09-04T20:34:29.352Z",
+   "stars": null,
+   "repoGames": null,
+   "description": "Native PC port of a PlayStation game via static recompilation. Ships no game content; you supply your own disc.",
+   "downloads": null,
+   "trust": null,
+   "scan": {
+    "at": "2026-11-22T06:12:31.910Z",
+    "engine": "ClamAV 1.5.5/28190/Sat Nov 21 01:27:04 2026",
+    "files": 1
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-09-16T18:02:23.389Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": {
+     "widescreen": "Widescreen | 16:9 or 16:10.",
+     "hd": "high-resolution rendering, save states, rewind, and a mod menu.",
+     "mods": "Click Mods in the launcher."
+    }
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:guimaraf/3sxw",
+   "title": "Street Fighter III: 3rd Strike",
+   "console": "PlayStation 2",
+   "project": "3SXW",
+   "repo": "guimaraf/3sxw",
+   "repoUrl": "https://github.com/guimaraf/3sxw",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS"
+   ],
+   "version": "rolling-pre-release",
+   "status": "latest",
+   "updatedAt": "2026-10-29T03:02:16Z",
+   "stars": 71,
+   "repoGames": null,
+   "description": null,
+   "downloads": 4769,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": "GNU Affero General Public License v3.0",
+    "ownerSince": "2013-11-30T22:16:02Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-10-18T18:25:59.068Z",
+    "engine": "ClamAV 1.5.4/28157/Sun Oct 18 02:24:14 2026",
+    "files": 3
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-10-30T13:26:40Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:toolassisted-run/open4dboxing",
+   "title": "4D Sports Boxing (Open4DBoxing)",
+   "console": "IBM PC (MS-DOS)",
+   "project": "Open4DBoxing",
+   "repo": "ToolAssisted-run/Open4DBoxing",
+   "repoUrl": "https://github.com/ToolAssisted-run/Open4DBoxing",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Linux",
+    "Windows"
+   ],
+   "version": "nightly-2026-10-25",
+   "status": "latest",
+   "updatedAt": "2026-10-28T10:31:36Z",
+   "stars": 2,
+   "repoGames": null,
+   "description": "An unofficial reconstruction of 4D Sports Boxing (Distinctive Software, DOS, 1991)",
+   "downloads": 22,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": null,
+    "ownerSince": "2026-08-12T10:12:05Z",
+    "ownerIsOrg": true
+   },
+   "scan": {
+    "at": "2026-10-28T16:45:46.208Z",
+    "engine": "ClamAV 1.5.4/28167/Wed Oct 28 02:24:17 2026",
+    "files": 2
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-10-28T10:31:36Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-10-28"
+  },
+  {
+   "id": "magicbean:magicbeandev/longshot",
+   "title": "The Legend of Zelda: Ocarina of Time Switch 2 Edition (Longshot)",
+   "console": "Nintendo Switch 2",
+   "project": "Longshot",
+   "repo": "MagicBeanDev/Longshot",
+   "repoUrl": "https://git.magicbean.dev/MagicBeanDev/Longshot",
+   "host": "magicbean",
+   "website": null,
+   "platforms": [
+    "Linux",
+    "Windows"
+   ],
+   "version": "v3.1.1",
+   "status": "unknown",
+   "updatedAt": null,
+   "stars": null,
+   "repoGames": null,
+   "description": "Longshot is the continuation of Hookshot: a native PC port of the Nintendo Switch 2 edition of Ocarina of Time, built from your own copy of the game.",
+   "downloads": null,
+   "trust": null,
+   "scan": {
+    "at": "2026-11-22T06:31:29.946Z",
+    "engine": "ClamAV 1.5.5/28190/Sat Nov 21 01:27:04 2026",
+    "files": 2
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-11-17T22:15:57Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": {
+     "fps60": "frame rates above 60",
+     "widescreen": "ultrawide and 4:3 with the HUD kept in place",
+     "hd": "Vulkan, any resolution, ultrawide",
+     "mods": "- Mods: file mods, ExeFS patches and cheats, ordered and switched on a Mods tab in the in-game menu."
+    }
+   },
+   "listedAt": "2026-11-18"
+  },
+  {
+   "id": "notrexed:hookshot/hookshot",
+   "title": "The Legend of Zelda: Ocarina of Time Switch 2 Edition (Hookshot)",
+   "console": "Nintendo Switch 2",
+   "project": "Hookshot",
+   "repo": "Hookshot/Hookshot",
+   "repoUrl": "https://git.notrexed.dev/Hookshot/Hookshot",
+   "host": "notrexed",
+   "website": null,
+   "platforms": [
+    "Windows",
+    "Linux"
+   ],
+   "version": "v3.0.2",
+   "status": "unknown",
+   "updatedAt": null,
+   "stars": null,
+   "repoGames": null,
+   "description": "Ocarina of Time (Switch 2), native on Windows & Linux",
+   "downloads": null,
+   "trust": null,
+   "scan": {
+    "at": "2026-11-21T20:27:24.711Z",
+    "engine": "ClamAV 1.5.5/28190/Sat Nov 21 01:27:04 2026",
+    "files": 2
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-11-19T07:34:10Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "mentioned",
+    "deckQuote": "| Steam Deck: the game freezes and closes in Kokiri Forest or the Great Deku Tree (`gfx_0.0.0 timeout` in `journalctl -k`) |",
+    "features": {
+     "fps60": "- High frame rates (60, 90, 120, 144, 165, 240 or uncapped, and 30), with the game kept at real-time speed.",
+     "widescreen": "- Any screen shape: ultrawide, 16:10 and 4:3, with the HUD at the screen's edges or in the middle 16:9.",
+     "hd": "- Upscaling and anti-aliasing: NVIDIA DLSS and DLAA, AMD FSR 4 and FSR 3.1, Intel XeSS, or none.",
+     "mods": "- Mods: RomFS mods, ExeFS code patches and Atmosphère cheats, in the emulators' folder layout."
+    }
+   },
+   "listedAt": "2026-11-19"
+  },
+  {
+   "id": "github:teamgdb/yakumo",
+   "title": "Monster Hunter Portable 3rd HD",
+   "console": "PlayStation Portable",
+   "project": "Yakumo",
+   "repo": "TeamGDB/Yakumo",
+   "repoUrl": "https://github.com/TeamGDB/Yakumo",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Windows",
+    "Linux"
+   ],
+   "version": "v0.7.5",
+   "status": "latest",
+   "updatedAt": "2026-10-13T03:23:39Z",
+   "stars": 625,
+   "repoGames": null,
+   "description": null,
+   "downloads": 53115,
+   "trust": {
+    "uploadedBy": null,
+    "uploaders": [],
+    "license": "MIT License",
+    "ownerSince": "2022-01-30T16:41:21Z",
+    "ownerIsOrg": true
+   },
+   "scan": null,
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-11-10T01:52:15Z",
+    "takedown": false,
+    "completeness": "playable",
+    "completenessQuote": "Status: playable",
+    "steamDeck": "verified",
+    "deckQuote": "Tested on macOS (Apple Silicon, Vulkan through MoltenVK), on a Steam Deck in Game Mode with native Vulkan and the built-in controls, and on Windows 11 with MSVC.",
+    "features": null
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:expansionpak/moderngekko",
+   "title": "Kirby's Return to Dream Land",
+   "console": "Wii",
+   "project": "KirbyWii recomp",
+   "repo": "ExpansionPak/ModernGekko",
+   "repoUrl": "https://github.com/ExpansionPak/ModernGekko",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Windows",
+    "Linux"
+   ],
+   "version": "kirby",
+   "status": "latest",
+   "updatedAt": "2026-07-22T13:03:43Z",
+   "stars": 187,
+   "repoGames": null,
+   "description": null,
+   "downloads": 15396,
+   "trust": {
+    "uploadedBy": "other",
+    "uploaders": [
+     "siahisaforker"
+    ],
+    "license": "GNU General Public License v3.0",
+    "ownerSince": "2026-03-27T11:07:04Z",
+    "ownerIsOrg": true
+   },
+   "scan": {
+    "at": "2026-10-18T18:52:25.730Z",
+    "engine": "ClamAV 1.5.4/28157/Sun Oct 18 02:24:14 2026",
+    "files": 2
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-09-17T02:30:47Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": {
+     "mods": "The runner loads code mods from Mods beside the executable and from <user-dir/Mods by default."
+    }
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:crowded-street/3sx",
+   "title": "Street Fighter III: 3rd Strike",
+   "console": "PlayStation 2",
+   "project": "3SX",
+   "repo": "crowded-street/3sx",
+   "repoUrl": "https://github.com/crowded-street/3sx",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS"
+   ],
+   "version": "rolling-pre-release",
+   "status": "prerelease",
+   "updatedAt": "2026-02-20T15:06:20Z",
+   "stars": 381,
+   "repoGames": null,
+   "description": null,
+   "downloads": 2139,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": "GNU Affero General Public License v3.0",
+    "ownerSince": "2025-10-06T23:10:32Z",
+    "ownerIsOrg": true
+   },
+   "scan": {
+    "at": "2026-10-27T00:57:48.983Z",
+    "engine": "ClamAV 1.5.4/28165/Mon Oct 26 02:27:07 2026",
+    "files": 3
+   },
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-09-23T04:24:00Z",
+    "takedown": false,
+    "completeness": "wip",
+    "completenessQuote": "fixes arcade balance regressions introduced in PS2 version, providing a truly arcade-perfect experience (WIP)",
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:alexbeavs-ps1-ports/ace-combat-3-electrosphere-usa-recomp",
+   "title": "Ace Combat 3: Electrosphere",
+   "console": "PlayStation",
+   "project": "ace-combat-3-electrosphere-usa-recomp",
+   "repo": "alexbeavs-ps1-ports/ace-combat-3-electrosphere-usa-recomp",
+   "repoUrl": "https://github.com/alexbeavs-ps1-ports/ace-combat-3-electrosphere-usa-recomp",
+   "host": "github",
+   "website": "https://alexbeavs-ps1-ports.github.io/psxrecomp-ports/#ace-combat-3-electrosphere-usa",
+   "platforms": [
+    "Windows",
+    "Linux",
+    "macOS"
+   ],
+   "version": "v0.3.8",
+   "status": "latest",
+   "updatedAt": "2026-11-15T16:11:36Z",
+   "stars": 27,
+   "repoGames": null,
+   "description": null,
+   "downloads": 1382,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": null,
+    "ownerSince": "2026-09-21T11:55:49Z",
+    "ownerIsOrg": true
+   },
+   "scan": {
+    "at": "2026-11-16T06:56:42.514Z",
+    "engine": "ClamAV 1.5.4/28184/Sun Nov 15 01:27:28 2026",
+    "files": 3
+   },
+   "facts": {
+    "aiUse": "generated",
+    "aiQuote": "AI writes the code, but I always test it myself before pushing",
+    "archived": false,
+    "pushedAt": "2026-11-12T00:31:17Z",
+    "takedown": false,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": null
+   },
+   "listedAt": "2026-09-13"
+  },
+  {
+   "id": "github:hezkore/hez-gta-re3#grand-theft-auto-iii",
+   "title": "Grand Theft Auto III",
+   "console": "PC (Windows)",
+   "project": "hez-gta-re3",
+   "repo": "Hezkore/hez-gta-re3",
+   "repoUrl": "https://github.com/Hezkore/hez-gta-re3",
+   "host": "github",
+   "website": null,
+   "platforms": [
+    "Linux",
+    "Windows"
+   ],
+   "version": "nightly-2026-10-29",
+   "status": "prerelease",
+   "updatedAt": "2026-10-29T00:22:02Z",
+   "stars": 151,
+   "repoGames": 2,
+   "description": "GTA3:RE and Vice City:RE modified by Hezkore",
+   "downloads": 2757,
+   "trust": {
+    "uploadedBy": "bot",
+    "uploaders": [],
+    "license": null,
+    "ownerSince": "2012-05-10T18:24:37Z",
+    "ownerIsOrg": false
+   },
+   "scan": {
+    "at": "2026-10-29T21:38:25.643Z",
+    "engine": "ClamAV 1.5.4/28168/Thu Oct 29 02:24:16 2026",
+    "files": 4
+   },
+   "listedAt": "2026-10-29",
+   "facts": {
+    "aiUse": null,
+    "aiQuote": null,
+    "archived": false,
+    "pushedAt": "2026-10-29T00:22:01Z",
+    "takedown": true,
+    "completeness": "unknown",
+    "completenessQuote": null,
+    "steamDeck": "none",
+    "deckQuote": null,
+    "features": {
+     "widescreen": "Widescreen support (properly scaled HUD, Menu and FOV)"
+    }
+   }
+  }
+ ]
+}

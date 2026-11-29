@@ -320,7 +320,7 @@ def fetch_recomp_banner(r: rc.Recomp, sgdb_key: str = "", retry: bool = False) -
         return hit
     if not retry and _missed(_dir() / f"back_{key}.miss"):
         return None
-    platform = rc.LB_PLATFORMS.get(r.system, r.system if r.system != rc.UNKNOWN_SYSTEM else "")
+    platform = rc.lb_platform(r.system)
     for title in rc._title_fallbacks(r.game) or [r.game]:
         if hit := fetch_backdrop(key, title, platform, sgdb_key, retry=True):  # (the miss was checked above, once, for all the titles)
             return hit

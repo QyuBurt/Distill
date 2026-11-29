@@ -1,6 +1,6 @@
 """The Add recomp window: put a project that isn't on any list yet on the PC Recomps page. It is laid out like an edit window for a
 game in a library manager: an empty poster at the top left (the shape of SteamGridDB's standard 600 x 900 poster) that can be searched
-for on SteamGridDB, uploaded from the person's own computer or removed, and beside it the project's GitHub address with Check, which
+for on SteamGridDB, uploaded from the person's own computer or removed, and beside it the project's address (GitHub, GitLab or a server of its own) with Check, which
 fills in the name, game, platform, type and About below it for the person to correct. Everything else (which systems it runs on,
 which download to pick, which game dump it needs, links, a note for first launch) is folded away under Additional details. Nothing is
 downloaded here. The same window edits an entry from the player's own list."""
@@ -487,13 +487,13 @@ class AddRecompDialog(FramelessDialog):
         right.setSpacing(12)
         top.addLayout(right, 1)
         self.repo = QLineEdit()
-        self.repo.setPlaceholderText("github.com/owner/name")
+        self.repo.setPlaceholderText("github.com/owner/name  or  https://git.example.com/owner/name")
         self.repo.setClearButtonEnabled(True)
         self.repo.textChanged.connect(self._repo_edited)
         self.repo.returnPressed.connect(self._look)
         self.look_btn = accent_button("Check")
         self.look_btn.setAutoDefault(False)
-        self.look_btn.setToolTip("Look at the repository: it fills in the name, game, platform and type where it can, and shows which downloads it has.")
+        self.look_btn.setToolTip("Look at the project: it fills in the name, game, platform and type where it can, and shows which downloads it has.")
         self.look_btn.clicked.connect(self._look)
         repo_row = QHBoxLayout()
         repo_row.setSpacing(8)
@@ -502,9 +502,10 @@ class AddRecompDialog(FramelessDialog):
         repo_row.addWidget(self.look_btn)
         repo_holder = QWidget()
         repo_holder.setLayout(repo_row)
-        right.addLayout(_stack("GitHub repository", repo_holder))
-        right.addWidget(hint("For a project that isn't listed yet. Distill downloads it from the repository's releases, checks it against the published "
-                             "checksum when there is one, and tells you when there's an update, like any other project. Only add projects you trust."))
+        right.addLayout(_stack("Project address", repo_holder))
+        right.addWidget(hint("For a project that isn't listed yet, on GitHub, on GitLab or on a server of its own (Forgejo or Gitea). Distill downloads it from the "
+                             "project's releases, checks it against the published checksum when there is one (GitHub publishes them; other sites don't), and tells "
+                             "you when there's an update, like any other project. Only add projects you trust."))
         self.evidence = QLabel()
         self.evidence.setWordWrap(True)
         self.evidence.setTextFormat(Qt.TextFormat.RichText)
@@ -626,7 +627,7 @@ class AddRecompDialog(FramelessDialog):
 
     def _fill(self, r: rc.Recomp) -> None:
         """The form for an entry that is being edited."""
-        self.repo.setText(r.repo)
+        self.repo.setText(rc.repo_url(r) if r.host else r.repo)  # (a project on another site is shown with its address: owner/name alone would say GitHub)
         self.name.setText(r.name)
         self.game.setText(r.game)
         self.system.setCurrentText(r.system)
@@ -766,11 +767,11 @@ class AddRecompDialog(FramelessDialog):
         else:
             lines.append(f'<span style="color:{warn}">No download found yet.</span> You can still add it: Distill will pick one up as soon as a release '
                          "has a file for this PC.")
-        lines.append(f'<span style="color:{mute}">★ {rep.stars:,}  ·  last push {rep.pushed or "?"}</span>')
+        lines.append(f'<span style="color:{mute}">' + (f"★ {rep.stars:,}  ·  " if rep.stars else "") + f'last push {rep.pushed or "?"}</span>')
         if rep.prerelease_only:
             lines.append(f'<span style="color:{warn}">Only pre-releases are published.</span>')
         if rep.archived:
-            lines.append(f'<span style="color:{bad}">This repository is archived: it no longer receives builds.</span>')
+            lines.append(f'<span style="color:{bad}">This project is archived: it no longer receives builds.</span>')
         self.evidence.setText("<br>".join(lines))
         # fill in only what the person hasn't typed, so Check never overwrites their words
         if "name" not in self._touched and rep.name:

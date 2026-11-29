@@ -4,11 +4,15 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import tempfile
+import time
 import unittest
+import urllib.error
 import zipfile
 import zlib
-from pathlib import Path
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest import mock
 
@@ -185,6 +189,1125 @@ class InstallTests(Isolated):
         rc.uninstall(store, recomp())
         self.assertFalse(Path(inst.folder).exists())
         self.assertIsNone(store.installed("g"))
+
+    def test_a_default_install_is_sized_with_everything_beside_it_and_counted_once(self):
+        store, inst, _ = self.run_install(make_zip({"Game.exe": b"MZ", "data/a.bin": b"x" * 100}), recomp())
+        app = sum(p.stat().st_size for p in Path(inst.folder).rglob("*") if p.is_file())
+        self.assertGreaterEqual(app, 102)
+        home = rc.root() / "games" / "g"
+        self.assertIn(home, Path(inst.folder).parents)  # the install sits inside the project's own folder
+        self.assertEqual(rc.install_size(store, "g"), app)  # counted once, not once for each of the two folders
+        (home / "settings.cfg").write_bytes(b"z" * 7)  # something the game keeps beside the install: uninstalling deletes it too
+        self.assertEqual(rc.install_size(store, "g"), app + 7)
+        self.assertIsNone(rc.install_size(store, "not-installed"))
+        rc.uninstall(store, recomp())
+        self.assertFalse(home.exists())
+        self.assertIsNone(rc.install_size(store, "g"))
+
+    def test_an_install_in_the_recomps_folder_is_sized_with_the_projects_data_folder(self):
+        store = rc.Store(self.tmp / "state.json")
+        lib = self.tmp / "lib"
+        (lib / "Game").mkdir(parents=True)
+        (lib / "Game" / "Game.exe").write_bytes(b"x" * 100)
+        rc.set_recomps_root(store, lib)
+        store.set_installed(rc.Installed("h", "v1", str(lib / "Game"), "Game.exe"))
+        saves = rc.root() / "games" / "h"
+        saves.mkdir(parents=True)
+        (saves / "save.dat").write_bytes(b"y" * 50)
+        self.assertEqual(rc.install_size(store, "h"), 150)  # the folder and the data folder, which are two places here
+        rc.uninstall(store, recomp(id="h"))
+        self.assertFalse((lib / "Game").exists())
+        self.assertFalse(saves.exists())  # what the size counted is what the uninstall deletes
+        self.assertTrue(lib.exists())  # the Recomps folder itself stays
+
+    def test_a_linked_copy_or_one_outside_our_folders_has_no_size_and_is_never_deleted(self):
+        store, inst, _ = self.run_install(make_zip({"Game.exe": b"MZ"}), recomp())
+        store.set_installed(rc.Installed("g", "v1", inst.folder, inst.exe, linked="folder"))
+        self.assertIsNone(rc.install_size(store, "g"))  # the person's own: forgotten, not deleted
+        rc.uninstall(store, recomp())
+        self.assertTrue(Path(inst.folder).exists())
+        self.assertIsNone(store.installed("g"))
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "Other.exe").write_bytes(b"MZ")
+        store.set_installed(rc.Installed("o", "v1", str(elsewhere), "Other.exe"))  # not linked, but not in a folder Distill installs into
+        self.assertIsNone(rc.deletable_folder(store, store.installed("o")))
+        self.assertIsNone(rc.install_size(store, "o"))
+        rc.uninstall(store, recomp(id="o"))
+        self.assertTrue(elsewhere.exists())
+        self.assertIsNone(store.installed("o"))
+
+    def test_the_folder_distill_installs_into_is_never_itself_deleted(self):
+        store = rc.Store(self.tmp / "state.json")
+        store.set_installed(rc.Installed("g", "v1", str(rc.root()), "Game.exe"))
+        self.assertIsNone(rc.deletable_folder(store, store.installed("g")))
+        self.assertIsNone(rc.deletable_folder(store, None))
+
+
+class BookmarkTests(Isolated):
+    def store(self) -> rc.Store:
+        return rc.Store(self.tmp / "state.json")
+
+    def test_bookmarks_round_trip_and_survive_a_reload(self):
+        store = self.store()
+        self.assertEqual(store.bookmarks(), {})
+        store.set_bookmarked("a", True, "v1")
+        store.set_bookmarked("b", True)
+        self.assertEqual(self.store().bookmarks(), {"a": "v1", "b": ""})
+        store.set_bookmarked("a", True, "v9")  # bookmarking again changes nothing
+        self.assertEqual(store.bookmarks()["a"], "v1")
+        store.set_bookmarked("a", False)
+        self.assertFalse(store.is_bookmarked("a"))
+        self.assertTrue(store.is_bookmarked("b"))
+        store.set_bookmarked("zzz", False)  # removing a bookmark that was never made is harmless
+
+    def test_a_damaged_bookmark_list_is_ignored_and_mended_by_the_next_bookmark(self):
+        store = self.store()
+        store.put("bookmarks", ["x"])
+        self.assertEqual(store.bookmarks(), {})
+        store.mark_seen("x", "v1")  # (must not raise)
+        store.set_bookmarked("a", True)
+        self.assertEqual(store.bookmarks(), {"a": ""})
+
+    def test_news_is_a_release_newer_than_the_one_last_seen(self):
+        self.assertTrue(rc.bookmark_news("v1.0", "v1.1"))
+        self.assertFalse(rc.bookmark_news("v1.1", "v1.1"))
+        self.assertFalse(rc.bookmark_news("v1.1", "v1.0"))
+        self.assertFalse(rc.bookmark_news(None, "v2"))  # not bookmarked
+        self.assertFalse(rc.bookmark_news("", "v2"))  # bookmarked before any release was known: nothing to compare with
+        self.assertFalse(rc.bookmark_news("v1", ""))
+
+    def test_the_first_release_seen_is_the_starting_point_not_news(self):
+        store = self.store()
+        store.set_bookmarked("a", True)
+        rc.note_release(store, "a", "v1")
+        self.assertEqual(store.bookmarks()["a"], "v1")
+        rc.note_release(store, "a", "v2")  # only a project with nothing seen takes the first one
+        self.assertEqual(store.bookmarks()["a"], "v1")
+        self.assertTrue(rc.bookmark_news(store.bookmarks()["a"], "v2"))
+        rc.note_release(store, "never-bookmarked", "v3")
+        self.assertNotIn("never-bookmarked", store.bookmarks())
+
+    def test_mark_seen_clears_the_news_and_only_touches_bookmarked_projects(self):
+        store = self.store()
+        store.set_bookmarked("a", True, "v1")
+        store.mark_seen("a", "v2")
+        self.assertFalse(rc.bookmark_news(store.bookmarks()["a"], "v2"))
+        store.mark_seen("b", "v2")
+        self.assertNotIn("b", store.bookmarks())
+        self.assertEqual(self.store().bookmarks(), {"a": "v2"})  # and it was saved
+
+
+BUDDY = json.loads((Path(__file__).parent / "fixtures" / "decomp_buddy_sample.json").read_text(encoding="utf-8"))  # real entries, trimmed
+
+
+def buddy_entry(repo: str) -> dict:
+    return next(g for g in BUDDY["games"] if g["repo"] == repo)
+
+
+class DecompBuddyTests(Isolated):
+    def parsed(self) -> dict[str, rc.Recomp]:
+        return {r.repo: r for r in rc.parse_catalog(BUDDY, "Decomp Buddy")}
+
+    def test_it_is_told_apart_from_the_other_lists_that_also_say_games(self):
+        self.assertTrue(rc.is_decomp_buddy(BUDDY))
+        self.assertFalse(rc.is_decomp_buddy(DECOMP))
+        self.assertFalse(rc.is_decomp_buddy(QUIVER))
+        self.assertFalse(rc.is_decomp_buddy(None))
+        self.assertFalse(rc.is_decomp_buddy({"sources": {}, "games": [{"repo": "a/b"}]}))
+        self.assertIn("HarbourMasters/2ship2harkinian", self.parsed())  # parse_catalog sends it to the right reader...
+        self.assertEqual(len(rc.parse_catalog(DECOMP)), len(rc.parse_decomp_games(DECOMP)))  # ...and the other list still goes to its own
+
+    def test_only_what_can_be_installed_and_run_here_is_listed(self):
+        got = self.parsed()
+        self.assertNotIn("zwaetschge/ACGC-Android-Port", got)  # an Android-only port
+        self.assertNotIn("lemon32767/ccleste", got)  # archived
+        self.assertNotIn("BlackAndBlue95/Strikers-WiiCompiled", got)  # no release: nothing to install
+        for must in ("HarbourMasters/2ship2harkinian", "BanjoRecomp/BanjoRecomp", "danielgomesvieira2000/burnout3-pc", "bryanthaboi/gen1recomp"):
+            self.assertIn(must, got)
+        for r in got.values():
+            self.assertTrue(set(r.platforms) <= {"windows", "linux", "macos"} and r.platforms)
+            self.assertEqual(r.source, "Decomp Buddy")
+        self.assertEqual(len({r.id for r in got.values()}), len(got))
+
+    def test_a_projects_details_are_read(self):
+        r = self.parsed()["HarbourMasters/2ship2harkinian"]
+        self.assertEqual((r.name, r.system, r.latest, r.latest_at), ("2 Ship 2 Harkinian", "Nintendo 64", "5.0.1", "2026-08-25"))
+        self.assertTrue(r.game.startswith("The Legend of Zelda: Majora"))
+        self.assertGreater(r.stars, 1000)
+        self.assertEqual(r.updated, buddy_entry("HarbourMasters/2ship2harkinian")["facts"]["pushedAt"][:10])  # the last commit, not the last release
+        self.assertTrue(r.website.startswith("https://"))
+        self.assertEqual(r.score, 0.0)  # the feed has no score: curation ranks it by stars
+
+    def test_consoles_the_system_list_doesnt_know_are_named(self):
+        got = self.parsed()
+        self.assertEqual(got["ToolAssisted-run/Open4DBoxing"].system, "DOS")
+        pc = rc.parse_decomp_buddy({"sources": {}, "games": [dict(buddy_entry("HarbourMasters/2ship2harkinian"), console="PC (Windows)")]})
+        self.assertEqual(pc[0].system, "PC")
+        other = rc.parse_decomp_buddy({"sources": {}, "games": [dict(buddy_entry("HarbourMasters/2ship2harkinian"), console="Others")]})
+        self.assertEqual(other[0].system, rc.UNKNOWN_SYSTEM)
+        odd = rc.parse_decomp_buddy({"sources": {}, "games": [dict(buddy_entry("HarbourMasters/2ship2harkinian"), console="Amiga")]})
+        self.assertEqual(odd[0].system, "Amiga")  # not in systems.py: the feed's own name is kept
+
+    def test_a_repository_with_several_games_is_one_project_that_says_so(self):
+        games = [g for g in BUDDY["games"] if g["repo"] == "bryanthaboi/gen1recomp"]
+        self.assertGreater(len(games), 1)
+        listed = [r for r in rc.parse_catalog(BUDDY) if r.repo == "bryanthaboi/gen1recomp"]
+        self.assertEqual(len(listed), 1)
+        self.assertIn("Also plays:", listed[0].description)
+        self.assertIn(games[1]["title"].split(" and ")[0], listed[0].description)
+        self.assertEqual(listed[0].platforms, ("windows", "linux", "macos"))  # (its Android, iOS and Switch builds aren't ours to run)
+
+    def test_what_a_project_says_about_ai_is_kept_in_its_own_words(self):
+        got = self.parsed()
+        self.assertEqual(got["danielgomesvieira2000/burnout3-pc"].ai, "generated")
+        self.assertIn("Claude", got["danielgomesvieira2000/burnout3-pc"].ai_note)
+        self.assertEqual(got["BanjoRecomp/BanjoRecomp"].ai, "none")
+        self.assertIn("generative AI", got["BanjoRecomp/BanjoRecomp"].ai_note)
+        self.assertEqual(got["HarbourMasters/2ship2harkinian"].ai, "")  # silence is not a claim
+        self.assertEqual(got["HarbourMasters/2ship2harkinian"].ai_note, "")
+        self.assertEqual(set(rc.AI_MADE), {"assisted", "generated"})  # "hide AI-made" never hides a project that says it uses none
+        long = dict(buddy_entry("HarbourMasters/2ship2harkinian"), facts={"aiUse": "assisted", "aiQuote": "word  \n" * 200})
+        note = rc.parse_decomp_buddy({"sources": {}, "games": [long]})[0].ai_note
+        self.assertLessEqual(len(note), rc.AI_NOTE_MAX)
+        self.assertTrue(note.endswith("..."))
+        self.assertNotIn("\n", note)
+        junk = dict(buddy_entry("HarbourMasters/2ship2harkinian"), facts={"aiUse": "something new", "aiQuote": "x"})
+        self.assertEqual(rc.parse_decomp_buddy({"sources": {}, "games": [junk]})[0].ai, "")  # an unknown label is ignored, not shown
+
+    def test_only_a_stable_release_is_offered_as_the_latest(self):
+        got = self.parsed()
+        self.assertEqual(got["danielgomesvieira2000/burnout3-pc"].latest, "")  # a pre-release: not what Distill would install
+        self.assertEqual(got["BanjoRecomp/BanjoRecomp"].latest, "v1.0.2")
+
+    def test_version_hints_are_strict(self):
+        yes = [("v1.0.0", "v1.0.1"), ("1.2", "1.3.0"), ("windows-v1.9.8.6", "v1.9.9"), ("v1.2", "v1.10"), ("2.0", "10.0")]
+        no = [("v1.0.0", "v1.0.0"), ("1.2", "1.2.0"), ("v5.0.1", "v5.0.1-android.3"), ("v1.1.1", "rolling-pre-release"), ("rolling-pre-release", "v1.0"),
+              ("v1.10", "v1.9"), ("nightly-2026-10-01", "nightly-2026-10-25"), ("", "v1"), ("v1", "")]
+        for a, b in yes:
+            self.assertTrue(rc.newer_by_number(a, b), (a, b))
+        for a, b in no:
+            self.assertFalse(rc.newer_by_number(a, b), (a, b))
+        self.assertEqual(rc.release_core("v5.0.1-android.3"), (5, 0, 1))
+        self.assertEqual(rc.release_core("rolling-pre-release"), ())
+
+    def test_the_hint_drives_update_and_news_but_never_a_mere_difference(self):
+        inst = rc.Installed("g", "v1.0.0", "/x", "x.exe")
+        self.assertTrue(rc.update_hinted(inst, recomp(latest="v1.1.0")))
+        self.assertFalse(rc.update_hinted(inst, recomp(latest="v1.0.0")))
+        self.assertFalse(rc.update_hinted(inst, recomp(latest="rolling-pre-release")))
+        self.assertFalse(rc.update_hinted(inst, recomp(latest="")))
+        self.assertFalse(rc.update_hinted(None, recomp(latest="v9")))
+        self.assertFalse(rc.update_hinted(rc.Installed("g", "", "/x", "x.exe"), recomp(latest="v9")))  # a version nobody knows: nothing to compare
+        self.assertTrue(rc.news_hinted("v1.0.0", recomp(latest="v1.2.0")))
+        self.assertFalse(rc.news_hinted("v1.2.0", recomp(latest="v1.2.0")))
+        self.assertFalse(rc.news_hinted(None, recomp(latest="v9")))  # not bookmarked
+        self.assertFalse(rc.news_hinted("", recomp(latest="v9")))  # bookmarked before anything was known
+
+    def test_what_it_knows_is_laid_over_projects_from_any_list(self):
+        facts = rc.buddy_facts(BUDDY)
+        self.assertEqual(facts["|banjorecomp/banjorecomp"]["ai"], "none")  # (keyed by host and lower-case repo: a GitHub project has no host)
+        self.assertIn("https://git.magicbean.dev|magicbeandev/longshot", facts)
+        mine = [recomp(id="a", repo="BanjoRecomp/BanjoRecomp"), recomp(id="b", repo="o/unknown"),
+                recomp(id="c", repo="harbourmasters/2SHIP2HARKINIAN", latest="9.9", ai="assisted", ai_note="theirs")]
+        a, b, c = rc.apply_buddy_facts(mine, facts)
+        self.assertEqual((a.ai, a.latest), ("none", "v1.0.2"))
+        self.assertEqual(b, mine[1])  # nothing known: untouched
+        self.assertEqual((c.latest, c.ai, c.ai_note), ("9.9", "assisted", "theirs"))  # what a list already says is kept
+        self.assertEqual(rc.buddy_facts(DECOMP), {})
+        self.assertEqual(rc.buddy_facts(None), {})
+
+    def test_the_catalog_gets_its_ai_and_release_information_without_listing_its_projects(self):
+        data = json.loads(json.dumps(BUDDY))
+        for g in data["games"]:
+            if g["repo"] == "HarbourMasters/2ship2harkinian":
+                g["facts"]["aiUse"], g["facts"]["aiQuote"] = "assisted", "Some of it was written with an assistant."
+        feeds = {rc.DECOMP_GAMES_URL: DECOMP, rc.DECOMP_BUDDY_URL: data}
+        with mock.patch.object(rc, "_get", lambda url, *a, **k: json.dumps(feeds[url]).encode()):
+            cat = {r.id: r for r in rc.build_catalog([], curation="all")}
+        two = cat["2ship2harkinian"]  # a bundled project the feed knows by its repository
+        self.assertEqual((two.ai, two.latest, two.source), ("assisted", "5.0.1", ""))
+        self.assertIn("assistant", two.ai_note)
+        self.assertNotIn("danielgomesvieira2000-burnout3-pc", cat)  # its GitHub projects are not listed unless asked
+        self.assertTrue(all(r.host for r in cat.values() if r.source == rc.DECOMP_BUDDY_LABEL))  # (what it does list are the ones on other sites)
+
+    def test_its_own_figures_win_over_the_built_in_lists_but_not_over_a_checked_entry(self):
+        data = json.loads(json.dumps(BUDDY))
+        for g in data["games"]:
+            if g["repo"] == "BanjoRecomp/BanjoRecomp":
+                g["platforms"] = ["Windows"]
+        facts = rc.buddy_facts(data)
+        copied = recomp(id="a", repo="BanjoRecomp/BanjoRecomp", source=rc.DECOMP_GAMES_LABEL, stars=5, updated="2020-01-01")
+        checked = recomp(id="b", repo="BanjoRecomp/BanjoRecomp", source="", stars=5, updated="2020-01-01")
+        a, b = rc.apply_buddy_facts([copied, checked], facts)
+        self.assertEqual((a.stars, a.platforms), (buddy_entry("BanjoRecomp/BanjoRecomp")["stars"], ("windows",)))  # what it measured replaces the copy
+        self.assertRegex(a.updated, r"^2026-")
+        self.assertEqual((b.stars, b.updated, b.platforms), (5, "2020-01-01", checked.platforms))  # a checked entry's own figures stay
+        self.assertEqual(a.ai, b.ai)  # (and both get what only it knows)
+
+    def test_a_project_it_describes_fills_a_blank_description_and_never_replaces_one(self):
+        facts = rc.buddy_facts(BUDDY)
+        blank, written = rc.apply_buddy_facts([recomp(id="a", repo="BanjoRecomp/BanjoRecomp", description=""),
+                                               recomp(id="b", repo="BanjoRecomp/BanjoRecomp", description="Mine.")], facts)
+        self.assertEqual(blank.description, facts["|banjorecomp/banjorecomp"]["description"])
+        self.assertEqual(written.description, "Mine.")
+
+    def test_among_rivals_for_a_game_the_one_it_knows_comes_first(self):
+        known, unknown = recomp(listed="2026-01-01", score=1.0, stars=1), recomp(score=4.8, stars=2000)
+        self.assertGreater(rc._rank(known), rc._rank(unknown))
+        self.assertFalse(rc.known_to_buddy(unknown))
+        self.assertGreater(rc._rank(recomp(listed="2026-01-01", score=4.0)), rc._rank(recomp(listed="2026-01-01", score=3.0)))  # (then by the list's own score)
+
+    def test_the_catalog_lists_the_built_in_projects_with_its_figures(self):
+        bundled = {rc.repo_key(r) for r in rc.load_catalog([rc.bundled_catalog()])}
+        known = {f"|{g['repo']}".lower() for g in BUDDY["games"]}
+        mine = next(r for r in rc.parse_decomp_games(DECOMP) if rc.repo_key(r) not in bundled and rc.repo_key(r) not in known)
+        data = json.loads(json.dumps(BUDDY))
+        g = dict(data["games"][0], repo=mine.repo, host="github", stars=mine.stars + 777, platforms=["Windows"], project="x",
+                 facts={**data["games"][0]["facts"], "pushedAt": "2026-10-01T00:00:00Z", "archived": False, "takedown": False})
+        data["games"].append(g)
+        feeds = {rc.DECOMP_GAMES_URL: DECOMP, rc.DECOMP_BUDDY_URL: data}
+        with mock.patch.object(rc, "_get", lambda url, *a, **k: json.dumps(feeds[url]).encode()):
+            cat = {r.repo: r for r in rc.build_catalog([], curation="all")}
+        got = cat[mine.repo]
+        self.assertEqual((got.source, got.stars, got.platforms, got.updated), (rc.DECOMP_GAMES_LABEL, mine.stars + 777, ("windows",), "2026-10-01"))
+
+    def test_its_own_projects_are_listed_when_asked_and_after_the_other_lists(self):
+        feeds = {rc.DECOMP_GAMES_URL: DECOMP, rc.DECOMP_BUDDY_URL: BUDDY}
+        with mock.patch.object(rc, "_get", lambda url, *a, **k: json.dumps(feeds[url]).encode()):
+            cat = {r.repo: r for r in rc.build_catalog([], curation="all", buddy_list=True)}
+        self.assertEqual(cat["danielgomesvieira2000/burnout3-pc"].source, "Decomp Buddy")
+        self.assertEqual(cat["danielgomesvieira2000/burnout3-pc"].ai, "generated")
+        self.assertEqual(cat["HarbourMasters/2ship2harkinian"].source, "")  # already bundled: listed once, by the checked entry
+        self.assertEqual(len([r for r in cat.values() if r.repo.lower() == "harbourmasters/2ship2harkinian"]), 1)
+
+    def test_nothing_is_fetched_when_the_built_in_lists_are_off_or_it_cannot_be_reached(self):
+        with mock.patch.object(rc, "_get", side_effect=AssertionError("no network")), mock.patch.object(rc, "fetch_source", return_value=[]):
+            rc.build_catalog(builtin=False)
+        def down(url, *a, **k):
+            if url == rc.DECOMP_BUDDY_URL:
+                raise OSError("offline")
+            return json.dumps(DECOMP).encode()
+        with mock.patch.object(rc, "_get", down):
+            cat = rc.build_catalog([], curation="all", buddy_list=True)  # unreachable: the catalog is simply without it
+        self.assertTrue(cat)
+        self.assertTrue(all(r.source != rc.DECOMP_BUDDY_LABEL and not r.ai for r in cat))
+
+    def test_it_can_also_be_a_source_the_person_adds(self):
+        path = self.tmp / "buddy.json"
+        path.write_text(json.dumps(BUDDY), encoding="utf-8")
+        got = rc.fetch_source(str(path))
+        self.assertTrue(got)
+        self.assertTrue(all(r.source == "Decomp Buddy" for r in got))
+
+    def test_the_standing_choices_are_remembered(self):
+        s = rc.Store(self.tmp / "s.json")
+        self.assertFalse(s.buddy_list())
+        self.assertFalse(s.hide_ai())
+        s.set_buddy_list(True)
+        s.set_hide_ai(True)
+        again = rc.Store(self.tmp / "s.json")
+        self.assertTrue(again.buddy_list())
+        self.assertTrue(again.hide_ai())
+        again.set_hide_ai(False)
+        self.assertFalse(rc.Store(self.tmp / "s.json").hide_ai())
+
+
+def gitea_release(tag: str, files: list[tuple[str, int]], pre: bool = False, draft: bool = False) -> dict:
+    """A release as Forgejo and Gitea answer /api/v1/repos/{owner}/{repo}/releases (the shape documented for that API)."""
+    return {"id": 1, "tag_name": tag, "name": tag, "body": f"Notes for {tag}", "draft": draft, "prerelease": pre, "published_at": "2026-11-22T02:52:37Z",
+            "html_url": f"https://git.magicbean.dev/MagicBeanDev/Longshot/releases/tag/{tag}",
+            "assets": [{"id": n, "name": name, "size": size, "browser_download_url": f"https://git.magicbean.dev/attachments/uuid-{n}"}
+                       for n, (name, size) in enumerate(files)]}
+
+
+class FakeResponse(io.BytesIO):
+    headers: dict = {}
+
+
+class ForgeTests(Isolated):
+    def store(self) -> rc.Store:
+        s = rc.Store(self.tmp / "forge.json")
+        s.put("github_token", "SECRET-TOKEN")
+        return s
+
+    def serve(self, payload, seen: list):
+        def fake(req, timeout=None):
+            seen.append(req)
+            return FakeResponse(json.dumps(payload).encode())
+        return mock.patch.object(rc.urllib.request, "urlopen", fake)
+
+    def test_only_plain_public_https_sites_are_ever_contacted(self):
+        ok = {"https://git.magicbean.dev/a/b": "https://git.magicbean.dev", "https://GitLab.com/a/b": "https://gitlab.com",
+              "https://git.x.dev:443/a": "https://git.x.dev"}
+        for url, base in ok.items():
+            self.assertEqual(rc.forge_base(url), base, url)
+        for bad in ("http://git.magicbean.dev/a/b", "https://127.0.0.1/a", "https://10.0.0.2/a", "https://192.168.1.5/x", "https://[::1]/a",
+                    "https://localhost/x", "https://nas.local/x", "https://box.internal/x", "https://user:pw@git.x.dev/a", "https://git.x.dev:8443/a",
+                    "https://intranet/a", "https://exämple.com/x", "ftp://git.x.dev/a", "git.x.dev/a", "", None):
+            self.assertEqual(rc.forge_base(bad), "", bad)
+
+    def test_how_a_project_is_named_and_linked_depends_on_where_it_lives(self):
+        gh = recomp(repo="owner/name")
+        self.assertEqual(rc.source_name(gh), "GitHub")
+        self.assertEqual(rc.repo_links(gh), [("GitHub", "https://github.com/owner/name"), ("All releases", "https://github.com/owner/name/releases"),
+                                            ("Report an issue", "https://github.com/owner/name/issues")])
+        forge = recomp(repo="MagicBeanDev/Longshot", host="https://git.magicbean.dev")
+        self.assertEqual((rc.source_name(forge), rc.forge_kind(forge.host)), ("git.magicbean.dev", "gitea"))
+        self.assertEqual(rc.repo_links(forge)[1], ("All releases", "https://git.magicbean.dev/MagicBeanDev/Longshot/releases"))
+        lab = recomp(repo="sonicdcer/Starfox64Recomp", host="https://gitlab.com")
+        self.assertEqual((rc.source_name(lab), rc.forge_kind(lab.host)), ("GitLab", "gitlab"))
+        self.assertEqual(rc.repo_links(lab)[1][1], "https://gitlab.com/sonicdcer/Starfox64Recomp/-/releases")
+        self.assertEqual(rc.repo_links(lab)[2][1], "https://gitlab.com/sonicdcer/Starfox64Recomp/-/issues")
+
+    def test_a_forgejo_projects_releases_are_read_and_never_sent_a_login(self):
+        store, seen = self.store(), []
+        payload = [gitea_release("v3.1.1", [("Longshot-v3.1.1-x86_64.AppImage", 102304248)]),
+                   gitea_release("nightly-9", [("Longshot-win.zip", 5)], pre=True),
+                   gitea_release("draft-1", [("x.zip", 1)], draft=True)]
+        with self.serve(payload, seen):
+            got = rc.forge_releases("https://git.magicbean.dev", "MagicBeanDev/Longshot", store)
+        self.assertEqual([r.tag for r in got], ["v3.1.1", "nightly-9"])  # (the draft is left out)
+        self.assertTrue(got[1].prerelease and not got[0].prerelease)
+        self.assertEqual(got[0].assets[0]["name"], "Longshot-v3.1.1-x86_64.AppImage")
+        self.assertEqual(got[0].assets[0]["size"], 102304248)
+        self.assertEqual(got[0].assets[0]["url"], "https://git.magicbean.dev/attachments/uuid-0")
+        self.assertEqual(seen[0].full_url, "https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot/releases?limit=15")
+        self.assertFalse({k.lower() for k in seen[0].headers} & {"authorization", "private-token"})  # the GitHub key stays at GitHub
+        picked = rc.pick_asset(got[0].assets, None, "linux", "x86_64")
+        self.assertEqual(picked["name"], "Longshot-v3.1.1-x86_64.AppImage")
+
+    def test_a_release_file_at_an_unsafe_address_is_not_offered(self):
+        payload = [gitea_release("v1", [("good.zip", 1)])]
+        payload[0]["assets"] += [{"name": "a.zip", "size": 1, "browser_download_url": "http://git.magicbean.dev/attachments/a"},
+                                 {"name": "b.zip", "size": 1, "browser_download_url": "https://192.168.0.9/b.zip"},
+                                 {"name": "c.zip", "size": 1, "browser_download_url": ""}]
+        with self.serve(payload, []):
+            got = rc.forge_releases("https://git.magicbean.dev", "MagicBeanDev/Longshot", self.store())
+        self.assertEqual([a["name"] for a in got[0].assets], ["good.zip"])
+
+    def test_forge_releases_are_cached_and_survive_the_site_being_down(self):
+        store, seen = self.store(), []
+        with self.serve([gitea_release("v1", [("a.zip", 1)])], seen):
+            rc.forge_releases("https://git.magicbean.dev", "O/R", store)
+            rc.forge_releases("https://git.magicbean.dev", "O/R", store)
+        self.assertEqual(len(seen), 1)  # the second came from the cache
+        def down(req, timeout=None):
+            raise urllib.error.URLError("offline")
+        with mock.patch.object(rc.urllib.request, "urlopen", down):
+            self.assertEqual(rc.forge_releases("https://git.magicbean.dev", "O/R", store, force=True)[0].tag, "v1")  # the last listing, not an error
+            with self.assertRaises(rc.RecompError) as cm:
+                rc.forge_releases("https://git.magicbean.dev", "O/other", store)
+        self.assertIn("git.magicbean.dev", str(cm.exception))
+
+    def test_a_missing_or_refused_listing_says_so_in_words(self):
+        def refuse(code):
+            def fake(req, timeout=None):
+                raise urllib.error.HTTPError(req.full_url, code, "x", {}, None)
+            return mock.patch.object(rc.urllib.request, "urlopen", fake)
+        for code, words in ((404, "no public releases on git.magicbean.dev"), (429, "rate-limiting"), (500, "answered 500")):
+            with refuse(code), self.assertRaises(rc.RecompError) as cm:
+                rc.forge_releases("https://git.magicbean.dev", "O/R", self.store())
+            self.assertIn(words, str(cm.exception))
+        with self.assertRaises(rc.RecompError):
+            rc.forge_releases("http://git.magicbean.dev", "O/R", self.store())  # not https: never contacted
+
+    def test_a_gitlab_projects_releases_are_read_from_its_own_api(self):
+        payload = [{"tag_name": "v1.0.3", "name": "v1.0.3", "description": "Fixes", "released_at": "2026-08-11T10:00:00Z", "upcoming_release": False,
+                    "_links": {"self": "https://gitlab.com/sonicdcer/Starfox64Recomp/-/releases/v1.0.3"},
+                    "assets": {"links": [
+                        {"name": "Windows build", "direct_asset_url": "https://gitlab.com/sonicdcer/Starfox64Recomp/-/releases/v1.0.3/downloads/Starfox64Recomp-windows.zip"},
+                        {"name": "Linux.AppImage", "url": "https://gitlab.com/sonicdcer/Starfox64Recomp/-/package_files/7/download"},
+                        {"name": "elsewhere.zip", "url": "http://example.org/elsewhere.zip"}],
+                        "sources": [{"format": "zip", "url": "https://gitlab.com/x/-/archive/v1.0.3/x-v1.0.3.zip"}]}},
+                   {"tag_name": "v1.1.0-rc1", "name": "rc", "description": "", "released_at": "2026-09-01T00:00:00Z", "upcoming_release": True,
+                    "assets": {"links": []}}]
+        seen = []
+        with self.serve(payload, seen):
+            got = rc.forge_releases("https://gitlab.com", "sonicdcer/Starfox64Recomp", self.store())
+        self.assertEqual(seen[0].full_url, "https://gitlab.com/api/v4/projects/sonicdcer%2FStarfox64Recomp/releases?per_page=15")
+        self.assertEqual([r.tag for r in got], ["v1.0.3", "v1.1.0-rc1"])
+        self.assertTrue(got[1].prerelease)
+        self.assertEqual(got[0].published, "2026-08-11")
+        self.assertEqual(got[0].url, "https://gitlab.com/sonicdcer/Starfox64Recomp/-/releases/v1.0.3")
+        self.assertEqual([a["name"] for a in got[0].assets], ["Starfox64Recomp-windows.zip", "Linux.AppImage"])  # a name with no extension is read from the address
+        self.assertEqual(rc.pick_asset(got[0].assets, None, "windows", "x86_64")["name"], "Starfox64Recomp-windows.zip")
+
+    def test_releases_come_from_wherever_the_project_lives(self):
+        with mock.patch.object(rc, "releases", return_value=["gh"]) as gh, mock.patch.object(rc, "forge_releases", return_value=["forge"]) as fg:
+            self.assertEqual(rc.releases_for(recomp(repo="o/n")), ["gh"])
+            self.assertEqual(rc.releases_for(recomp(repo="o/n", host="https://git.magicbean.dev")), ["forge"])
+        gh.assert_called_once()
+        fg.assert_called_once()
+        self.assertEqual(fg.call_args.args[:2], ("https://git.magicbean.dev", "o/n"))
+
+    def test_a_project_elsewhere_is_never_looked_up_on_github(self):
+        with mock.patch.object(rc, "_get", side_effect=AssertionError("GitHub was asked")):
+            self.assertEqual(rc.project_about("MagicBeanDev/Longshot", None, True, "its own words", host="https://git.magicbean.dev"), "its own words")
+
+    def test_the_same_name_on_two_sites_is_two_projects(self):
+        gh = recomp(id="a", repo="Owner/Name", game="Game", system="PC", stars=500, updated="2026-11-01")
+        forge = recomp(id="b", repo="owner/name", game="Other", system="PC", stars=0, updated="2026-11-01", host="https://git.x.dev")
+        self.assertNotEqual(rc.repo_key(gh), rc.repo_key(forge))
+        self.assertEqual(rc.repo_key(gh), rc.repo_key(recomp(repo="owner/NAME")))  # (case never tells projects apart)
+
+    def test_a_site_that_gives_no_star_count_is_not_judged_unpopular(self):
+        clock = time.mktime(time.strptime("2026-11-23", "%Y-%m-%d"))
+        fresh = recomp(id="f", host="https://git.x.dev", stars=0, updated="2026-11-17")
+        old = recomp(id="o", host="https://git.x.dev", stars=0, updated="2024-01-01")
+        github = recomp(id="g", stars=0, updated="2026-11-17")
+        kept = {r.id for r in rc.curate([fresh, old, github], clock)}
+        self.assertEqual(kept, {"f"})  # recent and unrated: kept. Old: not. A GitHub project with a real count of nothing: not.
+
+    def test_projects_on_other_sites_are_listed_from_decomp_buddy_by_default(self):
+        feeds = {rc.DECOMP_GAMES_URL: DECOMP, rc.DECOMP_BUDDY_URL: BUDDY}
+        with mock.patch.object(rc, "_get", lambda url, *a, **k: json.dumps(feeds[url]).encode()):
+            cat = {r.repo: r for r in rc.build_catalog([], curation="all")}
+            both = {r.repo: r for r in rc.build_catalog([], curation="all", buddy_list=True, force=True)}
+        longshot = cat["MagicBeanDev/Longshot"]
+        self.assertEqual((longshot.host, longshot.source, longshot.name), ("https://git.magicbean.dev", "Decomp Buddy", "Longshot"))
+        self.assertEqual(longshot.game, "The Legend of Zelda: Ocarina of Time Switch 2 Edition")  # ("(Longshot)" is the project, named beside it already)
+        self.assertIn("Hookshot/Hookshot", cat)
+        self.assertIn("ethan4love/psx-recomp-port", cat)
+        self.assertNotIn("danielgomesvieira2000/burnout3-pc", cat)  # a GitHub project of its: only when asked
+        self.assertIn("danielgomesvieira2000/burnout3-pc", both)
+
+    def test_a_project_on_another_site_is_not_folded_under_a_github_one_for_the_same_game(self):
+        today = time.strftime("%Y-%m-%d")
+        gh = recomp(id="gh", name="Ports", repo="a/ports", game="Imaginary Racer", system="Nintendo 64", stars=900, updated=today)
+        gh2 = recomp(id="gh2", name="Lesser", repo="b/lesser", game="Imaginary Racer", system="Nintendo 64", stars=40, updated=today)
+        lab = recomp(id="lab", name="Recomp", repo="c/recomp", game="Imaginary Racer", system="Nintendo 64", updated=today, host="https://gitlab.com")
+        mine = recomp(id="mine", name="Longshot", repo="m/longshot", game="Imaginary Quest", system="Switch 2", updated=today, host="https://git.magicbean.dev")
+        rival = recomp(id="rival", name="Hookshot", repo="h/hookshot", game="Imaginary Quest", system="Switch 2", updated=today, host="https://git.notrexed.dev")
+        with mock.patch.object(rc, "fetch_source", return_value=[gh, gh2, lab, mine, rival]):
+            cat = {r.id: r for r in rc.build_catalog(["x"], builtin=False)}
+        self.assertEqual({"gh", "gh2", "lab", "mine", "rival"} & set(cat), {"gh", "lab", "mine", "rival"})  # one of each site's: a different site is a different slot
+        self.assertEqual([o[0] for o in cat["gh"].others], ["Lesser"])  # two on GitHub still fold, as they always did
+        self.assertEqual(cat["lab"].others, ())
+
+    def test_a_project_address_is_understood_wherever_it_lives(self):
+        mb, gl = "https://git.magicbean.dev", "https://gitlab.com"
+        cases = {
+            "github.com/o/n": ("", "o/n"), "o/n": ("", "o/n"), "foo.bar/baz": ("", "foo.bar/baz"),  # (an owner with a dot is not a site)
+            "https://www.github.com/o/n/releases/tag/v1": ("", "o/n"), "https://github.com/o/n.git": ("", "o/n"),
+            "https://git.magicbean.dev/MagicBeanDev/Longshot": (mb, "MagicBeanDev/Longshot"),
+            "https://git.magicbean.dev/MagicBeanDev/Longshot/releases/tag/v3.1.1": (mb, "MagicBeanDev/Longshot"),
+            "https://git.magicbean.dev/MagicBeanDev/Longshot.git": (mb, "MagicBeanDev/Longshot"),
+            "https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main?x=1#top": (mb, "MagicBeanDev/Longshot"),
+            "  git.magicbean.dev/MagicBeanDev/Longshot  ": (mb, "MagicBeanDev/Longshot"),  # (typed without the https://)
+            "https://gitlab.com/sonicdcer/Starfox64Recomp/-/releases/v1.0.3": (gl, "sonicdcer/Starfox64Recomp"),
+            "https://gitlab.com/group/sub/proj": (gl, "group/sub/proj"),  # (GitLab has sub-groups)
+            "https://gitlab.com/group/sub/proj/-/issues": (gl, "group/sub/proj"),
+            "https://gitlab.com/a/b/releases": (gl, "a/b"),
+        }
+        for text, want in cases.items():
+            self.assertEqual(rc.parse_project(text), want, text)
+
+    def test_a_project_address_that_cannot_be_used_says_why(self):
+        for text, words in (("http://git.x.dev/o/n", "Only https"), ("ftp://git.x.dev/o/n", "Only https"), ("https://192.168.1.2/o/n", "public https"),
+                            ("https://localhost/o/n", "public https"), ("https://git.x.dev/onlyowner", "owner/name"), ("https://git.x.dev/", "owner/name"),
+                            ("", "GitHub"), ("not a project", "GitHub"), ("a b/c", "GitHub")):
+            with self.assertRaises(rc.RecompError, msg=text) as cm:
+                rc.parse_project(text)
+            self.assertIn(words, str(cm.exception), text)
+
+    def test_a_project_on_another_site_is_saved_with_its_site_and_read_back(self):
+        entry = rc.custom_entry("https://git.magicbean.dev/MagicBeanDev/Longshot/releases", "Longshot", "Ocarina of Time Switch 2", "Nintendo Switch 2")
+        self.assertEqual((entry["host"], entry["repo"]), ("https://git.magicbean.dev", "MagicBeanDev/Longshot"))
+        self.assertEqual(entry["id"], "custom-git-magicbean-dev-magicbeandev-longshot")  # (the site is in the id: owner/name can exist on two sites)
+        same = rc.custom_entry("MagicBeanDev/Longshot", "Longshot", "G", "S", host="https://git.magicbean.dev/")
+        self.assertEqual((same["host"], same["repo"], same["id"]), (entry["host"], entry["repo"], entry["id"]))
+        github = rc.custom_entry("github.com/MagicBeanDev/Longshot", "Longshot", "G", "S")
+        self.assertNotIn("host", github)  # a GitHub project is saved exactly as before
+        self.assertEqual(github["id"], "custom-magicbeandev-longshot")
+        rc.save_user_entry(entry)
+        back = {r.id: r for r in rc.load_catalog([rc.user_catalog()])}[entry["id"]]
+        self.assertEqual((back.host, back.repo, rc.source_name(back)), ("https://git.magicbean.dev", "MagicBeanDev/Longshot", "git.magicbean.dev"))
+        with self.assertRaises(rc.RecompError):
+            rc.custom_entry("MagicBeanDev/Longshot", "Longshot", "G", "S", host="http://git.magicbean.dev")
+
+    def test_a_hand_edited_entry_with_an_unsafe_site_is_skipped_not_read_as_github(self):
+        good = rc.custom_entry("github.com/o/n", "Good", "G", "S")
+        bad = dict(good, id="bad", name="Bad", host="http://127.0.0.1:8080")
+        local = dict(good, id="local", name="Local", host="https://192.168.0.2")
+        rc.user_catalog().write_text(json.dumps({"recomps": [good, bad, local]}), encoding="utf-8")
+        self.assertEqual([r.id for r in rc.load_catalog([rc.user_catalog()])], [good["id"]])
+        self.assertEqual([r.name for r in rc.parse_catalog({"recomps": [good, bad]})], ["Good"])
+
+    def test_checking_a_project_on_another_site_asks_that_sites_own_api(self):
+        seen = []
+        def serve(req, timeout=None):
+            seen.append(req.full_url)
+            if "/api/v1/repos/MagicBeanDev/Longshot/releases" in req.full_url:
+                body = [gitea_release("v3.1.1", [("Longshot-v3.1.1-x86_64.AppImage", 102304248)])]
+            else:
+                body = {"name": "Longshot", "description": "A native PC port of Ocarina of Time", "website": "https://switch2e.com/tools/longshot/",
+                        "stars_count": 7, "archived": False, "updated_at": "2026-11-17T09:00:00Z", "topics": ["recompilation", "n64"]}
+            return FakeResponse(json.dumps(body).encode())
+        with mock.patch.object(rc.urllib.request, "urlopen", serve):
+            rep = rc.inspect_repo("https://git.magicbean.dev/MagicBeanDev/Longshot", rc.Store(self.tmp / "s.json"))
+        self.assertEqual(seen[0], "https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot")
+        self.assertTrue(rep.ok, rep.error)
+        self.assertEqual((rep.host, rep.repo, rep.name, rep.kind, rep.system), ("https://git.magicbean.dev", "MagicBeanDev/Longshot", "Longshot",
+                                                                           "Static recompilation", "Nintendo 64"))
+        self.assertEqual((rep.stars, rep.pushed, rep.release), (7, "2026-11-17", "v3.1.1"))
+        self.assertEqual(rep.website, "https://switch2e.com/tools/longshot/")
+        self.assertEqual(rep.downloads["linux"][0], "Longshot-v3.1.1-x86_64.AppImage")
+        self.assertNotIn("windows", rep.downloads)  # (the only file is a Linux AppImage)
+        self.assertFalse(any("github.com" in u for u in seen))
+
+    def test_checking_a_gitlab_project_reads_gitlabs_fields(self):
+        def serve(req, timeout=None):
+            if req.full_url.endswith("/releases?per_page=15"):
+                body = [{"tag_name": "v1.0.3", "name": "v1.0.3", "description": "", "released_at": "2026-08-11T10:00:00Z", "upcoming_release": False,
+                         "assets": {"links": [{"name": "Windows", "direct_asset_url": "https://gitlab.com/x/-/releases/v1.0.3/downloads/Starfox64Recomp-windows.zip"}]}}]
+            else:
+                body = {"name": "Starfox64Recomp", "description": "Star Fox 64 static recompilation", "web_url": "https://gitlab.com/sonicdcer/Starfox64Recomp",
+                        "star_count": 12, "archived": False, "last_activity_at": "2026-08-12T00:00:00Z", "topics": ["n64"]}
+            return FakeResponse(json.dumps(body).encode())
+        with mock.patch.object(rc.urllib.request, "urlopen", serve):
+            rep = rc.inspect_repo("https://gitlab.com/sonicdcer/Starfox64Recomp", rc.Store(self.tmp / "s.json"))
+        self.assertTrue(rep.ok, rep.error)
+        self.assertEqual((rep.stars, rep.pushed, rep.website, rep.release), (12, "2026-08-12", "", "v1.0.3"))  # (the project's own page is not a homepage)
+        self.assertIn("windows", rep.downloads)
+
+    def test_checking_a_project_on_another_site_that_fails_says_so_in_words(self):
+        def refuse(code):
+            def fake(req, timeout=None):
+                raise urllib.error.HTTPError(req.full_url, code, "x", {}, None)
+            return mock.patch.object(rc.urllib.request, "urlopen", fake)
+        for code, words in ((404, "doesn't exist on git.magicbean.dev"), (429, "rate-limiting"), (500, "answered 500")):
+            with refuse(code):
+                rep = rc.inspect_repo("https://git.magicbean.dev/o/n")
+            self.assertIn(words, rep.error)
+        def down(req, timeout=None):
+            raise urllib.error.URLError("offline")
+        with mock.patch.object(rc.urllib.request, "urlopen", down):
+            self.assertEqual(rc.inspect_repo("https://git.magicbean.dev/o/n").error, "Couldn't reach git.magicbean.dev.")
+        self.assertIn("public https", rc.inspect_repo("https://10.0.0.1/o/n").error)  # never even asked
+
+    def test_a_list_cannot_point_distill_at_the_local_network(self):
+        evil = dict(buddy_entry("HarbourMasters/2ship2harkinian"), host="evil", repo="a/b", repoUrl="https://192.168.0.5/a/b")
+        plain = dict(evil, repoUrl="http://git.example.com/a/b")
+        deep = dict(evil, repoUrl="https://git.example.com/a")  # (no project in the address)
+        for entry in (evil, plain, deep):
+            self.assertEqual(rc.parse_decomp_buddy({"sources": {}, "games": [entry]}), [], entry["repoUrl"])
+        self.assertEqual(rc.buddy_facts({"sources": {}, "games": [evil]}), {})
+        fine = dict(evil, repoUrl="https://git.example.com/a/b.git")
+        got = rc.parse_decomp_buddy({"sources": {}, "games": [fine]})
+        self.assertEqual((got[0].host, got[0].repo), ("https://git.example.com", "a/b"))
+
+
+class BuddyDetailTests(Isolated):
+    def by_repo(self) -> dict[str, rc.Recomp]:
+        return {r.repo: r for r in rc.parse_catalog(BUDDY, "Decomp Buddy")}
+
+    def test_how_far_along_and_the_steam_deck_are_read_with_the_projects_words(self):
+        r = self.by_repo()["TeamGDB/Yakumo"]
+        self.assertEqual((r.completeness, r.deck), ("playable", "verified"))
+        self.assertTrue(r.completeness_note and r.deck_note)
+        self.assertLessEqual(len(r.completeness_note), rc.NOTE_MAX)
+        wip = self.by_repo()["crowded-street/3sx"]
+        self.assertEqual((wip.completeness, wip.deck, wip.deck_note), ("wip", "", ""))  # no Deck word: no note either
+
+    def test_what_a_project_offers_comes_in_a_fixed_order_with_its_own_words(self):
+        r = self.by_repo()["HarbourMasters/2ship2harkinian"]
+        self.assertEqual([k for k, _ in r.features], ["mods"])
+        self.assertIn("mods folder", r.features[0][1])
+        entry = dict(buddy_entry("HarbourMasters/2ship2harkinian"), facts={"features": {"mods": "m", "hd": "h", "fps60": "f", "widescreen": "w", "unknown": "x", "hdr": ""}})
+        got = rc.parse_decomp_buddy({"sources": {}, "games": [entry]})[0]
+        self.assertEqual([k for k, _ in got.features], ["fps60", "widescreen", "hd", "mods"])  # (not the feed's order, and nothing it doesn't name)
+
+    def test_junk_in_the_feed_is_dropped_and_long_words_are_held(self):
+        entry = dict(buddy_entry("HarbourMasters/2ship2harkinian"), downloads=True, trust={"uploadedBy": "stranger", "uploaders": ["a", 7, "b", "c", "d"], "license": "L" * 200},
+                     scan="no", facts={"completeness": "done", "completenessQuote": "q", "steamDeck": "yes", "features": "none"})
+        r = rc.parse_decomp_buddy({"sources": {}, "games": [entry]})[0]
+        self.assertEqual((r.completeness, r.completeness_note, r.deck, r.features, r.uploaded_by, r.scanned_at, r.downloads), ("", "", "", (), "", "", 0))
+        self.assertEqual(r.uploaders, ("a", "b", "c"))  # (three at most, and only names)
+        self.assertLessEqual(len(r.license), 60)
+        quoted = dict(buddy_entry("HarbourMasters/2ship2harkinian"), facts={"completeness": "mostly", "completenessQuote": "word \n  " * 100})
+        note = rc.parse_decomp_buddy({"sources": {}, "games": [quoted]})[0].completeness_note
+        self.assertTrue(note.endswith("...") and len(note) <= rc.NOTE_MAX and "\n" not in note)
+
+    def test_chips_say_how_far_along_it_is_and_what_it_offers(self):
+        yak = rc.fact_chips(self.by_repo()["TeamGDB/Yakumo"])
+        self.assertEqual([c[0] for c in yak[:2]], ["Playable start to finish", "Steam Deck verified"])
+        self.assertEqual([c[1] for c in yak[:2]], ["ok", "ok"])
+        self.assertTrue(all(tip for _text, _tone, tip in yak[:2]))  # each carries the project's own sentence
+        tones = {k: rc.fact_chips(rc.Recomp("x", "x", "x", "x", "x", completeness=k))[0][1] for k in rc.COMPLETENESS_LABELS}
+        self.assertEqual(tones, {"playable": "ok", "mostly": "accent", "partial": "warn", "wip": "bad"})
+        self.assertEqual(rc.fact_chips(rc.Recomp("x", "x", "x", "x", "x", deck="mentioned"))[0][:2], ("Steam Deck: mentioned", "muted"))  # said, not claimed
+        self.assertEqual(rc.fact_chips(recomp()), [])
+        both = rc.fact_chips(rc.Recomp("x", "x", "x", "x", "x", features=(("hd", "q"), ("mods", "r"))))
+        self.assertEqual([(c[0], c[1]) for c in both], [("HD", "muted"), ("Mods", "muted")])
+
+    def test_trust_says_who_uploaded_the_files_and_flags_only_what_deserves_a_look(self):
+        today = datetime(2026, 11, 24, tzinfo=timezone.utc)
+        rows = lambda **kw: {label: (text, level) for label, text, level in rc.trust_rows(rc.Recomp("x", "x", "x", "x", "x", **kw), today)}  # noqa: E731
+        self.assertEqual(rows(uploaded_by="owner")["Release files"], ("Uploaded by the project's owner", ""))
+        self.assertEqual(rows(uploaded_by="bot")["Release files"], ("Uploaded by an automated build", ""))
+        self.assertEqual(rows(uploaded_by="regular", uploaders=("Eblo",))["Release files"], ("Uploaded by Eblo (a regular contributor)", ""))
+        text, level = rows(uploaded_by="other", uploaders=("siahisaforker",))["Release files"]
+        self.assertEqual(level, "warn")
+        self.assertIn("siahisaforker", text)
+        self.assertIn("isn't the owner", text)
+        self.assertEqual(rows(owner_since="2026-11-10")["Owner account"], ("Created 2026-11-10 (2 weeks ago)", "warn"))  # under a month old
+        self.assertEqual(rows(owner_since="2026-03-25")["Owner account"], ("Created 2026-03-25 (8 months ago)", ""))
+        self.assertEqual(rows(license="MIT License", downloads=1234567, scanned_at="2026-10-18")["Downloads"], ("1,234,567", ""))
+        self.assertIn("2026-10-18", rows(scanned_at="2026-10-18")["Malware scan"][0])
+        self.assertEqual(rc.trust_rows(recomp(), today), [])  # nothing known: nothing said
+        self.assertNotIn("Owner account", rows(owner_since="garbage"))
+
+    def test_how_long_ago_reads_naturally(self):
+        today = datetime(2026, 11, 24, tzinfo=timezone.utc)
+        for date, want in (("2026-11-24", "today"), ("2026-11-23", "1 day ago"), ("2026-11-11", "13 days ago"), ("2026-11-10", "2 weeks ago"), ("2026-10-27", "4 weeks ago"),
+                           ("2026-03-25", "8 months ago"), ("2023-11-01", "3 years ago"), ("2027-01-01", ""), ("soon", "")):
+            self.assertEqual(rc._ago(date, today), want, date)
+
+    def test_the_new_facts_are_laid_over_projects_from_any_list(self):
+        facts = rc.buddy_facts(BUDDY)
+        mine = rc.apply_buddy_facts([recomp(id="a", repo="TeamGDB/Yakumo"), recomp(id="b", repo="TeamGDB/Yakumo", completeness="partial", downloads=5)], facts)
+        self.assertEqual((mine[0].completeness, mine[0].deck), ("playable", "verified"))
+        self.assertGreater(mine[0].downloads, 0)
+        self.assertEqual((mine[1].completeness, mine[1].downloads), ("partial", 5))  # what a list already says is kept
+
+    def test_the_catalog_ranks_by_downloads_when_stars_and_score_tie(self):
+        few, many = recomp(id="few", stars=0, downloads=10, updated="2026-01-01"), recomp(id="many", stars=0, downloads=9000, updated="2025-01-01")
+        self.assertGreater(rc._rank(many), rc._rank(few))
+        self.assertGreater(rc._rank(recomp(stars=5, downloads=0)), rc._rank(recomp(stars=4, downloads=10 ** 6)))  # stars still come first
+
+
+class InstallSourceTests(Isolated):
+    def longshot(self) -> rc.Recomp:
+        return recomp(id="longshot", name="Longshot", repo="MagicBeanDev/Longshot", host="https://git.magicbean.dev", latest="v3.1.1", latest_at="2026-11-22")
+
+    def store(self) -> rc.Store:
+        return rc.Store(self.tmp / "choice.json")
+
+    def test_the_bundled_table_recommends_the_launcher_for_longshot(self):
+        choices = rc.alternatives_for(self.longshot())
+        self.assertEqual([(c.label, c.repo, c.recommended, c.original) for c in choices],
+                         [("Longshot Launcher", "MagicBeanDev/LongshotLauncher", True, False), ("Longshot Builder (command line)", "MagicBeanDev/Longshot", False, True)])
+        self.assertTrue(all(c.host == "https://git.magicbean.dev" and c.note for c in choices))
+        self.assertEqual([(c.label, c.original) for c in rc.alternatives_for(recomp(name="Plain", repo="o/n"))], [("Plain as listed", True)])  # always at least its own
+
+    def test_until_the_person_chooses_a_project_installs_from_the_recommended_repository(self):
+        store, r = self.store(), self.longshot()
+        got = rc.with_chosen_source(r, store)
+        self.assertEqual((got.repo, got.host, got.id, got.name), ("MagicBeanDev/LongshotLauncher", "https://git.magicbean.dev", "longshot", "Longshot"))
+        self.assertEqual((got.latest, got.latest_at), ("", ""))  # the catalog's newest-release word was about the other repository
+        store.set_install_from("longshot", "https://git.magicbean.dev", "MagicBeanDev/Longshot")  # choosing the original is a choice too
+        self.assertEqual(rc.with_chosen_source(r, store).repo, "MagicBeanDev/Longshot")
+        self.assertEqual(rc.with_chosen_source(r, store).latest, "v3.1.1")  # (nothing changed, so nothing is dropped)
+        store.clear_install_from("longshot")
+        self.assertEqual(rc.with_chosen_source(r, store).repo, "MagicBeanDev/LongshotLauncher")  # back to the recommendation
+        plain = recomp(id="plain", repo="o/n")
+        self.assertIs(rc.with_chosen_source(plain, store), plain)
+
+    def test_the_person_can_choose_any_repository_and_it_is_remembered(self):
+        store, r = self.store(), recomp(id="g", repo="o/n", latest="v1")
+        store.set_install_from("g", "", "other/fork")
+        self.assertEqual(self.store().install_from("g"), ("", "other/fork"))  # a GitHub repository: no host
+        got = rc.with_chosen_source(r, self.store())
+        self.assertEqual((got.repo, got.host, got.latest), ("other/fork", "", ""))
+        store.set_install_from("g", "https://gitlab.com", "group/sub/proj")
+        self.assertEqual(rc.with_chosen_source(r, self.store()).host, "https://gitlab.com")
+
+    def test_a_hand_edited_choice_that_cannot_be_used_is_ignored(self):
+        store = self.store()
+        for bad in ({"host": "http://git.x.dev", "repo": "o/n"}, {"host": "https://192.168.0.2", "repo": "o/n"}, {"repo": "not a repo"}, "text", None, {"host": "https://git.x.dev"}):
+            store.put("install_from", {"g": bad})
+            self.assertIsNone(self.store().install_from("g"), bad)
+        store.put("install_from", ["g"])
+        self.assertIsNone(self.store().install_from("g"))
+        recommended = rc.with_chosen_source(self.longshot(), self.store())
+        self.assertEqual(recommended.repo, "MagicBeanDev/LongshotLauncher")  # (so a damaged choice leaves the recommendation)
+
+    def test_every_address_in_the_bundled_table_is_one_distill_will_use(self):
+        table = rc._alternative_table()
+        self.assertTrue(table)
+        for entry in table:
+            self.assertTrue(rc.forge_base(entry["for"]["host"]), entry)
+            options = entry["options"]
+            self.assertEqual(sum(1 for o in options if o.get("recommended")), 1, entry)  # exactly one to use until chosen
+            for o in options:
+                host, repo = rc.parse_project(f"{o['host']}/{o['repo']}" if o.get("host") else o["repo"])
+                self.assertEqual((host, repo), (o.get("host", ""), o["repo"]))
+                self.assertTrue(o["label"] and o["note"])
+
+    def test_the_table_is_read_once_but_a_change_to_the_file_is_noticed(self):
+        folder = self.tmp / "assets"
+        folder.mkdir()
+        path = folder / "recomp_sources.json"
+        path.write_text(json.dumps({"alternatives": [{"for": {"repo": "a/b"}, "options": []}]}), encoding="utf-8")
+        with mock.patch.object(rc, "ASSETS_DIR", folder):
+            first = rc._alternative_table()
+            with mock.patch.object(Path, "read_text", side_effect=AssertionError("read again")):
+                self.assertIs(rc._alternative_table(), first)  # (the same list, from memory: no second read)
+            path.write_text(json.dumps({"alternatives": []}), encoding="utf-8")
+            os.utime(path, ns=(10 ** 18, 10 ** 18))
+            self.assertEqual(rc._alternative_table(), [])  # (edited: read again)
+            path.unlink()
+            self.assertEqual(rc._alternative_table(), [])  # (gone: nothing, not an error)
+
+    def test_the_launchers_documented_files_pick_the_right_download_per_system(self):
+        names = ["LongshotLauncher-v1.0.0-rc.9-windows-x64-setup.exe", "LongshotLauncher-v1.0.0-rc.9-windows-x64-portable.zip",
+                 "LongshotLauncher-v1.0.0-rc.9-x86_64.AppImage", "SHA256SUMS", "SHA256SUMS.sig"]
+        assets = [{"name": n, "size": 1000, "url": f"https://git.magicbean.dev/attachments/{i}", "digest": ""} for i, n in enumerate(names)]
+        self.assertEqual(rc.pick_asset(assets, None, "windows", "x64")["name"], "LongshotLauncher-v1.0.0-rc.9-windows-x64-portable.zip")  # a folder, not an installer
+        self.assertEqual(rc.pick_asset(assets, None, "linux", "x64")["name"], "LongshotLauncher-v1.0.0-rc.9-x86_64.AppImage")
+
+
+class RollbackTests(Isolated):
+    """An update is merged over the project's folder; the files it replaces are kept aside so it can be taken back."""
+
+    def put(self, store: rc.Store, files: dict, tag: str, rid: str = "g") -> rc.Installed:
+        payload = make_zip(files)
+        a = asset("Game-Windows.zip", len(payload), "")
+        rel = rc.Release(tag, tag, "", "", False, "", (a,))
+
+        class Resp(io.BytesIO):
+            headers = {"Content-Length": str(len(payload))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        with mock.patch.object(rc.urllib.request, "urlopen", lambda *a, **k: Resp(payload)), mock.patch.object(rc, "platform_key", lambda: "windows"):
+            return rc.Installer(store).install(recomp(id=rid), rel, a)
+
+    def two_versions(self):
+        store = rc.Store(self.tmp / "state.json")
+        v1 = self.put(store, {"Game.exe": b"MZ-v1", "data/a.bin": b"A1", "data/keep.bin": b"K"}, "v1")
+        live = Path(v1.folder)
+        (live / "saves").mkdir()
+        (live / "saves" / "slot1.sav").write_bytes(b"my progress")
+        v2 = self.put(store, {"Game.exe": b"MZ-v2", "data/a.bin": b"A2", "data/keep.bin": b"K", "new/b.bin": b"B2"}, "v2")
+        return store, live, v1, v2
+
+    def test_a_first_install_has_nothing_to_take_back(self):
+        store = rc.Store(self.tmp / "state.json")
+        inst = self.put(store, {"Game.exe": b"MZ"}, "v1")
+        self.assertIsNone(rc.rollback_info(store, "g"))
+        self.assertFalse(rc._undo_dir("g").exists())
+        self.assertTrue(inst.exe_path().is_file())
+        with self.assertRaises(rc.RecompError):
+            rc.rollback(store, "g")
+
+    def test_an_update_keeps_only_what_it_changes_and_says_how_many_files(self):
+        store, live, _v1, _v2 = self.two_versions()
+        info = rc.rollback_info(store, "g")
+        self.assertEqual(info, {"version": "v1", "from": "v2", "files": 3})  # Game.exe and a.bin replaced, b.bin added; keep.bin untouched
+        kept = sorted(p.relative_to(rc._undo_dir("g") / "files").as_posix() for p in (rc._undo_dir("g") / "files").rglob("*") if p.is_file())
+        self.assertEqual(kept, ["Game.exe", "data/a.bin"])  # (a file the update leaves as it was is not copied)
+
+    def test_rolling_back_puts_every_file_and_the_version_back(self):
+        store, live, v1, _v2 = self.two_versions()
+        (live / "config.ini").write_text("made by the game after the update")  # (not part of any update)
+        self.assertEqual((live / "Game.exe").read_bytes(), b"MZ-v2")
+        message = rc.rollback(store, "g")
+        self.assertEqual(message, "Rolled back to v1.")
+        self.assertEqual((live / "Game.exe").read_bytes(), b"MZ-v1")
+        self.assertEqual((live / "data" / "a.bin").read_bytes(), b"A1")
+        self.assertEqual((live / "data" / "keep.bin").read_bytes(), b"K")
+        self.assertFalse((live / "new" / "b.bin").exists())
+        self.assertFalse((live / "new").exists())  # (a folder that held only what the update added goes too)
+        self.assertEqual((live / "saves" / "slot1.sav").read_bytes(), b"my progress")  # the player's own data is never touched
+        self.assertEqual((live / "config.ini").read_text(), "made by the game after the update")
+        now = store.installed("g")
+        self.assertEqual((now.version, now.folder, now.exe), (v1.version, v1.folder, v1.exe))
+        self.assertFalse(rc._undo_dir("g").exists())  # used up
+        self.assertIsNone(rc.rollback_info(store, "g"))
+        with self.assertRaises(rc.RecompError):
+            rc.rollback(store, "g")  # (once, not over and over)
+
+    def test_only_the_last_update_can_be_taken_back(self):
+        store, live, _v1, _v2 = self.two_versions()
+        self.put(store, {"Game.exe": b"MZ-v3", "data/a.bin": b"A3", "data/keep.bin": b"K"}, "v3")
+        self.assertEqual(rc.rollback_info(store, "g")["version"], "v2")  # not v1: a new update starts a new journal
+        rc.rollback(store, "g")
+        self.assertEqual((live / "Game.exe").read_bytes(), b"MZ-v2")
+        self.assertEqual(store.installed("g").version, "v2")
+        self.assertTrue((live / "new" / "b.bin").exists())  # (v2 had added it: it stays, as in v2)
+        self.assertIsNone(rc.rollback_info(store, "g"))
+
+    def test_a_journal_that_no_longer_matches_the_install_is_not_offered(self):
+        store, live, v1, v2 = self.two_versions()
+        store.set_installed(rc.Installed("g", "v9", v2.folder, v2.exe))  # changed since (a reinstall by hand, say)
+        self.assertIsNone(rc.rollback_info(store, "g"))
+        store.set_installed(v2)
+        self.assertIsNotNone(rc.rollback_info(store, "g"))
+        store.set_installed(rc.Installed("g", v2.version, str(self.tmp / "elsewhere"), v2.exe))  # moved
+        self.assertIsNone(rc.rollback_info(store, "g"))
+        store.set_installed(v2)
+        manifest = rc._undo_dir("g") / rc.UNDO_MANIFEST
+        data = json.loads(manifest.read_text())
+        manifest.write_text(json.dumps(dict(data, status="pending")))  # an update that never finished
+        self.assertIsNone(rc.rollback_info(store, "g"))
+        manifest.write_text("{ not json")
+        self.assertIsNone(rc.rollback_info(store, "g"))
+        store.set_installed(None, "g")
+        self.assertIsNone(rc.rollback_info(store, "g"))
+
+    def test_a_locked_file_stops_it_with_a_reason_and_keeps_the_way_back(self):
+        store, live, _v1, _v2 = self.two_versions()
+        with mock.patch.object(rc.shutil, "copy2", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(rc.RecompError) as cm:
+                rc.rollback(store, "g")
+        self.assertIn("still running", str(cm.exception))
+        self.assertIsNotNone(rc.rollback_info(store, "g"))  # nothing was used up: try again once it is closed
+        self.assertEqual(store.installed("g").version, "v2")
+        self.assertEqual(rc.rollback(store, "g"), "Rolled back to v1.")
+
+    def test_a_damaged_journal_is_refused_before_anything_is_touched(self):
+        for bad in ("../outside.txt", "/etc/passwd", "a\\b", "C:/x", "", "a/../b", "./x", "a//b", "a/", 7, None):
+            self.assertIsNone(rc._safe_relative(bad), bad)
+        self.assertEqual(rc._safe_relative("data/a.bin"), PurePosixPath("data/a.bin"))
+        store, live, _v1, _v2 = self.two_versions()
+        outside = self.tmp / "outside.txt"
+        outside.write_text("keep me")
+        manifest = rc._undo_dir("g") / rc.UNDO_MANIFEST
+        data = json.loads(manifest.read_text())
+        manifest.write_text(json.dumps(dict(data, added=["../../outside.txt"])))
+        with self.assertRaises(rc.RecompError) as cm:
+            rc.rollback(store, "g")
+        self.assertIn("damaged", str(cm.exception))
+        self.assertEqual(outside.read_text(), "keep me")
+        self.assertEqual((live / "Game.exe").read_bytes(), b"MZ-v2")  # (nothing was changed)
+        manifest.write_text(json.dumps(dict(data, replaced=["data/a.bin", "gone.bin"])))
+        with self.assertRaises(rc.RecompError) as cm:
+            rc.rollback(store, "g")
+        self.assertIn("incomplete", str(cm.exception))
+        self.assertEqual((live / "data" / "a.bin").read_bytes(), b"A2")  # (not even the first file was put back)
+
+    def test_an_update_goes_ahead_when_the_way_back_cannot_be_kept(self):
+        store = rc.Store(self.tmp / "state.json")
+        self.put(store, {"Game.exe": b"MZ-v1", "data/a.bin": b"A1"}, "v1")
+        with mock.patch.object(rc.filecmp, "cmp", side_effect=OSError("disk is full")):
+            self.put(store, {"Game.exe": b"MZ-v2", "data/a.bin": b"A2"}, "v2")
+        self.assertEqual(store.installed("g").version, "v2")
+        self.assertEqual(Path(store.installed("g").folder, "Game.exe").read_bytes(), b"MZ-v2")
+        self.assertIsNone(rc.rollback_info(store, "g"))  # no way back, and no half-journal left behind
+        self.assertFalse(rc._undo_dir("g").exists())
+
+    def test_uninstalling_takes_the_journal_too_and_its_room_is_counted(self):
+        store, live, _v1, _v2 = self.two_versions()
+        self.assertGreater(rc.install_size(store, "g"), rc.dir_size(live))  # (the copies kept aside take room, and the Installed card says so)
+        rc.uninstall(store, recomp(id="g"))
+        self.assertFalse(rc._undo_dir("g").exists())
+        store, live, _v1, v2 = self.two_versions()
+        store.set_installed(rc.Installed("g", v2.version, v2.folder, v2.exe, linked="folder"))  # a copy that is the player's own
+        rc.uninstall(store, recomp(id="g"))
+        self.assertFalse(rc._undo_dir("g").exists())  # the journal goes with it...
+        self.assertTrue((live / "Game.exe").is_file())  # ...the player's files do not
+
+    def test_only_recomps_keep_a_way_back(self):
+        import distill.emulators as em
+
+        self.assertTrue(rc.Installer.keep_undo)
+        self.assertFalse(em.EmulatorInstaller.keep_undo)
+
+
+class FakeHeaders(dict):
+    """What a response's headers are for these tests: a dict that is asked with .get."""
+
+
+class ConditionalDownloadTests(Isolated):
+    URL = "https://example.org/list.json"
+
+    def serve(self, calls: list, answers: list):
+        """Fake _get: each call is recorded and answered by the next item in `answers`: bytes (with headers set as the real one does), or an exception."""
+        def fake(url, token="", accept="", timeout=20, **kw):
+            calls.append(kw)
+            rc._LAST.headers = None
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            body, headers = answer
+            rc._LAST.headers = FakeHeaders(headers)
+            return body
+        return mock.patch.object(rc, "_get", fake)
+
+    def not_modified(self):
+        return urllib.error.HTTPError(self.URL, 304, "Not Modified", {}, None)
+
+    def test_an_unchanged_list_is_confirmed_not_downloaded_again(self):
+        calls: list = []
+        with self.serve(calls, [(b'{"a": 1}', {"ETag": '"v1"', "Last-Modified": "Mon, 23 Nov 2026 10:00:00 GMT"}), self.not_modified()]):
+            self.assertEqual(rc._read_source(self.URL, force=True), {"a": 1})
+            cache = rc._source_cache(self.URL)
+            os.utime(cache, (1, 1))  # (long out of date)
+            self.assertEqual(rc._read_source(self.URL, force=False), {"a": 1})  # still got it, from the copy held
+        self.assertEqual(calls, [{}, {"headers": {"If-None-Match": '"v1"'}}])  # (the first had nothing to ask with; the ETag is what is asked with)
+        self.assertGreater(cache.stat().st_mtime, time.time() - 60)  # and the copy is current for another few hours
+
+    def test_without_an_etag_the_modified_date_is_used_and_without_either_nothing_is_asked(self):
+        calls: list = []
+        with self.serve(calls, [(b'{"a": 1}', {"Last-Modified": "Mon, 23 Nov 2026 10:00:00 GMT"}), self.not_modified(), (b'{"a": 2}', {}), (b'{"a": 3}', {})]):
+            rc._read_source(self.URL, force=True)
+            rc._read_source(self.URL, force=True)
+            self.assertEqual(rc._read_source(self.URL, force=True), {"a": 2})  # (it had changed after all)
+            self.assertEqual(rc._read_source(self.URL, force=True), {"a": 3})  # (the server then said nothing: so nothing was asked)
+        self.assertEqual(calls[1], {"headers": {"If-Modified-Since": "Mon, 23 Nov 2026 10:00:00 GMT"}})
+        self.assertEqual(calls[2], {"headers": {"If-Modified-Since": "Mon, 23 Nov 2026 10:00:00 GMT"}})
+        self.assertEqual(calls[3], {})  # no validators were kept for the third copy
+
+    def test_a_changed_list_replaces_the_copy_and_its_validators(self):
+        calls: list = []
+        with self.serve(calls, [(b'{"a": 1}', {"ETag": '"v1"'}), (b'{"a": 2}', {"ETag": '"v2"'}), self.not_modified()]):
+            rc._read_source(self.URL, force=True)
+            self.assertEqual(rc._read_source(self.URL, force=True), {"a": 2})
+            self.assertEqual(rc._read_source(self.URL, force=True), {"a": 2})
+        self.assertEqual(calls[2], {"headers": {"If-None-Match": '"v2"'}})  # (asking about the newest copy, not the first)
+
+    def test_a_fresh_copy_is_used_without_asking_anyone(self):
+        calls: list = []
+        with self.serve(calls, [(b'{"a": 1}', {"ETag": '"v1"'})]):
+            rc._read_source(self.URL, force=True)
+            self.assertEqual(rc._read_source(self.URL, force=False), {"a": 1})
+        self.assertEqual(len(calls), 1)
+
+    def test_when_the_site_cannot_be_reached_the_copy_held_is_used(self):
+        calls: list = []
+        with self.serve(calls, [(b'{"a": 1}', {"ETag": '"v1"'}), urllib.error.URLError("offline"), urllib.error.HTTPError(self.URL, 500, "x", {}, None)]):
+            rc._read_source(self.URL, force=True)
+            self.assertEqual(rc._read_source(self.URL, force=True), {"a": 1})
+            self.assertEqual(rc._read_source(self.URL, force=True), {"a": 1})
+
+    def test_a_not_modified_answer_with_no_usable_copy_is_not_taken_for_data(self):
+        calls: list = []
+        with self.serve(calls, [(b'{"a": 1}', {"ETag": '"v1"'}), self.not_modified()]):
+            rc._read_source(self.URL, force=True)
+            rc._source_cache(self.URL).write_text("{ broken")
+            self.assertIsNone(rc._read_source(self.URL, force=True))
+
+
+class KeepInstalledTests(Isolated):
+    def store(self) -> rc.Store:
+        return rc.Store(self.tmp / "keep.json")
+
+    def build(self, store, listed, **kw):
+        with mock.patch.object(rc, "fetch_source", return_value=listed):
+            return {r.id: r for r in rc.build_catalog(["x"], builtin=False, store=store, **kw)}
+
+    def entries(self):
+        """The best project for a game, an active rival for the same game (curation folds it behind the best), and one nobody has touched in
+        years (curation drops it)."""
+        today = time.strftime("%Y-%m-%d")
+        best = recomp(id="best", name="Best", repo="a/best", game="Imaginary Racer", system="Nintendo 64", stars=900, updated=today)
+        rival = recomp(id="rival", name="Rival", repo="b/rival", game="Imaginary Racer", system="Nintendo 64", stars=40, updated=today)
+        ancient = recomp(id="ancient", name="Ancient", repo="c/ancient", game="Imaginary Quest", system="Nintendo 64", stars=1, updated="2020-01-01")
+        return best, rival, ancient
+
+    def install(self, store, *ids):
+        for rid in ids:
+            store.set_installed(rc.Installed(rid, "v1", str(self.tmp / rid), "x.exe"))
+
+    def test_without_being_installed_curation_folds_and_drops(self):
+        best, rival, ancient = self.entries()
+        control = self.build(self.store(), [best, rival, ancient])
+        self.assertEqual(set(control) & {"best", "rival", "ancient"}, {"best"})  # (the rival is behind it, the ancient one is gone)
+        self.assertEqual([o[0] for o in control["best"].others], ["Rival"])
+
+    def test_an_installed_project_is_never_folded_away_or_aged_out(self):
+        best, rival, ancient = self.entries()
+        store = self.store()
+        self.install(store, "rival", "ancient")
+        got = self.build(store, [best, rival, ancient])
+        self.assertEqual(set(got) & {"best", "rival", "ancient"}, {"best", "rival", "ancient"})  # installed: both stay, in their own right
+        self.assertEqual(got["best"].others, ())  # and the rival is not also named behind the best
+        self.assertEqual(got["best"].folded, ())
+
+    def test_the_projects_folded_behind_another_are_carried_in_full(self):
+        best, rival, ancient = self.entries()
+        folded = self.build(self.store(), [best, rival, ancient])["best"].folded
+        self.assertEqual([f.id for f in folded], ["rival"])
+        self.assertEqual((folded[0].name, folded[0].repo, folded[0].stars), ("Rival", "b/rival", 40))  # (all of it: it can be opened, installed, bookmarked)
+        self.assertEqual(folded[0].folded, ())
+
+    def test_a_project_no_list_mentions_is_listed_from_what_was_remembered(self):
+        best, rival, _ancient = self.entries()
+        rich = rc.replace(best, description="Fast", tags=("Recomp",), website="https://x.example", rom=rc.RomSpec(sha1=("ab" * 20,), names=(("star", "fox"),), exts=(".z64",), note="USA"),
+                          platforms=("windows", "linux"), source="Some list")
+        store = self.store()
+        self.install(store, "best")
+        first = self.build(store, [rich, rival])
+        self.assertFalse(first["best"].delisted)
+        self.assertEqual(store.known("best")["name"], "Best")  # (remembered while it was still listed)
+        gone = self.build(self.store(), [rival])["best"]  # the list no longer has it, but did load
+        self.assertTrue(gone.delisted)
+        for field in ("name", "game", "system", "repo", "description", "tags", "website", "rom", "platforms", "source"):
+            self.assertEqual(getattr(gone, field), getattr(rich, field), field)
+        self.assertEqual(rc.repo_links(gone)[0][1], "https://github.com/a/best")
+
+    def test_what_is_remembered_is_only_saved_when_it_changes(self):
+        best, _rival, _ancient = self.entries()
+        store = self.store()
+        self.install(store, "best")
+        with mock.patch.object(rc.Store, "save") as save:
+            store.remember([best])
+            store.remember([best])
+            store.remember([rc.replace(best, name="Renamed")])
+        self.assertEqual(save.call_count, 2)  # (the second was identical)
+        self.assertEqual(store.known("best")["name"], "Renamed")
+
+    def test_an_offline_catalog_never_claims_a_project_was_delisted(self):
+        best, _rival, _ancient = self.entries()
+        store = self.store()
+        self.install(store, "best")
+        self.build(store, [best])
+        with mock.patch.object(rc, "fetch_source", return_value=[]):  # nothing could be downloaded
+            got = {r.id: r for r in rc.build_catalog(["x"], builtin=False, store=rc.Store(self.tmp / "keep.json"))}
+        self.assertIn("best", got)  # still listed...
+        self.assertFalse(got["best"].delisted)  # ...and nothing is said about it
+
+    def test_a_project_that_moved_to_another_id_is_not_called_delisted(self):
+        best, _rival, _ancient = self.entries()
+        store = self.store()
+        self.install(store, "former-id")
+        store.remember([rc.replace(best, id="former-id")])
+        got = self.build(rc.Store(self.tmp / "keep.json"), [best])  # (the same repository, listed under a new id)
+        self.assertFalse(got["former-id"].delisted)
+
+    def test_a_project_remembered_with_nothing_still_shows_and_has_no_address(self):
+        store = self.store()
+        self.install(store, "some-old-port")
+        best, _rival, _ancient = self.entries()
+        lost = self.build(store, [best])["some-old-port"]
+        self.assertEqual((lost.name, lost.repo, lost.delisted), ("Some Old Port", "", True))
+        self.assertEqual(rc.repo_links(lost), [])  # (there is nothing to link to)
+
+    def test_a_snapshot_lists_the_project_again_exactly(self):
+        r = rc.replace(recomp(id="g", repo="o/n"), host="https://git.magicbean.dev", discord="d", cover="https://c/x.png", cover_path="a/b.png", launchbox_id="12",
+                       setup="Put the ROM here", source="S", rom=rc.RomSpec(sha1=("cd" * 20,), crc32=("0000abcd",), names=(("a", "b"), ("c",)), exts=(".z64", ".n64"), note="n"))
+        back = rc.from_snapshot("g", json.loads(json.dumps(rc.snapshot(r))))  # (through the file, as it is kept)
+        for field in ("id", "name", "game", "system", "repo", "host", "description", "tags", "website", "discord", "cover", "cover_path", "launchbox_id", "platforms", "setup", "source", "rom"):
+            self.assertEqual(getattr(back, field), getattr(r, field), field)
+        self.assertIsNone(rc.Store(self.tmp / "x.json").known("nothing"))
+
+    def test_takedown_archived_and_listed_come_from_decomp_buddy(self):
+        facts = rc.buddy_facts(BUDDY)
+        taken = facts["|hezkore/hez-gta-re3"]
+        self.assertTrue(taken["takedown"])
+        self.assertRegex(taken["listed"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertNotIn("Hezkore/hez-gta-re3", {r.repo for r in rc.parse_catalog(BUDDY)})  # (not listed: nothing to install)
+        over = rc.apply_buddy_facts([recomp(repo="Hezkore/hez-gta-re3"), recomp(repo="lemon32767/ccleste")], facts)
+        self.assertTrue(over[0].takedown)  # (laid over a project from any list: and over a remembered one)
+        self.assertTrue(over[1].archived)
+        self.assertFalse(over[1].takedown)
+
+    def test_new_within_counts_the_days_since_it_was_listed(self):
+        today = datetime(2026, 11, 25, tzinfo=timezone.utc)
+        mk = lambda listed: recomp(listed=listed)  # noqa: E731
+        self.assertTrue(rc.new_within(mk("2026-11-25"), 7, today))
+        self.assertTrue(rc.new_within(mk("2026-11-19"), 7, today))  # six days ago
+        self.assertFalse(rc.new_within(mk("2026-11-18"), 7, today))  # seven days ago is not "within 7"
+        self.assertFalse(rc.new_within(mk("2026-11-26"), 7, today))  # (not from the future)
+        self.assertFalse(rc.new_within(mk(""), 7, today))  # no date: not new
+        self.assertFalse(rc.new_within(mk("garbage"), 7, today))
+        self.assertTrue(rc.new_within(mk("2026-10-27"), 30, today))
 
 
 class ReleaseFetchTests(Isolated):
@@ -641,6 +1764,62 @@ class CoverTests(Isolated):
             raise rc.urllib.error.URLError("nope")
         with mock.patch.object(rc, "_get", fake):
             self.assertIsNotNone(rc.fetch_cover(r))
+
+    def _console_pages(self, entries: dict[str, str]) -> dict:
+        """A search for 'The Game' that finds one entry per id (id -> its console's LaunchBox name), each with a picture of its own."""
+        links = b"".join(b'<a href="/games/details/%s-the-game">x</a> ' % gid.encode() + b"." * 700 for gid in entries)
+        pages = {rc._LB_SEARCH + "The%20Game": links}
+        for gid, plat in entries.items():
+            slug = plat.lower().replace(" ", "-")
+            pages[rc._LB_IMAGES + gid] = b"<html>no pictures</html>"
+            pages[rc._LB_DETAIL + gid] = (f'<h1>The Game</h1><a href="/platforms/games/9-{slug}">{plat}</a>'
+                                          f'<meta property="og:image" content="https://images.launchbox-app.com/{gid}.jpg">').encode()
+        return pages
+
+    @staticmethod
+    def _serve(pages: dict):
+        def fake(url, *a, **k):
+            if url in pages:
+                return pages[url]
+            raise rc.urllib.error.URLError("nope")
+        return fake
+
+    def test_a_box_from_another_console_is_never_the_poster(self):
+        pages = self._console_pages({"1": "Sony Playstation 3"})
+        with mock.patch.object(rc, "_get", self._serve(pages)):
+            self.assertEqual(rc.launchbox_covers(recomp(system="Xbox 360")), [])  # only the PS3 entry exists: no PS3 case on the Xbox 360 version
+            self.assertEqual(rc.launchbox_covers(recomp(system="PC")), [])  # nor on the PC one
+            self.assertEqual(rc.launchbox_covers(recomp(system="PlayStation 3")), ["https://images.launchbox-app.com/1.jpg"])
+
+    def test_the_entry_on_the_right_console_is_found_among_several(self):
+        pages = self._console_pages({"1": "Sony Playstation 3", "2": "Microsoft Xbox 360", "3": "Windows"})
+        with mock.patch.object(rc, "_get", self._serve(pages)):
+            self.assertEqual(rc.launchbox_covers(recomp(system="Xbox 360")), ["https://images.launchbox-app.com/2.jpg"])
+            self.assertEqual(rc.launchbox_covers(recomp(system="PC")), ["https://images.launchbox-app.com/3.jpg"])
+            self.assertEqual(rc.launchbox_covers(recomp(system="PlayStation 3")), ["https://images.launchbox-app.com/1.jpg"])
+
+    def test_an_entry_that_was_picked_is_trusted_whatever_console_it_says(self):
+        pages = self._console_pages({"1": "Sony Playstation 3"})
+        with mock.patch.object(rc, "_get", self._serve(pages)):
+            self.assertEqual(rc.launchbox_covers(recomp(system="Xbox 360", launchbox_id="1")), ["https://images.launchbox-app.com/1.jpg"])
+
+    def test_pc_and_dos_have_launchbox_names_and_an_unknown_system_has_none(self):
+        self.assertEqual((rc.lb_platform("PC"), rc.lb_platform("DOS"), rc.lb_platform("Xbox 360")), ("Windows", "MS-DOS", "Microsoft Xbox 360"))
+        self.assertEqual((rc.lb_platform(rc.UNKNOWN_SYSTEM), rc.lb_platform("")), ("", ""))
+        self.assertEqual(rc.lb_platform("Atari 2600"), "Atari 2600")  # (no entry: as it is)
+
+    def test_posters_found_before_boxes_were_chosen_by_console_are_looked_for_again_once(self):
+        d = rc.root() / "posters-v3"
+        d.mkdir(parents=True)
+        for name, src in (("found", "other"), ("mine", "custom"), ("sgdb", "steamgriddb"), ("server", "romm"), ("kept", "steamgriddb-miss")):
+            (d / f"{name}.jpg").write_bytes(b"x")
+            (d / f"{name}.src").write_text(src)
+        rc.art_dir()
+        self.assertEqual(sorted(p.name for p in d.glob("*.jpg")), ["mine.jpg", "server.jpg", "sgdb.jpg"])  # the ones that were found by themselves are gone
+        (d / "later.jpg").write_bytes(b"x")
+        (d / "later.src").write_text("other")
+        rc.art_dir()
+        self.assertTrue((d / "later.jpg").exists())  # and it is only done once
 
     def test_no_readme_or_avatar_fallback_a_missing_poster_means_placeholder(self):
         r = recomp(id="h")

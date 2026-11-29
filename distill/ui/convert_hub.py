@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..convertpages import GROUPS, IN_OUT, TOOL_OF, organise_keys, page_keys
@@ -15,6 +15,8 @@ from ..orgreview import ACCENT
 from ..toolstate import describe, overview
 from .emu_cards import CardGrid, Clickable, section_header
 from .nav import PAGE_INFO
+from .pinmath import damped
+from .pinshape import PinMotion, paint_pin
 from .review_bar import ReviewBar
 from .settings_page import TOOL_TONES
 from .theme import T
@@ -33,6 +35,9 @@ class PinButton(QAbstractButton):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.toggled.connect(self._retip)
         self._retip(False)
+        self._motion = PinMotion(self)  # the same pin motion as the bookmark on the Recomps page
+        self._motion.changed.connect(self.update)
+        self.clicked.connect(self._motion.play)  # (clicked, not toggled: the pin is also set from the saved list, which must not play)
 
     def _retip(self, on: bool) -> None:
         self.setToolTip("In the sidebar. Click to take it out." if on else "Not in the sidebar. Click to pin it there.")
@@ -44,14 +49,10 @@ class PinButton(QAbstractButton):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(T.hover)
             p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7, 7)
-        colour = T.accent if self.isChecked() else T.fg3
-        p.translate(self.width() / 2, self.height() / 2)
-        p.rotate(0 if self.isChecked() else 40)  # pinned: needle straight down; not pinned: tilted
-        p.setPen(QPen(colour, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.setBrush(colour if self.isChecked() else Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(QRectF(-3.2, -8.0, 6.4, 8.0), 1.6, 1.6)  # the head
-        p.drawLine(QPointF(-5.0, 0.0), QPointF(5.0, 0.0))  # the collar
-        p.drawLine(QPointF(0.0, 0.0), QPointF(0.0, 7.5))  # the needle
+        pose = self._motion.pose()
+        pose = damped(pose, 0.45) if pose is not None else None  # (this pin is small: it rises less than the big one so it is not cut off)
+        solid = pose.fill >= 0.5 if pose is not None else self.isChecked()
+        paint_pin(p, self.width() / 2, self.height() / 2, T.accent if solid else T.fg3, self.isChecked(), 1.0, pose)
 
 
 class ConverterCard(Clickable):

@@ -1,0 +1,26 @@
+{
+ "about": "Other repositories a listed project can be installed from. A project's own listing is always an option too. `recommended` is the one used until the person chooses another.",
+ "alternatives": [
+  {
+   "for": {
+    "host": "https://git.magicbean.dev",
+    "repo": "MagicBeanDev/Longshot"
+   },
+   "options": [
+    {
+     "host": "https://git.magicbean.dev",
+     "repo": "MagicBeanDev/LongshotLauncher",
+     "label": "Longshot Launcher",
+     "recommended": true,
+     "note": "The program to install. It builds the game from your own copy of it, starts it and keeps it up to date. Longshot's own releases hold only its Builder, a command-line tool with no window."
+    },
+    {
+     "host": "https://git.magicbean.dev",
+     "repo": "MagicBeanDev/Longshot",
+     "label": "Longshot Builder (command line)",
+     "note": "For people who run the Builder themselves. It has no window of its own, so it can't be started from here."
+    }
+   ]
+  }
+ ]
+}

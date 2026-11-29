@@ -3101,6 +3101,825 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win.rc_mine.setChecked(False)  # a radio that can be switched off again
         self.assertEqual(ids(), {mine.id, "other"})
 
+    def _bookmarkable_catalog(self, win):
+        from distill import recomps as rcmod
+
+        mine = rcmod.replace(rcmod._recomp(rcmod.custom_entry("a/b", "Thing", "Game", "GameCube")), source=rcmod.CUSTOM_SOURCE)
+        other = rcmod.replace(mine, id="other", name="Other", repo="c/d", source="")
+        win._rc_apply_catalog([mine, other])
+        return mine, other
+
+    def test_bookmarking_a_recomp_marks_it_filters_the_grid_and_is_remembered(self):
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtTest import QTest
+
+        from distill import recomps as rcmod
+        from distill.ui.recomp_page import ID_ROLE, STATE_ROLE
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_bookmark_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):  # no GitHub
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            items = lambda: {win.rc_list.item(i).data(ID_ROLE): win.rc_list.item(i).data(STATE_ROLE) for i in range(win.rc_list.count())}  # noqa: E731
+            self.assertFalse(items()[mine.id]["bookmarked"])
+            win._rc_toggle_bookmark(mine.id)
+            self.assertTrue(win.rc_store.is_bookmarked(mine.id))
+            self.assertTrue(items()[mine.id]["bookmarked"])
+            self.assertFalse(items()["other"]["bookmarked"])
+            self.assertTrue(rcmod.Store().is_bookmarked(mine.id))  # remembered: a fresh store reads it back
+            win.rc_bookmarked.setChecked(True)
+            self.assertEqual(set(items()), {mine.id})
+            win._rc_toggle_bookmark(mine.id)  # un-bookmarked while the filter is on: the grid drops it once the click is done
+            QTest.qWait(30)
+            self.assertEqual(set(items()), set())
+            self.assertIn("Nothing is bookmarked yet", win.rc_status.text())
+
+    def test_a_bookmarked_recomp_shows_new_when_a_release_newer_than_the_last_seen_appears(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_bookmark_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            release = lambda tag: (rcmod.Release(tag, tag, "", "", False, "", ()), {"name": "x.zip", "size": 1})  # noqa: E731
+            win._rc_toggle_bookmark(mine.id)  # nothing known about its releases yet
+            win._apply_events([("recomp_latest", mine.id, release("v1"))])
+            self.assertEqual(win.rc_store.bookmarks()[mine.id], "v1")  # the first one seen is the starting point
+            self.assertFalse(win._rc_state(mine)["news"])
+            win._apply_events([("recomp_latest", mine.id, release("v2"))])
+            self.assertTrue(win._rc_state(mine)["news"])
+            win._rc_show_detail(mine.id)
+            win._rc_back()  # the person has opened its page: v2 is seen
+            self.assertFalse(win._rc_state(mine)["news"])
+            self.assertEqual(win.rc_store.bookmarks()[mine.id], "v2")
+            self.assertFalse(win._rc_state(mine, {})["bookmarked"])  # and nothing is news for a project that isn't bookmarked
+
+    def test_the_installed_recomps_card_lists_what_distill_installed_and_uninstalls_it(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui import msgbox
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_card_")
+        self.addCleanup(td.cleanup)
+        base = Path(td.name)
+        (base / "recomps").mkdir()
+        with mock.patch.object(rcmod, "ROOT", base / "recomps"), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            home = rcmod.root() / "Thing"
+            home.mkdir()
+            (home / "game.exe").write_bytes(b"x" * 100)
+            win.rc_store.set_installed(rcmod.Installed(mine.id, "v1", str(home), "game.exe"))
+            elsewhere = base / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / "o.exe").write_bytes(b"x")
+            win.rc_store.set_installed(rcmod.Installed("other", "v1", str(elsewhere), "o.exe", linked="folder"))
+            dlg = win._rc_installed_dialog()
+            self.addCleanup(dlg.close)
+            self.assertEqual([(e.id, e.size) for e in dlg.items], [(mine.id, 100)])  # the person's own linked copy is never listed
+            self.assertEqual(len(dlg.rows), 1)
+            with mock.patch.object(msgbox, "question", return_value=msgbox.SB.Yes):
+                dlg._uninstall(list(dlg.rows))
+            self.assertFalse(home.exists())
+            self.assertIsNone(win.rc_store.installed(mine.id))
+            self.assertTrue(elsewhere.exists())  # a linked copy is left exactly where it is
+            self.assertIsNotNone(win.rc_store.installed("other"))
+            self.assertEqual(dlg.items, [])
+            self.assertIn("Uninstalled 1 recomp", win.rc_status.text())
+
+    def test_hide_ai_made_hides_only_projects_that_say_so_and_is_remembered(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui.recomp_page import ID_ROLE
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_ai_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, other = self._bookmarkable_catalog(win)
+            made = rcmod.replace(other, id="made", name="Made", repo="e/f", ai="generated", ai_note="Written by an assistant.")
+            helped = rcmod.replace(other, id="helped", name="Helped", repo="g/h", ai="assisted")
+            honest = rcmod.replace(other, id="honest", name="Honest", repo="i/j", ai="none")
+            win._rc_apply_catalog([mine, other, made, helped, honest])
+            ids = lambda: {win.rc_list.item(i).data(ID_ROLE) for i in range(win.rc_list.count())}  # noqa: E731
+            self.assertEqual(ids(), {mine.id, "other", "made", "helped", "honest"})
+            win.rc_hide_ai.setChecked(True)
+            self.assertEqual(ids(), {mine.id, "other", "honest"})  # a project that says nothing, or says it uses none, stays
+            self.assertTrue(rcmod.Store().hide_ai())  # and the choice is kept for next time
+            win.rc_hide_ai.setChecked(False)
+            self.assertEqual(len(ids()), 5)
+            self.assertFalse(rcmod.Store().hide_ai())
+
+    def test_a_projects_page_says_what_it_claims_about_ai(self):
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtWidgets import QLabel
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_ai_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, other = self._bookmarkable_catalog(win)
+            made = rcmod.replace(other, id="made", name="Made", repo="e/f", ai="generated", ai_note="Written by an assistant.")
+            win._rc_apply_catalog([mine, made])
+            notes = lambda: " ".join(  # noqa: E731
+                lbl.text() for i in range(win.rcd_rom_box.count()) if (w := win.rcd_rom_box.itemAt(i).widget())
+                for lbl in ([w] if isinstance(w, QLabel) else w.findChildren(QLabel)))
+            win._rc_show_detail("made")
+            self.assertIn("Made with AI", notes())
+            self.assertIn("Written by an assistant.", notes())
+            win._rc_back()
+            win._rc_show_detail(mine.id)
+            self.assertNotIn("Made with AI", notes())  # a project that says nothing gets no note about it
+            self.assertNotIn("AI-assisted", notes())
+
+    def test_the_grid_uses_the_catalogs_newest_release_until_github_has_answered(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_hint_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            hinted = rcmod.replace(mine, latest="v1.1.0")
+            win._rc_apply_catalog([hinted])
+            win.rc_store.set_installed(rcmod.Installed(hinted.id, "v1.0.0", str(Path(td.name) / "x"), "x.exe"))
+            self.assertTrue(win._rc_state(hinted)["update"])  # no request made: the catalog says v1.1.0 is out
+            win._rc_latest[hinted.id] = "No download for this system in the recent releases."  # GitHub answered: nothing to install
+            self.assertFalse(win._rc_state(hinted)["update"])
+            rel = rcmod.Release("v1.0.0", "v1.0.0", "", "", False, "", ())
+            win._rc_latest[hinted.id] = (rel, {"name": "x.zip", "size": 1})  # GitHub's own answer wins over the catalog's
+            self.assertFalse(win._rc_state(hinted)["update"])
+            win.rc_store.set_installed(None, hinted.id)
+            win._rc_latest.pop(hinted.id)
+            win.rc_store.set_bookmarked(hinted.id, True, "v1.0.0")
+            self.assertTrue(win._rc_state(hinted)["news"])  # bookmarked, not installed, and a newer release than the one last seen
+
+    def test_the_filter_button_holds_the_options_and_lights_up_when_one_is_on(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui.widgets import AnimRadio
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_filters_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            panel = win.rc_filter_menu.actions()[0].defaultWidget()
+            self.assertEqual({w.text() for w in panel.findChildren(AnimRadio)}, {"My recomps", "Installed", "Bookmarked", "New in the last", "Playable only", "Steam Deck", "Hide AI-made"})
+            self.assertFalse(win.rc_filter_btn.property("accent"))
+            win.rc_installed.setChecked(True)
+            self.assertTrue(win.rc_filter_btn.property("accent"))
+            self.assertIn("Installed", win.rc_filter_btn.toolTip())
+            win.rc_bookmarked.setChecked(True)
+            self.assertIn("Bookmarked", win.rc_filter_btn.toolTip())
+            win.rc_installed.setChecked(False)
+            win.rc_bookmarked.setChecked(False)
+            self.assertFalse(win.rc_filter_btn.property("accent"))  # nothing on: the button is plain again
+
+    def test_the_poster_pin_sits_on_the_poster_and_the_page_button_shows_the_state(self):
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtCore import QRect, QRectF
+
+        from distill import recomps as rcmod
+        from distill.ui.recomp_page import CELL_H, CELL_W
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_pin_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            box = win.rc_list.itemDelegate().pin_rect(QRect(0, 0, CELL_W, CELL_H), mine)
+            self.assertTrue(QRectF(0, 0, CELL_W, CELL_H).contains(box))
+            self.assertGreater(box.center().x(), CELL_W / 2)  # bottom right, not the middle
+            self.assertGreater(box.center().y(), CELL_H / 4)
+            self.assertFalse(win.rcd_bookmark.icon().isNull())
+            win._rc_show_detail(mine.id)
+            self.assertFalse(win.rcd_bookmark.property("bookmarked"))
+            self.assertTrue(win.rcd_bookmark.toolTip().startswith("Bookmark this project"))
+            win.rcd_bookmark.click()
+            self.assertTrue(win.rc_store.is_bookmarked(mine.id))
+            self.assertTrue(win.rcd_bookmark.property("bookmarked"))
+            self.assertTrue(win.rcd_bookmark.toolTip().startswith("Bookmarked"))
+            win.rcd_bookmark.click()
+            self.assertFalse(win.rc_store.is_bookmarked(mine.id))
+
+    def test_a_project_on_its_own_site_links_and_checks_there_not_on_github(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_forge_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            forge = rcmod.replace(mine, id="exampleport", name="Example Port", repo="Example/Port", host="https://git.magicbean.dev", source="Decomp Buddy")
+            win._rc_apply_catalog([forge])
+            win._rc_show_detail("exampleport")
+            links = win.rcd_links.text()
+            self.assertIn("https://git.magicbean.dev/Example/Port/releases", links)
+            self.assertNotIn("github.com/Example", links)
+        rel = rcmod.Release("v3.1.1", "v3.1.1", "", "2026-11-22", False, "", ({"name": "Longshot-v3.1.1-x86_64.AppImage", "size": 1,
+                                                                             "url": "https://git.magicbean.dev/attachments/x", "digest": ""},))
+        with mock.patch("threading.Thread.start", lambda self: self.run()), mock.patch.object(rcmod, "forge_releases", return_value=[rel]) as asked, \
+                mock.patch.object(rcmod, "releases", side_effect=AssertionError("GitHub was asked")), \
+                mock.patch.object(rcmod, "project_about", side_effect=lambda *a, **k: k.get("host") and a[3] or "") as about:
+            win._rc_fetch_latest(forge)
+            win._rc_fetch_about(forge)
+        asked.assert_called_once()
+        self.assertEqual(asked.call_args.args[:2], ("https://git.magicbean.dev", "Example/Port"))
+        self.assertEqual(about.call_args.kwargs.get("host"), "https://git.magicbean.dev")
+
+    def test_the_add_window_takes_a_project_on_another_site_and_shows_it_when_edited(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui.recomp_dialog import AddRecompDialog
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_add_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            systems = ["Nintendo 64", "Nintendo Switch 2"]
+            dlg = AddRecompDialog(win, win.rc_store, systems, None)
+            self.addCleanup(dlg.close)
+            self.assertEqual(dlg.repo.placeholderText().split()[0], "github.com/owner/name")
+            dlg.repo.setText("https://git.magicbean.dev/Example/Port/releases")  # a page of the project is fine
+            dlg.name.setText("Longshot")
+            dlg.game.setText("Ocarina of Time Switch 2 Edition")
+            dlg.system.setCurrentText("Nintendo Switch 2")
+            dlg._accept()
+            entry = dlg.entry
+            self.assertIsNotNone(entry)
+            self.assertEqual((entry["host"], entry["repo"]), ("https://git.magicbean.dev", "Example/Port"))
+            existing = rcmod._recomp(entry)
+            edit = AddRecompDialog(win, win.rc_store, systems, existing)
+            self.addCleanup(edit.close)
+            self.assertEqual(edit.repo.text(), "https://git.magicbean.dev/Example/Port")  # (owner/name alone would read as GitHub)
+            edit._accept()
+            self.assertEqual((edit.entry["id"], edit.entry["host"]), (entry["id"], entry["host"]))  # saving an edit keeps the project's identity
+            edit._on_looked(rcmod.RepoReport(repo="Example/Port", host="https://git.magicbean.dev", name="Longshot", pushed="2026-11-17", release="v3.1.1"))
+            self.assertNotIn("★", edit.evidence.text())  # a site with no star count doesn't claim zero
+            self.assertIn("last push 2026-11-17", edit.evidence.text())
+            bad = AddRecompDialog(win, win.rc_store, systems, None)
+            self.addCleanup(bad.close)
+            bad.repo.setText("http://192.168.0.5/o/n")
+            bad.name.setText("X")
+            bad.game.setText("Y")
+            bad.system.setCurrentText("Nintendo 64")
+            bad._accept()
+            self.assertIsNone(bad.entry)  # refused, and the window says why
+            self.assertIn("https", bad.problem.text())
+
+    def test_bookmarking_plays_the_pin_and_it_settles_by_itself(self):
+        import tempfile
+        import time
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui import motion
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_pinmotion_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            with mock.patch.object(motion.Motion, "reduce", False):
+                self.assertIsNone(win._rc_pin_pose(mine.id))  # nothing moves until something is bookmarked
+                win._rc_toggle_bookmark(mine.id)
+                self.assertIsNotNone(win._rc_pin_pose(mine.id))  # the pin is going in
+                self.assertTrue(win._rc_pins[mine.id][1])
+                self.assertTrue(win._rc_pin_timer.isActive())
+                with mock.patch("time.monotonic", return_value=time.monotonic() + 5):
+                    self.assertIsNone(win._rc_pin_pose(mine.id))  # a moment later it has landed
+                    win._rc_pin_tick()
+                self.assertEqual(win._rc_pins, {})
+                self.assertFalse(win._rc_pin_timer.isActive())  # and the timer stops: nothing is drawn needlessly
+                win._rc_toggle_bookmark(mine.id)  # taking it out
+                self.assertFalse(win._rc_pins[mine.id][1])
+                self.assertIsNotNone(win._rc_pin_pose(mine.id))
+                win._rc_pins.clear()
+            with mock.patch.object(motion.Motion, "reduce", True):  # animations off in Settings: it just changes
+                win._rc_toggle_bookmark(mine.id)
+                self.assertTrue(win.rc_store.is_bookmarked(mine.id))
+                self.assertEqual(win._rc_pins, {})
+                self.assertFalse(win._rc_pin_timer.isActive())
+
+    def test_the_page_button_draws_the_pin_in_motion_and_settled(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui import motion, pinmath
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_pinbtn_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            win._rc_show_detail(mine.id)
+            with mock.patch.object(motion.Motion, "reduce", False):
+                win.rcd_bookmark.click()
+                self.assertIsNotNone(win._rc_pin_pose(mine.id))
+                win._rc_pin_tick()  # a frame: the button's icon is redrawn for this moment
+                self.assertFalse(win.rcd_bookmark.icon().isNull())
+                self.assertEqual(win.rcd_bookmark.iconSize().width(), 32)  # (room for the pin to rise)
+            win._rc_pins.clear()
+            win._rc_paint_bookmark()
+            self.assertTrue(win.rcd_bookmark.property("bookmarked"))
+            self.assertEqual(pinmath.settled(True).fill, 1.0)
+
+    def _texts_in(self, layout_or_widget):
+        from PySide6.QtWidgets import QLabel
+
+        out = []
+        count = layout_or_widget.count()
+        for i in range(count):
+            w = layout_or_widget.itemAt(i).widget()
+            if w is not None:
+                out.extend([w.text()] if isinstance(w, QLabel) else [lbl.text() for lbl in w.findChildren(QLabel)])
+        return " | ".join(out)
+
+    def test_a_projects_page_shows_how_far_along_it_is_and_what_it_offers(self):
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtWidgets import QLabel
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_chips_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            rich = rcmod.replace(mine, completeness="playable", completeness_note="Playable from start to finish.", deck="works",
+                                 features=(("widescreen", "Supports ultrawide."), ("mods", "Mods go in the mods folder.")), uploaded_by="other",
+                                 uploaders=("siahisaforker",), license="MIT License", downloads=1234, scanned_at="2026-10-18", owner_since="2026-03-25")
+            win._rc_apply_catalog([rich, _other])
+            win._rc_show_detail(rich.id)
+            chips = self._texts_in(win.rcd_fact_chips)
+            self.assertFalse(win.rcd_facts_box.isHidden())
+            for want in ("Playable start to finish", "Works on Steam Deck", "Widescreen", "Mods"):
+                self.assertIn(want, chips)
+            tips = [win.rcd_fact_chips.itemAt(i).widget().toolTip() for i in range(win.rcd_fact_chips.count()) if win.rcd_fact_chips.itemAt(i).widget()]
+            self.assertIn("Playable from start to finish.", tips[0])  # each chip carries the project's own sentence
+            facts = " ".join(lbl.text() for lbl in win.rcd_facts.findChildren(QLabel))
+            for want in ("siahisaforker", "MIT License", "1,234", "2026-10-18", "2026-03-25"):
+                self.assertIn(want, facts)
+            self.assertIn("isn't the project's owner", self._texts_in(win.rcd_rom_box))  # uploaded by a stranger: a warning, not just a row
+            win._rc_back()
+            win._rc_show_detail("other")
+            self.assertTrue(win.rcd_facts_box.isHidden())  # a project that says nothing has no chips
+
+    def test_playable_only_and_steam_deck_show_only_projects_that_say_so(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui.recomp_page import ID_ROLE
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_playable_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, other = self._bookmarkable_catalog(win)
+            full = rcmod.replace(other, id="full", name="Full", repo="e/f", completeness="playable", deck="verified")
+            most = rcmod.replace(other, id="most", name="Most", repo="g/h", completeness="mostly", deck="mentioned")
+            half = rcmod.replace(other, id="half", name="Half", repo="i/j", completeness="partial", deck="works")
+            win._rc_apply_catalog([mine, full, most, half])
+            ids = lambda: {win.rc_list.item(i).data(ID_ROLE) for i in range(win.rc_list.count())}  # noqa: E731
+            win.rc_playable.setChecked(True)
+            self.assertEqual(ids(), {"full", "most"})  # (a project that says nothing is hidden, as the tooltip says)
+            win.rc_deck.setChecked(True)
+            self.assertEqual(ids(), {"full"})  # verified or works, and playable: "mentioned" is not a claim
+            win.rc_playable.setChecked(False)
+            self.assertEqual(ids(), {"full", "half"})
+            self.assertTrue(win.rc_filter_btn.property("accent"))
+
+    def test_longshot_installs_from_its_launcher_until_the_person_chooses_another_repository(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui.source_dialog import SourceDialog
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_source_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            listed = rcmod.replace(mine, id="longshot", name="Longshot", repo="MagicBeanDev/Longshot", host="https://git.magicbean.dev", latest="v3.1.1")
+            win._rc_apply_catalog([listed])
+            self.assertEqual(win._rc_by_id["longshot"].repo, "MagicBeanDev/LongshotLauncher")  # what is installed and updated...
+            self.assertEqual(win._rc_raw["longshot"].repo, "MagicBeanDev/Longshot")  # ...is not what is listed
+            win._rc_show_detail("longshot")
+            self.assertIn("Longshot Launcher", self._texts_in(win.rcd_rom_box))  # and the page says so
+            before = win._rc_by_id["longshot"]
+            dlg = SourceDialog(win, "Longshot", rcmod.alternatives_for(listed), (before.host, before.repo))
+            self.addCleanup(dlg.close)
+            self.assertEqual([r.isChecked() for r in dlg.radios], [True, False])  # the one in use is the one ticked
+            dlg.radios[1].setChecked(True)
+            dlg._accept()
+            self.assertEqual(dlg.choice, ("https://git.magicbean.dev", "MagicBeanDev/Longshot"))
+            win.rc_store.set_install_from("longshot", *dlg.choice)
+            win._rc_source_changed("longshot", before)
+            self.assertEqual(win._rc_by_id["longshot"].repo, "MagicBeanDev/Longshot")
+            self.assertIn("will install from", win.rc_status.text())
+            win.rc_store.clear_install_from("longshot")
+            win._rc_source_changed("longshot", win._rc_by_id["longshot"])
+            self.assertEqual(win._rc_by_id["longshot"].repo, "MagicBeanDev/LongshotLauncher")
+
+    def test_the_repository_window_takes_an_address_checks_it_and_can_go_back(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui.source_dialog import SourceDialog
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_source_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            plain = rcmod.Recomp("p", "Plain", "G", "S", "o/n")
+            dlg = SourceDialog(win, "Plain", rcmod.alternatives_for(plain), ("", "o/n"))
+            self.addCleanup(dlg.close)
+            self.assertEqual(len(dlg.radios), 1)  # (only its own listing: and no "recommended" to go back to)
+            dlg.custom.setText("http://192.168.0.5/o/n")
+            dlg.custom_radio.setChecked(True)
+            dlg._accept()
+            self.assertIsNone(dlg.choice)  # refused, and it says why
+            self.assertIn("https", dlg.problem.text())
+            dlg.custom.setText("https://git.magicbean.dev/Someone/Fork.git")
+            dlg._accept()
+            self.assertEqual(dlg.choice, ("https://git.magicbean.dev", "Someone/Fork"))
+            again = SourceDialog(win, "Plain", rcmod.alternatives_for(plain), ("https://git.magicbean.dev", "Someone/Fork"))
+            self.addCleanup(again.close)
+            self.assertTrue(again.custom_radio.isChecked())  # a repository typed before is shown again
+            self.assertEqual(again.custom.text(), "https://git.magicbean.dev/Someone/Fork")
+
+    def test_roll_back_appears_only_when_an_update_can_be_taken_back_and_asks_first(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui import msgbox
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_rollback_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, _other = self._bookmarkable_catalog(win)
+            win._rc_show_detail(mine.id)
+            self.assertTrue(win.rcd_rollback.isHidden())  # nothing to take back
+            info = {"version": "v1.0", "from": "v1.1", "files": 3}
+            with mock.patch.object(rcmod, "rollback_info", return_value=info):
+                win._rc_refresh_detail()
+                self.assertFalse(win.rcd_rollback.isHidden())
+                self.assertIn("v1.0", win.rcd_rollback.toolTip())
+                with mock.patch.object(msgbox, "question", return_value=msgbox.SB.No) as ask, mock.patch.object(rcmod, "rollback") as undo:
+                    win._rc_rollback()
+                    undo.assert_not_called()  # it asks first, and "No" leaves everything alone
+                self.assertIn("3 files", ask.call_args.args[2])
+                self.assertIn("v1.1", ask.call_args.args[2])
+                self.assertIn("saves and settings stay", ask.call_args.args[2].lower().replace("your ", ""))
+                with mock.patch.object(msgbox, "question", return_value=msgbox.SB.Yes), mock.patch.object(rcmod, "rollback", return_value="Rolled back to v1.0.") as undo:
+                    win._rc_rollback()
+                    undo.assert_called_once_with(win.rc_store, mine.id)
+                self.assertEqual(win.rcd_msg.text(), "Rolled back to v1.0.")
+                with mock.patch.object(msgbox, "question", return_value=msgbox.SB.Yes), mock.patch.object(rcmod, "rollback", side_effect=rcmod.RecompError("Couldn't put Game.exe back. Is the program still running?")):
+                    win._rc_rollback()
+                self.assertIn("still running", win.rcd_msg.text())  # a failure is said in words, not thrown at the person
+            win._rc_refresh_detail()
+            self.assertTrue(win.rcd_rollback.isHidden())  # and it goes away when there is nothing to take back
+
+    def _stack_catalog(self, win, rcmod):
+        """A best project with a rival folded behind it (as curation leaves them), and a project of its own."""
+        mine, other = self._bookmarkable_catalog(win)
+        rival = rcmod.replace(other, id="rival", name="Rival", repo="r/rival", game=mine.game, system=mine.system)
+        best = rcmod.replace(mine, folded=(rival,), others=(("Rival", "r/rival"),))
+        win._rc_apply_catalog([best, other])
+        return best, rival, other
+
+    def test_projects_folded_behind_another_can_be_opened_installed_and_bookmarked(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui.recomp_page import ID_ROLE
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_stack_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            best, rival, other = self._stack_catalog(win, rcmod)
+            ids = lambda: {win.rc_list.item(i).data(ID_ROLE) for i in range(win.rc_list.count())}  # noqa: E731
+            self.assertNotIn("rival", ids())  # behind the best project, not a card of its own
+            self.assertEqual([c.id for c in win._rc_group_kids(best.id)], ["rival"])
+            self.assertEqual(win._rc_state(best)["group"], 2)  # (so the best project's poster shows "2 recomps")
+            self.assertEqual(win._rc_state(other)["group"], 0)
+            win._rc_show_detail("rival")  # it can be opened...
+            self.assertEqual(win._rc_current, "rival")
+            win._rc_back()
+            win._rc_toggle_bookmark("rival")  # ...bookmarked...
+            self.assertTrue(win.rc_store.is_bookmarked("rival"))
+            win.rc_bookmarked.setChecked(True)
+            self.assertEqual(ids(), {"rival"})  # ...and then found under Bookmarked, which is what bookmarking it is for
+            win.rc_bookmarked.setChecked(False)
+            win.rc_store.set_installed(rcmod.Installed("rival", "v1", str(Path(td.name) / "r"), "x.exe"))
+            win._rc_fill()
+            self.assertIn("rival", ids())  # installed: it steps out of the stack as a card of its own
+            self.assertEqual(win._rc_group_kids(best.id), [])
+            self.assertEqual(win._rc_state(best)["group"], 0)
+
+    def _group_window(self, rcmod, td):
+        from distill.ui.recomp_page import ID_ROLE
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        best, rival, other = self._stack_catalog(win, rcmod)
+        item = lambda rid: next(win.rc_list.item(i) for i in range(win.rc_list.count()) if win.rc_list.item(i).data(ID_ROLE) == rid)  # noqa: E731
+        return win, best, rival, other, item
+
+    def test_a_click_on_a_game_with_several_projects_lists_them_and_a_row_opens_its_page(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_group_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win, best, rival, other, item = self._group_window(rcmod, td)
+            win._rc_open_item(item(best.id))
+            picker = win._rc_group_picker
+            self.assertIsNotNone(picker)
+            self.assertEqual([m.id for m in picker.members], [best.id, "rival"])  # the recommended project first
+            self.assertEqual(win._rc_current, "")  # (the list came first: no page yet)
+            picker.grab()  # (this runs the real painting code)
+            picker.choose(1)
+            self.assertEqual(win._rc_current, "rival")
+            self.assertIsNone(win._rc_group_picker)  # and the list has gone
+
+    def test_a_game_with_one_project_opens_its_page_straight_away(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_group_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win, best, rival, other, item = self._group_window(rcmod, td)
+            win._rc_open_item(item(other.id))
+            self.assertIsNone(win._rc_group_picker)
+            self.assertEqual(win._rc_current, other.id)
+
+    def test_the_lists_pin_bookmarks_and_the_keys_move_and_open(self):
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_group_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win, best, rival, other, item = self._group_window(rcmod, td)
+            win._rc_open_item(item(best.id))
+            picker = win._rc_group_picker
+            picker.toggle_pin(1)
+            self.assertTrue(win.rc_store.is_bookmarked("rival"))  # the pin bookmarks that row's project (and plays the same pin motion)
+            self.assertIn("rival", win._rc_pins)
+            picker.toggle_pin(1)
+            self.assertFalse(win.rc_store.is_bookmarked("rival"))
+            picker.toggle_pin(7)  # (a row that is not there does nothing)
+            QTest.keyClick(picker, Qt.Key.Key_Down)
+            self.assertEqual(picker.rows.cur, 1)
+            QTest.keyClick(picker, Qt.Key.Key_Down)
+            self.assertEqual(picker.rows.cur, 1)  # (the last row is the end)
+            QTest.keyClick(picker, Qt.Key.Key_Return)
+            self.assertEqual(win._rc_current, "rival")
+            self.assertIsNone(win._rc_group_picker)
+
+    def test_clicking_the_games_poster_again_closes_its_list(self):
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtCore import QPoint
+
+        from distill import recomps as rcmod
+        from distill.ui import recomp_group
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_group_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win, best, rival, other, item = self._group_window(rcmod, td)
+            # the list is still open when the click reaches the poster: it closes, and stays closed
+            win._rc_open_item(item(best.id))
+            self.assertIsNotNone(win._rc_group_picker)
+            win._rc_open_item(item(best.id))
+            self.assertIsNone(win._rc_group_picker)
+            # Qt put the list away first (the pointer is on its poster), then passed the click on: that click is not a new open
+            win._rc_open_item(item(best.id))
+            picker = win._rc_group_picker
+            with mock.patch.object(recomp_group, "cursor_pos", lambda: picker.anchor.center()):
+                picker.close()
+            self.assertIsNone(win._rc_group_picker)
+            win._rc_open_item(item(best.id))
+            self.assertIsNone(win._rc_group_picker)
+            win._rc_open_item(item(best.id))  # (and only that one click: the next opens it again)
+            self.assertIsNotNone(win._rc_group_picker)
+            # put away with the pointer somewhere else (Esc, a click elsewhere): the poster opens it again as usual
+            picker = win._rc_group_picker
+            with mock.patch.object(recomp_group, "cursor_pos", lambda: QPoint(-5000, -5000)):
+                picker.close()
+            win._rc_open_item(item(best.id))
+            self.assertIsNotNone(win._rc_group_picker)
+
+    def test_filling_the_grid_again_puts_the_list_away(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_group_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win, best, rival, other, item = self._group_window(rcmod, td)
+            win._rc_open_item(item(best.id))
+            self.assertIsNotNone(win._rc_group_picker)
+            win._rc_fill()
+            self.assertIsNone(win._rc_group_picker)
+
+    def test_a_project_with_no_picture_gets_a_poster_made_from_its_title(self):
+        from PySide6.QtGui import QColor
+
+        from distill.ui.posterart import placeholder_pixmap
+
+        win = self.make_window()  # (it is what starts the application the pictures are drawn in)
+        self.addCleanup(win.close)
+        a, b = placeholder_pixmap("1oom", 176, 250).toImage(), placeholder_pixmap("3D Movie Maker", 176, 250).toImage()
+        again = placeholder_pixmap("1oom", 176, 250).toImage()
+        self.assertEqual((a.width(), a.height()), (176, 250))
+        self.assertEqual(a.pixelColor(5, 5).alpha(), 255)  # filled right out to the edge
+        self.assertEqual(a, again)  # the same title, the same poster
+        self.assertNotEqual(a.pixelColor(5, 5).name(), b.pixelColor(5, 5).name())  # another title, another colour
+        self.assertNotEqual(a, b)
+        self.assertGreater(QColor(a.pixelColor(88, 125)).alpha(), 0)
+
+    def test_a_listed_projects_page_is_normal_and_a_delisted_ones_says_so_and_warns_before_it_goes(self):
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtWidgets import QLabel
+
+        from distill import recomps as rcmod
+        from distill.ui import msgbox
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_gone_")
+        self.addCleanup(td.cleanup)
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, other = self._bookmarkable_catalog(win)
+            folder = Path(td.name) / "games" / "x"
+            folder.mkdir(parents=True)
+            (folder / "game.exe").write_bytes(b"x")
+            gone = rcmod.replace(mine, delisted=True)
+            win._rc_apply_catalog([gone, other])
+            self.assertEqual(win._rc_state(gone)["gone"], "")  # not installed: nothing is kept, so nothing is "gone"
+            win.rc_store.set_installed(rcmod.Installed(gone.id, "v1", str(folder), "game.exe"))
+            self.assertEqual(win._rc_state(gone)["gone"], "delisted")  # (this puts "Unlisted" on its poster)
+            win._rc_show_detail(gone.id)
+            notes = self._texts_in(win.rcd_rom_box)
+            self.assertIn("No longer listed", notes)
+            self.assertIn("may not be possible to download it again", notes)
+            self.assertIn("Not available any more", " ".join(lbl.text() for lbl in win.rcd_facts.findChildren(QLabel)))
+            taken = rcmod.replace(mine, delisted=True, takedown=True, archived=True)
+            win._rc_apply_catalog([taken, other])
+            win._rc_refresh_detail()
+            notes = self._texts_in(win.rcd_rom_box)
+            self.assertIn("Taken down", notes)
+            self.assertIn("Archived", notes)
+            with mock.patch.object(msgbox, "question", return_value=msgbox.SB.No) as ask:
+                win._rc_uninstall()
+            self.assertIn("no longer available to download", ask.call_args.args[2])  # said before it is deleted
+            self.assertIn("gone for good", ask.call_args.args[2])
+            self.assertTrue(folder.exists())  # "No" deletes nothing
+            dlg = win._rc_installed_dialog()
+            self.addCleanup(dlg.close)
+            with mock.patch.object(msgbox, "question", return_value=msgbox.SB.No) as ask:
+                dlg._uninstall(list(dlg.rows))
+            self.assertIn("no longer available to download", ask.call_args.args[2])  # and the same on the Installed recomps card
+
+    def test_new_in_the_last_days_shows_only_what_decomp_buddy_listed_recently(self):
+        import tempfile
+        import time
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+
+        from distill import recomps as rcmod
+        from distill.ui.recomp_page import ID_ROLE
+
+        td = tempfile.TemporaryDirectory(prefix="distill_rc_new_")
+        self.addCleanup(td.cleanup)
+        day = lambda n: (datetime.now(timezone.utc) - timedelta(days=n)).strftime("%Y-%m-%d")  # noqa: E731
+        with mock.patch.object(rcmod, "ROOT", Path(td.name)), mock.patch("threading.Thread.start", lambda self: None):
+            win = self.make_window()
+            self.addCleanup(win.close)
+            mine, other = self._bookmarkable_catalog(win)
+            fresh = rcmod.replace(other, id="fresh", name="Fresh", repo="e/f", listed=day(2))
+            month = rcmod.replace(other, id="month", name="Month", repo="g/h", listed=day(20))
+            undated = rcmod.replace(other, id="undated", name="Undated", repo="i/j")
+            win._rc_apply_catalog([mine, fresh, month, undated])
+            ids = lambda: {win.rc_list.item(i).data(ID_ROLE) for i in range(win.rc_list.count())}  # noqa: E731
+            self.assertEqual(win.rc_new_days.value(), 7)  # a week to begin with
+            win.rc_new.setChecked(True)
+            self.assertEqual(ids(), {"fresh"})  # (no date: not new)
+            win.rc_new_days.setValue(30)  # the number can be changed, and the grid follows
+            self.assertEqual(ids(), {"fresh", "month"})
+            win.rc_new.setChecked(False)
+            self.assertEqual(len(ids()), 4)
+            win.rc_new_days.setValue(1)  # (changing the number with the option off does not filter)
+            self.assertEqual(len(ids()), 4)
+
+    def test_the_romm_uninstall_card_still_builds_on_the_shared_dialog(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import games as gm
+        from distill.ui.games_uninstall_dialog import InstalledRommDialog
+
+        td = tempfile.TemporaryDirectory(prefix="distill_romm_card_")
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        (root / "snes").mkdir()
+        rom = root / "snes" / "Game.sfc"
+        rom.write_bytes(b"x" * 64)
+        game = gm.Game("g1", "Game", "SNES", str(rom), source="romm", remote_files=1)
+        gone = []
+        win = self.make_window()
+        self.addCleanup(win.close)
+        dlg = InstalledRommDialog(win, [game], root, lambda g: None, gone.extend)
+        self.addCleanup(dlg.close)
+        self.assertEqual([(e.id, e.size) for e in dlg.items], [("g1", 64)])
+        self.assertFalse(dlg.go.isEnabled())  # nothing ticked yet
+        dlg.preselect({"g1"})
+        self.assertTrue(dlg.go.isEnabled())
+        from distill.ui import msgbox
+
+        with mock.patch.object(msgbox, "question", return_value=msgbox.SB.Yes):
+            dlg._uninstall(list(dlg.rows))
+        self.assertFalse(rom.exists())
+        self.assertEqual(gone, ["g1"])
+        empty = InstalledRommDialog(win, [], root, lambda g: None, lambda ids: None)
+        self.addCleanup(empty.close)
+        self.assertEqual(empty.items, [])
+
     def test_stack_pins_compact_pages_to_their_content(self):
         from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 

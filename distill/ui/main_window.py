@@ -197,6 +197,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._first_run = not persist.SETTINGS_FILE.exists() and not any(APP_DIR.glob("distill_*.json"))
         self._settings_restore()
         QTimer.singleShot(600, self._maybe_whats_new)
+        QTimer.singleShot(800, self._aquarium_boot)
         QTimer.singleShot(2500, self._update_check_start)  # asks GitHub in the background; prompts only if a newer release exists
         self.start_btn.setEnabled(False)  # enabled once the tool checks have finished
         self._poll = QTimer(self)
@@ -269,17 +270,36 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         if QApplication.instance().palette() != (pal := T.palette()):
             QApplication.instance().setPalette(pal)
 
-    def _open_pond(self) -> None:
-        """The easter egg: Shift + click the logo."""
-        pond = getattr(self, "_pond", None)
-        if pond is not None and pond.isVisible():
-            pond.raise_()
-            pond.activateWindow()
-            return
-        from .pond import PondDialog
-        self._pond = PondDialog(self)
-        self._pond.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self._pond.show()
+    def _aquarium_ensure(self):
+        """The aquarium easter egg (distill/easter_eggs/aquarium), made the first time it is needed."""
+        ctl = getattr(self, "_aquarium", None)
+        if ctl is None:
+            from ..easter_eggs import AQUARIUM_FILE
+            from ..easter_eggs.aquarium.controller import AquariumController
+            ctl = self._aquarium = AquariumController(self, AQUARIUM_FILE)
+        return ctl
+
+    def _aquarium_secret(self) -> None:
+        """Shift + click the logo: finds the aquarium the first time, shows or hides it after that."""
+        self._aquarium_ensure().on_secret()
+
+    def _aquarium_boot(self) -> None:
+        """At start-up: bring the aquarium back if it has been found (it also catches up on the time since it was last open)."""
+        from ..easter_eggs import AQUARIUM_FILE
+        from ..easter_eggs.aquarium.store import peek_unlocked
+        try:
+            if peek_unlocked(AQUARIUM_FILE):
+                self._aquarium_ensure()
+        except Exception:
+            pass  # an easter egg must never get in the way of the app
+
+    def _aquarium_shutdown(self) -> None:
+        ctl = getattr(self, "_aquarium", None)
+        if ctl is not None:
+            try:
+                ctl.shutdown()
+            except Exception:
+                pass
 
     def _sync_logo_tip(self) -> None:
         self.logo.setToolTip("Switch to the light look" if T.dark else "Switch to the dark look")
@@ -419,11 +439,14 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             self.runner.shutdown()
         if self.dl_runner is not None:
             self.dl_runner.shutdown()
+        self._aquarium_shutdown()
         self._settings_save()
         self._dl_save_session()
         event.accept()
-        self.hide()
-        QApplication.processEvents()
+        self.hide()  # (a top-level window is hidden at once: no need to run the event loop to see it go)
+        # No QApplication.processEvents() here. It ran Qt code (every event filter, deferred deletes) on windows that were already being
+        # torn down, and it is where Distill.pyw's crash log recorded a Windows access violation again and again. Nothing after this line
+        # needs the event loop: everything was saved above, and the process ends on the next line.
         os._exit(0)  # worker threads may still be inside a (non-interruptible) extraction
 
     def _build_ui(self) -> None:
@@ -607,7 +630,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         brand.setSpacing(12 - Logo.GLOW)
         self.logo = Logo()  # click it to change between the dark and light looks
         self.logo.clicked.connect(self._toggle_theme)
-        self.logo.secret.connect(self._open_pond)
+        self.logo.secret.connect(self._aquarium_secret)
         self._sync_logo_tip()
         brand.addWidget(self.logo)
         names = QVBoxLayout()
