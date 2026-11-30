@@ -94,6 +94,11 @@ class MediaStore:
         self.db.row_factory = sqlite3.Row
         with self._lock:
             self.db.execute("PRAGMA foreign_keys = ON")
+            try:
+                self.db.execute("PRAGMA journal_mode=WAL")
+                self.db.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.Error:
+                pass
             self.db.executescript(_SCHEMA)
             if self._get("schema") is None:
                 self._set("schema", str(SCHEMA_VERSION))
@@ -324,6 +329,13 @@ class MediaStore:
             self.db.execute("DELETE FROM game_albums WHERE game = ?", (game,))
             if row:
                 self._prune_album(row["album"])
+            self.db.commit()
+
+    def rekey_game(self, old: str, new: str) -> None:
+        """The game's file was renamed and so it has a new id: its soundtrack choice follows it."""
+        with self._lock:
+            self.db.execute("DELETE FROM game_albums WHERE game = ? AND EXISTS (SELECT 1 FROM game_albums WHERE game = ?)", (new, old))
+            self.db.execute("UPDATE game_albums SET game = ? WHERE game = ?", (new, old))
             self.db.commit()
 
     def sync_local(self, found: list[tuple[Album, int]]) -> tuple[int, int]:

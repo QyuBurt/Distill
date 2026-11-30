@@ -164,6 +164,9 @@ class SettingsMixin:
         if name == "sgdb" and hasattr(self, "_rc_art_tried"):
             self._rc_art_tried.clear()
             self._rc_fill()
+        if name in ("igdb_id", "igdb_secret"):
+            from .. import artsources  # noqa: PLC0415
+            artsources.reset()  # (a token and 'no such game' answers kept for the old key)
 
     def _logins_saved(self) -> None:
         self.dl_remember = self.logins_panel.remember_value

@@ -40,9 +40,10 @@ import zlib
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Callable, Iterable
 
-from . import apikeys, lbthrottle
+from . import apikeys, lbthrottle, needs
 from .constants import APP_DIR, APP_NAME, ASSETS_DIR
 from .github_auth import github_token, reveal
 from .models import fmt_size
@@ -1185,8 +1186,16 @@ def build_catalog(sources: Iterable[str] = (), find_new: bool = False, force: bo
             back = from_snapshot(rid, store.known(rid))
             base[rid] = replace(back, delisted=lists_loaded and repo_key(back) not in repos)
         store.remember(r for r in base.values() if r.id in keep and not r.delisted)
-    return sorted(apply_buddy_facts(base.values(), facts), key=lambda r: (r.game.casefold(), r.name.casefold()))
+    return sorted((_with_needs_names(r) for r in apply_buddy_facts(base.values(), facts)), key=lambda r: (r.game.casefold(), r.name.casefold()))
 
+
+
+def _with_needs_names(r: Recomp) -> Recomp:
+    """A project whose entry names no game words gets them from the list of what recomps ask for (assets/recomp_needs.json), so the library check can find its game."""
+    if r.rom.names:
+        return r
+    words = needs.name_words(r)
+    return replace(r, rom=replace(r.rom, names=words)) if words else r
 
 # ---- saved state ----------------------------------------------------------------------------------------------
 @dataclass(slots=True)
@@ -1208,6 +1217,9 @@ class RomMatch:
     status: str  # 'verified' | 'likely' | 'mismatch'
     path: str
     note: str = ""
+    game_id: str = ""  # the Games library entry it was found as ('' = a file from the Library Report)
+    remote: bool = False  # the game is on one of the Games sources and has not been downloaded yet: `path` is where it would go
+    source: str = ""  # that source's name, for the button ('RomM')
 
 
 try:  # an optional file beside this one (distill/local_keys.py, never shipped in an update) that holds the person's own keys
@@ -1290,14 +1302,16 @@ class Store:
         out = {}
         for rid, d in raw.items():
             try:
-                out[rid] = RomMatch(d["status"], d.get("path", ""), d.get("note", ""))
+                out[rid] = RomMatch(d["status"], d.get("path", ""), d.get("note", ""), str(d.get("game_id", "")), bool(d.get("remote", False)),
+                                    str(d.get("source", "")))
             except (KeyError, TypeError, AttributeError):
                 pass
         return out
 
     def set_owned(self, matches: dict[str, RomMatch]) -> None:
         with self._lock:
-            self.data["owned"] = {k: {"status": m.status, "path": m.path, "note": m.note} for k, m in matches.items()}
+            self.data["owned"] = {k: {"status": m.status, "path": m.path, "note": m.note, "game_id": m.game_id, "remote": m.remote, "source": m.source}
+                                  for k, m in matches.items()}
             self.data["owned_at"] = time.time()
             self.save()
 
@@ -2727,6 +2741,29 @@ def rom_hashes(path: Path, stop: threading.Event | None = None) -> tuple[str, st
     return sha.hexdigest(), f"{crc & 0xFFFFFFFF:08x}"
 
 
+_HASH_CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
+_HASH_CACHE_MAX = 4096
+
+
+def cached_rom_hashes(path: Path, stop: threading.Event | None = None) -> tuple[str, str] | None:
+    """`rom_hashes`, remembered while the file is unchanged (same size and modified time): checking the library again after a pick must
+    not read every game from disk again."""
+    try:
+        st = path.stat()
+        key = (str(path), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return rom_hashes(path, stop)
+    hit = _HASH_CACHE.get(key)
+    if hit is not None:
+        return hit
+    got = rom_hashes(path, stop)
+    if got is not None:
+        if len(_HASH_CACHE) >= _HASH_CACHE_MAX:
+            _HASH_CACHE.pop(next(iter(_HASH_CACHE)))
+        _HASH_CACHE[key] = got
+    return got
+
+
 def _swap(data: bytes, width: int) -> bytes:
     data = data[:len(data) - len(data) % width]
     out = bytearray(data)
@@ -2754,6 +2791,7 @@ def match_library(recomps: Iterable[Recomp], entries: Iterable, stop: threading.
     entries = [e for e in entries if getattr(e, "path", "")]
     out: dict[str, RomMatch] = {}
     cache: dict[str, tuple[str, str] | None] = {}
+    traits: dict[int, tuple[str, set[str]]] = {}  # per file: (extension, name words), worked out once, not once per project
     for rc in recomps:
         if stop is not None and stop.is_set():
             break
@@ -2762,8 +2800,9 @@ def match_library(recomps: Iterable[Recomp], entries: Iterable, stop: threading.
         for e in entries:
             if not _same_system(e.system, rc.system):
                 continue
-            ext = "." + e.kind.lower().lstrip(".")
-            words = _sig_words(Path(e.name).stem)
+            if id(e) not in traits:
+                traits[id(e)] = ("." + e.kind.lower().lstrip("."), _sig_words(Path(e.name).stem))
+            ext, words = traits[id(e)]
             named = any(bool(need := {w for w in n if w not in _STOP_WORDS}) and need <= words for n in rc.rom.names)
             if not named and not (rc.rom.sha1 or rc.rom.crc32):
                 continue
@@ -2773,7 +2812,7 @@ def match_library(recomps: Iterable[Recomp], entries: Iterable, stop: threading.
             if hashable:
                 if e.path not in cache:
                     note(f"Checking {e.name}...")
-                    cache[e.path] = rom_hashes(Path(e.path), stop)
+                    cache[e.path] = cached_rom_hashes(Path(e.path), stop)
                 got = cache[e.path]
             result: RomMatch | None = None
             if got and (got[0] in rc.rom.sha1 or got[1] in rc.rom.crc32):
@@ -2787,6 +2826,53 @@ def match_library(recomps: Iterable[Recomp], entries: Iterable, stop: threading.
         if best:
             out[rc.id] = best
     return out
+
+
+_RANK = {"verified": 3, "likely": 2, "mismatch": 1}
+
+
+def merge_matches(*found: dict[str, RomMatch]) -> dict[str, RomMatch]:
+    """The best match for each project out of several checks: a better status wins, and for the same status a game that is already on this
+    computer wins over one that still has to be downloaded."""
+    out: dict[str, RomMatch] = {}
+    for matches in found:
+        for rid, m in matches.items():
+            old = out.get(rid)
+            if old is None or (_RANK[m.status], not m.remote) > (_RANK[old.status], not old.remote):
+                out[rid] = m
+    return out
+
+
+def match_games(recomps: Iterable[Recomp], games: Iterable, stop: threading.Event | None = None,
+                note: Callable[[str], None] = lambda _t: None, label: Callable[[str], str] = lambda sid: "") -> dict[str, RomMatch]:
+    """Which projects the Games library can run: the games found on this computer (hashed, as `match_library` does) and the games a source
+    lists that are not downloaded yet (matched by console and name alone, and marked `remote` so the page can offer to fetch them).
+    `games` are games.Game objects; `label(source id)` names a source."""
+    recomps = list(recomps)
+    here, remote = [], []
+    by_path: dict[str, object] = {}
+    for g in games:
+        if not getattr(g, "path", ""):
+            continue
+        entry = SimpleNamespace(name=g.name, system=g.system, kind=g.kind, size=int(g.size or 0), path=g.path)
+        if getattr(g, "installed", True):
+            here.append(entry)
+        else:
+            entry.size = HASH_LIMIT + 1  # its file isn't here: nothing to read
+            remote.append(entry)
+        by_path[g.path] = g
+    out = []
+    for entries, is_remote in ((here, False), (remote, True)):
+        found = match_library(recomps, entries, stop, note)
+        for m in found.values():
+            g = by_path.get(m.path)
+            if g is not None:
+                m.game_id = getattr(g, "id", "")
+            if is_remote:
+                m.remote, m.source = True, label(getattr(g, "source", "")) if g is not None else ""
+                m.note = m.note or "Not downloaded yet."
+        out.append(found)
+    return merge_matches(*out)
 
 
 # ---- cover art ------------------------------------------------------------------------------------------------
@@ -2822,8 +2908,56 @@ def art_dir() -> Path:
     return d
 
 
+_COVER_SUFFIXES = (".jpg", ".png", ".gif", ".webp")
+_ART_INDEX: dict = {"root": None, "mtime": None, "at": 0.0, "files": {}}
+_ART_INDEX_LOCK = threading.Lock()
+_ART_INDEX_TTL = 1.0  # seconds: a poster written by another thread shows up within this, and the folder is not walked per paint
+
+
+def _art_index() -> dict[str, Path]:
+    """{poster id: file} for the poster folder, rebuilt when the folder changes (or after a second), not on every lookup."""
+    now = time.monotonic()
+    idx = _ART_INDEX
+    base = root()
+    with _ART_INDEX_LOCK:
+        if idx["root"] == base and now - idx["at"] < _ART_INDEX_TTL:
+            return idx["files"]
+    d = art_dir()
+    try:
+        mtime = d.stat().st_mtime_ns
+    except OSError:
+        mtime = None
+    with _ART_INDEX_LOCK:
+        if idx["root"] == base and idx["mtime"] == mtime and mtime is not None and now - idx["at"] < 8 * _ART_INDEX_TTL:
+            idx["at"] = now
+            return idx["files"]
+    files: dict[str, Path] = {}
+    try:
+        with os.scandir(d) as it:
+            for entry in it:
+                name = entry.name
+                dot = name.rfind(".")
+                if dot > 0 and name[dot:].lower() in _COVER_SUFFIXES:
+                    files.setdefault(name[:dot], Path(entry.path))
+    except OSError:
+        pass
+    with _ART_INDEX_LOCK:
+        idx.update(root=base, mtime=mtime, at=now, files=files)
+    return files
+
+
+def invalidate_art_index() -> None:
+    with _ART_INDEX_LOCK:
+        _ART_INDEX["at"] = 0.0
+        _ART_INDEX["mtime"] = None
+
+
 def cached_cover(rc: Recomp) -> Path | None:
-    return next((p for p in art_dir().glob(f"{rc.id}.*") if p.suffix.lower() in (".jpg", ".png", ".gif", ".webp")), None)
+    hit = _art_index().get(rc.id)
+    if hit is not None and not hit.exists():  # (gone since the folder was read)
+        invalidate_art_index()
+        return None
+    return hit
 
 
 def _image(url: str) -> bytes | None:
@@ -3301,6 +3435,7 @@ def fetch_cover(rc: Recomp, token: str = "", retry: bool = False, sgdb_key: str 
         tmp = dest.with_name(dest.name + ".part")
         tmp.write_bytes(chosen[1])
         tmp.replace(dest)
+        invalidate_art_index()
         for f in art_dir().glob(f"{rc.id}.*"):
             if f != dest and f.suffix.lower() != ".src":  # (the .src note is rewritten just below)
                 try:
@@ -3308,6 +3443,7 @@ def fetch_cover(rc: Recomp, token: str = "", retry: bool = False, sgdb_key: str 
                 except OSError:  # (Windows: the window has that old picture open this moment; it goes next time)
                     pass
         _src_file(rc).write_text(chosen[0])
+        invalidate_art_index()
         return dest
     miss.write_text(rc.game, encoding="utf-8")
     if sgdb_key:
@@ -3367,12 +3503,15 @@ def set_cover(rid: str, data: bytes, source: str = CUSTOM_SRC) -> Path:
     folder = art_dir()
     for f in folder.glob(f"{rid}.*"):
         f.unlink(missing_ok=True)
+    invalidate_art_index()
     dest = folder / f"{rid}{_ext_of(data)}"
     try:
         dest.write_bytes(data)
         (folder / f"{rid}.src").write_text(source, encoding="utf-8")
     except OSError as exc:
         raise RecompError(f"Couldn't save the cover: {exc}") from exc
+    finally:
+        invalidate_art_index()
     return dest
 
 
@@ -3382,6 +3521,7 @@ def clear_cover(rid: str) -> None:
     folder = art_dir()
     for f in folder.glob(f"{rid}.*"):
         f.unlink(missing_ok=True)
+    invalidate_art_index()
     try:
         (folder / f"{rid}.src").write_text(REMOVED_SRC, encoding="utf-8")
     except OSError as exc:

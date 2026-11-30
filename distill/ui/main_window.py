@@ -29,6 +29,7 @@ from ..orgpages import ORG_PAGES
 from ..pagesummary import workflow_summary
 from ..runview import DL, RunFacts, bar_jobs, controls, view_of
 from .update_prompt import UpdatePromptMixin
+from .perf import LruDict
 from ..torbox import torbox_key
 from .. import debrid
 from ..system import resolve_tool_path
@@ -173,7 +174,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._st_player = None  # the preview player, made on first use
         self._st_output = None
         self.pq = PlayQueue()  # what is playing and what is up next (see mediaqueue.py)
-        self._st_art_cache: dict = {}  # cover address -> QPixmap
+        self._st_art_cache: LruDict = LruDict()  # cover address -> QPixmap
         self._st_art_loading: set = set()
         self.media_store = MediaStore()  # the Media page's library, saved track lists and audio cache
         self._dl_next: list[int] = []  # rows lined up to start when the current run ends
@@ -1010,7 +1011,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
 
     def _refresh_markers(self) -> None:
         """Footer markers: green when installed, blinking amber while being checked or downloaded, red when missing."""
-        if not hasattr(self, "markers"):
+        if not hasattr(self, "markers") or self.isMinimized() or not self.isVisible():  # nothing to show: skip the disk/PATH probes
             return
         states = []
         for key, name in (("ytdlp", "yt-dlp"), ("ffmpeg", "ffmpeg")):
@@ -1141,7 +1142,8 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
                     else self._sw_start_label() if mode == "switch"
                     else self.org[page].tool.apply_label if mode == "org"
                     else START_LABELS.get(mode, "Start Batch"))
-        self.start_btn.setText(text)
+        if self.start_btn.text() != text:
+            self.start_btn.setText(text)
         target = self._dl_target() if dl else self._tool_target()
         if target is None and self.org_busy:  # an Organise job blocks Start on every page
             target = self._tool_target()

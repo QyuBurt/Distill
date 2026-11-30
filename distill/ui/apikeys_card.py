@@ -1,7 +1,7 @@
 """Settings > API keys: every key and login in one place, sorted into folders by what they are for, so someone who only plays
 games never has to look at the download sites (and the other way round).
 
-    Games & artwork        SteamGridDB, RetroAchievements, RomM
+    Games & artwork        SteamGridDB, IGDB, RetroAchievements, and a switch for each extra art source (RomM and other game sources are added in Games > Libraries)
     Downloads & file hosts the sign-ins from the Files & Torrents page (archive.org, 1fichier, TorBox ..., Prowlarr, any host)
     Updates                GitHub
 
@@ -18,12 +18,12 @@ from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QPainter
 from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
-from .. import apikeys
+from .. import apikeys, artsources
 from ..downloads import LOGIN_SITES, LOGINS
 from . import icons, motion, msgbox
 from .state import LABEL_W
 from .theme import T
-from .widgets import Card, ExpanderHeader, hint
+from .widgets import AnimCheckBox, Card, ExpanderHeader, hint
 
 
 class Service(NamedTuple):
@@ -41,18 +41,18 @@ GAMES = (
             "backgrounds, and emulators their community icons.",
             "https://www.steamgriddb.com/profile/preferences/api",
             (("sgdb", "API key", "SteamGridDB API key (optional)", True),), "Enter a key first."),
+    Service("igdb", "IGDB",
+            "Free, from a Twitch developer app (dev.twitch.tv/console). Adds covers, screenshots, a description and trailers for every console "
+            "when LaunchBox has none. Both the client ID and the client secret.",
+            "https://dev.twitch.tv/console/apps",
+            (("igdb_id", "Client ID", "Twitch client ID (optional)", False),
+             ("igdb_secret", "Client secret", "Twitch client secret (optional)", True)), "Enter both the client ID and the secret."),
     Service("ra", "RetroAchievements",
             "Shows a game's achievements, and which you have unlocked, on its page in Games. Your user name and the Web API key "
             "from your settings page there.",
             "https://retroachievements.org/controlpanel.php",
             (("ra_user", "User name", "RetroAchievements user name (optional)", False),
              ("ra", "Web API key", "RetroAchievements Web API key (optional)", True)), "Enter both the user name and the key."),
-    Service("romm", "RomM",
-            "Lists the games on your own RomM server in Games, next to the ones on this computer, and installs one with a click. The server's "
-            "address, and a client API token from RomM (your profile > Client API tokens). A user:password pair or a session cookie (name=value) also work.",
-            "https://docs.romm.app/",
-            (("romm_url", "Server", "RomM address, for example http://romm.local:8080 (optional)", False),
-             ("romm", "API token", "RomM API token (optional)", True)), "Enter both the server's address and the token."),
 )
 UPDATES = (
     Service("github", "GitHub",
@@ -145,6 +145,7 @@ class ApiKeysPanel(QWidget):
                                                   "with plainer pictures.")
         for service in GAMES:
             self.games.add(self._card(service))
+        self.games.add(self._sources_card())
         lay.addWidget(self.games)
 
         self.downloads = KeyFolder(
@@ -196,6 +197,22 @@ class ApiKeysPanel(QWidget):
         card.add(grid)
         return card
 
+    def _sources_card(self) -> Card:
+        """One switch per extra art source: where Games pictures and descriptions are looked for after LaunchBox and SteamGridDB."""
+        card = Card("Where else to look for pictures")
+        card.add(hint("When LaunchBox and SteamGridDB have nothing for a game, these are asked in turn. Switch off any you don't want "
+                      "Distill to contact. Pictures you chose yourself are never replaced."))
+        self.source_boxes: dict[str, AnimCheckBox] = {}
+        for src in artsources.sources():
+            box = AnimCheckBox(src.label)
+            box.setChecked(artsources.switched_on(src.id))
+            box.setToolTip(src.blurb)
+            box.toggled.connect(lambda on, sid=src.id: artsources.set_enabled(sid, on))
+            self.source_boxes[src.id] = box
+            card.add(box)
+            card.add(hint(src.blurb))
+        return card
+
     # ---- saving and the folder headings ----------------------------------------------------------------------------
     def _save(self) -> None:
         self._timer.stop()
@@ -235,14 +252,19 @@ class ApiKeysPanel(QWidget):
             from .. import gamemedia, recomps  # noqa: PLC0415
             if service.id == "ra":
                 problem = gamemedia.ra_test(values["ra_user"], values["ra"])
-            elif service.id == "romm":
-                from .. import romm  # noqa: PLC0415
-                try:
-                    problem = romm.Client(values["romm_url"], values["romm"]).test()
-                except romm.RommError as exc:
-                    problem = str(exc)
             elif service.id == "sgdb":
                 problem = recomps.sgdb_test(values["sgdb"])
+            elif service.id == "igdb":
+                apikeys.set("igdb_id", values["igdb_id"])  # (the test reads the saved pair, as the lookups do)
+                apikeys.set("igdb_secret", values["igdb_secret"])
+                artsources.reset()
+                try:
+                    artsources.igdb_check()
+                    problem = ""
+                except ValueError as exc:
+                    problem = str(exc)
+                except OSError as exc:
+                    problem = f"Couldn't reach Twitch: {exc}"
             else:
                 problem = apikeys.test_github(values["github"])
         finally:

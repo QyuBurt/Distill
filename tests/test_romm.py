@@ -294,6 +294,10 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(gm.sort_by_column(games, "source")[0].source, "romm")
 
     def test_a_server_cover_is_kept_as_the_games_poster_and_not_asked_for_twice(self):
+        import json
+
+        from distill import sources
+        self.store.set_setting(sources.SETTING, json.dumps([{"id": "romm", "kind": "romm", "name": "RomM", "url": "http://h"}]))  # RomM is a source like any other
         self.store.sync_remote(self.entries, "romm:h")
         g = self.store.games(query="Zelda")[0]
         img = b"\xff\xd8\xff" + b"c" * 2000

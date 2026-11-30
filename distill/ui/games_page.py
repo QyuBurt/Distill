@@ -17,14 +17,16 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog, QF
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import apikeys, artprogress
+from .perf import LruDict, debounce_text
 from .. import libraryhealth as lh
+from .. import datlibrary, datname, dumpstatus, gamerename, savebackup
 from .. import mediascrape as ms
 from .. import gamemedia as mm
 from .. import coverdrop as cdrop
 from .. import games as gm
 from .. import launcher
 from .. import lbmatch as lbm
-from .. import romm
+from .. import sources as src
 from .. import recomps as rc
 from ..droproute import DropTarget, route_drop
 from ..models import fmt_size
@@ -39,6 +41,7 @@ from .recomp_page import ART_CACHE_MAX, DETAIL_H, DETAIL_W, ID_ROLE, CoverFrame,
 from .theme import T
 from .widgets import accent_button, Card, detail_shell, ModalStack, hint, symbolize
 from .games_health_dialog import LibraryHealthDialog
+from .games_rename_dialog import RenameFromDatDialog
 from .games_manual_dialog import ManualPickerDialog
 from .games_saves_dialog import BackupAllDialog, SavesDialog
 from .games_scrape_dialog import MediaScrapeDialog
@@ -61,7 +64,7 @@ class GamesMixin:
     def _gm_init(self) -> None:
         self._gm_store: gm.GameStore | None = None
         self._gm_by_id: dict[str, gm.Game] = {}
-        self._gm_art: dict[str, QPixmap] = {}
+        self._gm_art: LruDict = LruDict()
         self._gm_art_tried: set[str] = set()
         self._gm_disk_checked: dict[str, float] = {}  # game -> when the cover folder was last looked at for it
         self._gm_art_pending: set[str] = set()  # covers asked for and not yet back: their cards shimmer
@@ -121,9 +124,14 @@ class GamesMixin:
         self._gm_col: tuple[str, bool] = ("name", False)  # the list's sort: a key of gm.LIST_COLUMNS and whether it runs high to low
         self._gm_random_last = ""  # the game Random game picked last, so it isn't picked twice running
         self._gm_verifying = False  # a DAT check of the selected games is running
-        self._gm_installs: dict[str, float] = {}  # games being installed from RomM right now -> how much of the file is in (0..1)
+        self._gm_dumps: dict[str, tuple] = {}  # game id -> its dump status row (GameStore.dump_statuses): the badge on a poster, the DUMP line on its page
+        self._gm_dump_stop: threading.Event | None = None  # set while a dump check is running (setting it stops the check)
+        self._gm_renaming = False  # a rename from the DATs (or its undo) is running
+        self._gm_no_launch: set[str] = set()  # installs the PC Recomps page asked for: the game is downloaded and not started
+        self._gm_installs: dict[str, float] = {}  # games being installed from a source (RomM, ...) right now -> how much of the file is in (0..1)
         self._gm_install_stop: dict[str, threading.Event] = {}
-        self._gm_romm_busy = False  # the RomM listing is being read
+        self._gm_sync_busy: set[str] = set()  # the ids of the sources whose listing is being read right now
+        self._gm_source_listener = None  # the Libraries window, while it is open: told how each read of a source went
 
     @property
     def gm_store(self) -> gm.GameStore:
@@ -190,7 +198,7 @@ class GamesMixin:
         self.gm_search = QLineEdit()
         self.gm_search.setPlaceholderText("Search your games, developers and publishers...")
         self.gm_search.setClearButtonEnabled(True)
-        self.gm_search.textChanged.connect(self._gm_fill)
+        debounce_text(self.gm_search, self._gm_fill, 200)
         self.gm_sort_box = QComboBox()
         self.gm_sort_box.setToolTip("How the games are ordered. Recently played lists the latest first unless you pick another order.")
         for key, label in gm.SORTS.items():
@@ -416,10 +424,10 @@ class GamesMixin:
         self.gmd_play.setMinimumWidth(112)
         self.gmd_play.clicked.connect(self._gm_play)
         self._gm_play_fill = ButtonFill(self.gmd_play)  # the Install button fills as the download comes in
-        self._gm_romm_timer = QTimer(view)  # while the page is open, look at RomM now and then (a sync only runs when the last one is old)
-        self._gm_romm_timer.setInterval(30 * 60 * 1000)
-        self._gm_romm_timer.timeout.connect(lambda: self._gm_romm_sync(False))
-        self._gm_romm_timer.start()
+        self._gm_sources_timer = QTimer(view)  # while the page is open, look at the sources now and then (a sync only runs when the last one is old)
+        self._gm_sources_timer.setInterval(30 * 60 * 1000)
+        self._gm_sources_timer.timeout.connect(lambda: self._gm_sources_sync(False))
+        self._gm_sources_timer.start()
         self.gmd_continue = QPushButton("Continue")  # only shown when RetroArch has a save state for the game
         self.gmd_continue.setMinimumHeight(40)
         self.gmd_continue.clicked.connect(self._gm_continue)
@@ -585,7 +593,7 @@ class GamesMixin:
             self._gm_reload()
             if self.gm_store.setting("scan_on_open") == "1" and self.gm_store.library_roots():
                 QTimer.singleShot(400, self._gm_scan)
-        self._gm_romm_sync(False)
+        self._gm_sources_sync(False)
         self._gm_refresh_health()
         self._gm_refresh_buttons()
 
@@ -644,6 +652,7 @@ class GamesMixin:
 
     def _gm_reload(self) -> None:
         """Re-read the saved library: the pills' counts, the sidebar's platforms and collections, then the grid."""
+        self._gm_dumps = self.gm_store.dump_statuses()
         total, fav, played = self.gm_store.totals()
         for key, text, n in (("all", "All games", total), ("fav", "Favourites", fav), ("recent", "Recently played", played),
                              ("new", "Recently added", self.gm_store.recent_added()), ("installed", "Installed", self.gm_store.installed_count())):
@@ -898,7 +907,7 @@ class GamesMixin:
             where = {"all": "your library", "fav": "your favourites", "recent": "the games you have played",
                                                                                   "new": f"the games added in the last {gm.RECENT_ADD_DAYS} days", "installed": "your installed games"}[self._gm_mode] + (f" on {self._gm_platform}" if self._gm_platform else "")
         shown = [str(v) for k, v in self._gm_filters.items() if k not in ("played", "missing", "rating", "status", "source", "installed")]
-        shown += [{"romm": "from RomM", "local": "on this computer"}.get(self._gm_filters.get("source", ""), ""),
+        shown += [self._gm_source_filter_text(self._gm_filters.get("source", "")),
                   {"yes": "installed", "no": "not installed"}.get(self._gm_filters.get("installed", ""), "")]
         if self._gm_filters.get("rating"):
             r = self._gm_filters["rating"]
@@ -953,7 +962,7 @@ class GamesMixin:
                 act.setCheckable(True)
                 act.setChecked(current == value)
                 act.triggered.connect(lambda _c=False, k=key, v=value: self._gm_set_filter(k, v))
-        for key, title, options in (("source", "Source", (("romm", "From RomM"), ("local", "On this computer"))),
+        for key, title, options in (("source", "Source", self._gm_source_filter_options()),
                                     ("installed", "Installed", (("yes", "Installed"), ("no", "Not installed yet")))):
             current = self._gm_filters.get(key, "")
             sub_menu = menu.addMenu(title + (f":  {dict(options).get(current, current)}" if current else ""))
@@ -980,10 +989,12 @@ class GamesMixin:
         as_list.triggered.connect(lambda _c=False: self._gm_set_view("grid" if self._gm_view == "list" else "list"))
         menu.addAction("Random game", self._gm_random)
         menu.addAction("Playtime by platform...", self._gm_stats)
-        if self._gm_romm_configured() or any(g.source == "romm" for g in self.gm_store.games()):
-            menu.addAction("Installed RomM games...", lambda: self._gm_uninstall_window())
+        if self._gm_sources_configured() or any(g.source for g in self.gm_store.games()):
+            menu.addAction(f"Installed {self._gm_sources_noun()} games...", lambda: self._gm_uninstall_window())
         menu.addAction("Fetch pictures...", lambda: self._gm_fetch_pictures())
         menu.addAction("Library health...", self._gm_library_health)
+        menu.addAction("Stop checking dumps" if self._gm_dump_stop is not None else "Check dumps against my DATs", lambda: self._gm_check_dumps())
+        menu.addAction("Rename files from my DATs...", self._gm_rename_from_dat)
         menu.addAction("Back up all saves...", self._gm_backup_all)
         save = menu.addAction("Save as smart collection...")
         save.setEnabled(bool(self._gm_current_rules()))
@@ -1019,8 +1030,15 @@ class GamesMixin:
 
     def _gm_zoom_changed(self, step: int) -> None:
         """The poster-size slider: every cell is resized, and the grid lays itself out again."""
-        self._gm_zoom = ZOOM_STEPS[max(0, min(step, len(ZOOM_STEPS) - 1))] / 100
-        self.gm_store.set_setting("zoom", str(ZOOM_STEPS[max(0, min(step, len(ZOOM_STEPS) - 1))]))
+        pct = ZOOM_STEPS[max(0, min(step, len(ZOOM_STEPS) - 1))]
+        self._gm_zoom = pct / 100
+        timer = getattr(self, "_gm_zoom_save", None)  # the slider moves often: save the size once it rests
+        if timer is None:
+            timer = self._gm_zoom_save = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(400)
+            timer.timeout.connect(lambda: self.gm_store.set_setting("zoom", str(round(self._gm_zoom * 100))))
+        timer.start()
         size = self._gm_cell_size()
         self.gm_list.setUpdatesEnabled(False)
         for i in range(self.gm_list.count()):
@@ -1050,50 +1068,81 @@ class GamesMixin:
         self.gm_zoom_slider.setValue(ZOOM_STEPS.index(pct))
         self.gm_zoom_slider.blockSignals(False)
 
-    # ---- RomM ----------------------------------------------------------------------------------------------------
-    ROMM_STALE = 6 * 3600  # a listing older than this is read again when the page opens or the timer fires
+    # ---- sources (RomM, and any other the player added) ---------------------------------------------------------------
+    SOURCE_STALE = 6 * 3600  # a listing older than this is read again when the page opens or the timer fires
 
-    def _gm_romm_configured(self) -> bool:
-        return bool(romm.normalize_url(apikeys.get("romm_url")) and apikeys.get("romm"))
+    def _gm_sources(self) -> list[src.Source]:
+        """The sources that can be read right now (an address and, where the kind needs one, a sign-in)."""
+        return [s for s in src.all_sources() if src.configured(s)]
 
-    def _gm_romm_folder(self) -> Path:
-        """Where installed RomM games go: the player's choice (Libraries window), else a folder of Distill's own."""
-        return Path(self.gm_store.setting("romm_folder") or str(rc.root() / "RomM"))
+    def _gm_sources_configured(self) -> bool:
+        return bool(self._gm_sources())
 
-    def _gm_romm_sync(self, force: bool) -> None:
-        """Read the games on the player's RomM server in the background and merge them into the library. On startup and now and then, only
-        when the last read is old; `force` (the Scan button) always reads."""
-        if self._gm_romm_busy or not self._gm_romm_configured():
+    def _gm_sources_noun(self) -> str:
+        """What the menus call the games that come from sources: 'RomM' when that is the only one, else 'source'."""
+        names = {src.label(g.source) for g in self.gm_store.games() if g.source} | {s.name for s in self._gm_sources()}
+        return next(iter(names)) if len(names) == 1 else "source"
+
+    def _gm_source_folder(self, source: src.Source) -> Path:
+        """Where a source's installed games go: the player's choice (Libraries window), else a folder of Distill's own."""
+        return src.folder(source, rc.root())
+
+    def _gm_source_of(self, g: gm.Game) -> src.Source | None:
+        return src.find(g.source) if g.source else None
+
+    def _gm_source_filter_options(self) -> tuple[tuple[str, str], ...]:
+        have = src.all_sources()
+        options = [(s.id, f"From {s.name}") for s in have] or [("romm", "From RomM")]
+        if len(have) > 1:
+            options.append(("remote", "From any source"))
+        return (*options, ("local", "On this computer"))
+
+    def _gm_source_filter_text(self, value: str) -> str:
+        text = dict(self._gm_source_filter_options()).get(value, "")
+        return text[:1].lower() + text[1:]
+
+    def _gm_sources_sync(self, force: bool) -> None:
+        """Read what each source has in the background and merge it into the library. On startup and now and then, only when a source's
+        last read is old; `force` (the Scan button) always reads."""
+        for source in self._gm_sources():
+            self._gm_source_sync(source, force)
+
+    def _gm_source_sync(self, source: src.Source, force: bool) -> None:
+        if source.id in self._gm_sync_busy:
             return
         try:
-            last = float(self.gm_store.setting("romm_synced", "0") or 0)
+            last = float(self.gm_store.setting(src.synced_setting(source), "0") or 0)
         except ValueError:
             last = 0.0
-        if not force and time.time() - last < self.ROMM_STALE:
+        if not force and time.time() - last < self.SOURCE_STALE:
             return
-        self._gm_romm_busy = True
-        url, token, folder, q, stop = apikeys.get("romm_url"), apikeys.get("romm"), self._gm_romm_folder(), self.ui_q, self._gm_stop
-        store = self.gm_store
-        self.gm_status.setText("Reading RomM...")
+        self._gm_sync_busy.add(source.id)
+        folder, q, stop, store = self._gm_source_folder(source), self.ui_q, self._gm_stop, self.gm_store
+        self.gm_status.setText(f"Reading {source.name}...")
 
         def work() -> None:
             try:
-                entries = romm.fetch_library(url, token, folder, lambda t: q.put(("games_note", t)), stop)
+                entries = src.fetch(source, folder, lambda t: q.put(("games_note", t)), stop)
                 if stop.is_set():
-                    q.put(("games_romm", 0, 0, "", force))
+                    q.put(("games_source", source.id, source.name, 0, 0, "", force))
                     return
-                added, removed = store.sync_remote(entries, f"romm:{romm.server_key(url)}")
-                store.set_setting("romm_synced", str(time.time()))
-                q.put(("games_romm", added, removed, "", force))
-            except romm.RommError as exc:
-                q.put(("games_romm", 0, 0, str(exc), force))
+                if not entries:  # reached and signed in, but nothing came back: say so rather than "nothing changed"
+                    q.put(("games_source", source.id, source.name, 0, 0, f"{source.name} answered but lists no games.", force))
+                    return
+                added, removed = store.sync_remote(entries, src.root_key(source), source.id)
+                store.set_setting(src.synced_setting(source), str(time.time()))
+                q.put(("games_source", source.id, source.name, added, removed, "", force))
+            except src.SourceError as exc:
+                q.put(("games_source", source.id, source.name, 0, 0, str(exc), force))
             except Exception as exc:  # noqa: BLE001 - a server that misbehaves must not take the page down
-                q.put(("games_romm", 0, 0, f"RomM sync failed: {exc}", force))
+                q.put(("games_source", source.id, source.name, 0, 0, f"{source.name} sync failed: {exc}", force))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _gm_romm_done(self, added: int, removed: int, error: str, manual: bool) -> None:
-        self._gm_romm_busy = False
+    def _gm_source_done(self, source_id: str, name: str, added: int, removed: int, error: str, manual: bool) -> None:
+        self._gm_sync_busy.discard(source_id)
+        if self._gm_source_listener is not None:
+            self._gm_source_listener(source_id, name, added, removed, error, manual)
         if error:
             if manual:  # a quiet failure at startup (the server is off, say) isn't worth a message; a pressed Scan is
                 self.gm_status.setText(error)
@@ -1101,15 +1150,15 @@ class GamesMixin:
         self._gm_reload()
         if manual or added or removed:
             bits = [f"{added} new" if added else "", f"{removed} gone" if removed else ""]
-            self.gm_status.setText("RomM: " + (", ".join(b for b in bits if b) or "nothing changed") + ".")
+            self.gm_status.setText(f"{name}: " + (", ".join(b for b in bits if b) or "nothing changed") + ".")
 
     def _gm_sync_play_button(self, g: gm.Game) -> None:
-        """The detail page's main button: Play, or for a RomM game that is not on this computer yet Install, and Installing (filling) while it comes in."""
+        """The detail page's main button: Play, or for a game from a source that is not on this computer yet Install, and Installing (filling) while it comes in."""
         btn = self.gmd_play
         if g.id in self._gm_installs:
             btn.setText("Installing")
             btn.setEnabled(False)
-            btn.setToolTip("Downloading from RomM. It starts by itself when it is in.")
+            btn.setToolTip(f"Downloading from {src.label(g.source)}. It starts by itself when it is in.")
             if not self._gm_play_fill.isVisible():
                 self._gm_play_fill.begin()
             self._gm_play_fill.progress(self._gm_installs[g.id])
@@ -1118,19 +1167,20 @@ class GamesMixin:
         if g.remote and not g.installed:
             btn.setText("Install")
             btn.setEnabled(True)
-            btn.setToolTip(f"Download {fmt_size(g.size)} from RomM, then start it." if g.size else "Download it from RomM, then start it.")
+            where = src.label(g.source)
+            btn.setToolTip(f"Download {fmt_size(g.size)} from {where}, then start it." if g.size else f"Download it from {where}, then start it.")
         else:
             btn.setText("Play")
             btn.setToolTip("")
 
     def _gm_install(self, gid: str) -> None:
-        """Download a RomM game on a worker thread (the button fills as it comes in), then start it with the emulator the page is set to."""
+        """Download a game from its source on a worker thread (the button fills as it comes in), then start it with the emulator the page is set to."""
         g = self.gm_store.get(gid)
         if g is None or not g.remote or gid in self._gm_installs:
             return
-        url, token = apikeys.get("romm_url"), apikeys.get("romm")
-        if not (romm.normalize_url(url) and token):
-            self._toast("Add your RomM address and token first: Settings > API keys > Games & artwork.", "warn", 6000)
+        source = self._gm_source_of(g)
+        if source is None or not src.configured(source):
+            self._toast(f"{src.label(g.source)} isn't set up any more. Add it again (Games > Libraries > Add source) and install the game once more.", "warn", 6000)
             return
         stop = threading.Event()
         self._gm_installs[gid], self._gm_install_stop[gid] = 0.0, stop
@@ -1142,8 +1192,8 @@ class GamesMixin:
                 q.put(("games_install", gid, "progress", done / total if total > 0 else 0.0))
 
             try:
-                path = romm.Client(url, token).download(g.remote_id, g.remote_name, max(1, g.remote_files), dest, progress, stop, g.size)
-            except romm.RommError as exc:
+                path = src.download(source, g, dest, progress, stop)
+            except src.SourceError as exc:
                 q.put(("games_install", gid, "error", str(exc)))
                 return
             except Exception as exc:  # noqa: BLE001
@@ -1154,10 +1204,15 @@ class GamesMixin:
         threading.Thread(target=work, daemon=True).start()
 
     def _gm_uninstall_window(self, only: list[str] | None = None) -> None:
-        """The installed RomM games, with the room they take, to uninstall one or several (a game's files go; it stays in the library).
-        `only` limits the list to those games (from a right-click) and ticks them."""
-        games = [g for g in self.gm_store.games() if g.source == "romm" and g.installed and g.id not in self._gm_installs]
-        dlg = InstalledRommDialog(self, games, self._gm_romm_folder(), self._gm_pixmap, self._gm_uninstalled)
+        """The installed games that came from a source, with the room they take, to uninstall one or several (a game's files go; it stays in
+        the library). `only` limits the list to those games (from a right-click) and ticks them."""
+        games = [g for g in self.gm_store.games() if g.source and g.installed and g.id not in self._gm_installs]
+
+        def root_of(g: gm.Game) -> Path:  # a game is only ever deleted from inside the folder its own source installs into
+            source = self._gm_source_of(g)
+            return self._gm_source_folder(source) if source is not None else rc.root() / src.safe_folder(src.label(g.source))
+
+        dlg = InstalledRommDialog(self, games, root_of, self._gm_sources_noun(), self._gm_pixmap, self._gm_uninstalled)
         if only:
             dlg.preselect(set(only))
         dlg.exec()
@@ -1188,7 +1243,9 @@ class GamesMixin:
                 self.gm_list.viewport().update()
                 if self._gm_current == gid and g is not None:
                     self._gm_play_fill.progress(self._gm_installs[gid])
-                    self.gmd_msg.setText(f"Installing from RomM: {int(self._gm_installs[gid] * 100)}%")
+                    self.gmd_msg.setText(f"Installing from {src.label(g.source)}: {int(self._gm_installs[gid] * 100)}%")
+                if gid in self._gm_no_launch:
+                    self._rc_game_progress(gid)
             return
         self._gm_installs.pop(gid, None)
         self._gm_install_stop.pop(gid, None)
@@ -1198,12 +1255,19 @@ class GamesMixin:
         if kind == "error":
             msg = "Install cancelled." if payload == "Cancelled." else str(payload)
             (self.gmd_msg if self._gm_current == gid else self.gm_status).setText(msg)
+            if gid in self._gm_no_launch:
+                self._rc_game_installed(gid, msg)
             return
         self._gm_reload()  # the game is installed now: it is no longer greyed as 'not here', and the page can offer Play
         fresh = self.gm_store.get(gid) or g
+        self._gm_check_dumps([gid], quiet=True)  # is what came down a known good dump? (only when there is a DAT folder; says nothing otherwise)
         if self._gm_current == gid:
             self._gm_check_playable(fresh)
             self._gm_refresh_buttons()
+        if gid in self._gm_no_launch:  # a PC Recomps project needs it: it is in, and is left alone
+            self.gm_status.setText(f"Downloaded {fresh.name} for a PC recomp.")
+            self._rc_game_installed(gid, "")
+            return
         # the file is on disk: hand it straight to the emulator, as a press of Play would
         try:
             label = self._gm_launch(fresh, fresh.emulator or "")
@@ -1352,6 +1416,142 @@ class GamesMixin:
             return
         BackupAllDialog(self, setup, games).exec()
 
+    # ---- dump status: is each game's file a known good dump (against the DAT folder chosen in Libraries) ------------
+    def _gm_dat_folder(self) -> str:
+        return self.gm_store.setting("dat_folder")
+
+    def _gm_check_dumps(self, ids: list[str] | None = None, quiet: bool = False, force: bool = False) -> None:
+        """Hash the library's files (or just these games') against the DATs in the DAT folder and keep the answers: a badge on the poster and a line
+        on the game's page. One check at a time: asking while one runs stops it. `quiet` is the automatic check after an install: no messages, and a
+        check already running is left alone."""
+        if self._gm_dump_stop is not None:
+            if not quiet:
+                self._gm_dump_stop.set()
+                self.gm_status.setText("Stopping the dump check...")
+            return
+        folder = self._gm_dat_folder()
+        if not folder or not datlibrary.scan(folder):
+            if not quiet:
+                self._toast("Choose the folder with your DAT files first: Games > Libraries > Dump check.", "warn", 6000)
+            return
+        games = [g for i in ids if (g := self.gm_store.get(i)) is not None] if ids else self.gm_store.games()
+        if not games:
+            return
+        stop = threading.Event()
+        self._gm_dump_stop = stop
+        store, q = self.gm_store, self.ui_q
+        if not quiet:
+            self.gm_status.setText("Checking dumps against your DATs...")
+
+        def work() -> None:
+            try:
+                out = dumpstatus.check_library(store, games, folder, stop, lambda t: q.put(("games_dump", "note", t, quiet)), force,
+                                               saved=lambda done: q.put(("games_dump", "saved", done, quiet)))
+                q.put(("games_dump", "done", out, quiet))
+            except Exception as exc:  # noqa: BLE001 - said on the page, never lost on the thread
+                q.put(("games_dump", "error", str(exc), quiet))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _gm_dump_event(self, kind: str, payload, quiet: bool) -> None:
+        if kind == "note":
+            if not quiet:
+                self.gm_status.setText(payload)
+        elif kind == "saved":  # a batch is kept: its badges can show now
+            self._gm_dumps.update(self.gm_store.dump_statuses(payload))
+            self.gm_list.viewport().update()
+            if self._gm_current in payload and (g := self._gm_game()) is not None:
+                self._gm_apply_facts(g, self._gm_details.get(g.id))
+        else:  # done / error
+            self._gm_dump_stop = None
+            if quiet:
+                return
+            if kind == "error":
+                self.gm_status.setText(f"The dump check failed: {payload}")
+            else:
+                self.gm_status.setText("")
+                self._toast("Dump check: " + payload.text(), "info", 9000)
+
+    # ---- renaming files to the DAT's name ----------------------------------------------------------------------
+    def _gm_rename_from_dat(self) -> None:
+        """The review window: files that are a known dump under another name (ticked), and on request name-alike matches (not ticked). The game keeps
+        everything the player did with it (gamerename.py); the last rename can be undone."""
+        if self._gm_renaming:
+            return
+        if self._gm_current:
+            self._toast("Go back to the library first, then rename.", "info", 4000)
+            return
+        folder = self._gm_dat_folder()
+        if not folder or not datlibrary.scan(folder):
+            self._toast("Choose the folder with your DAT files first: Games > Libraries > Dump check.", "warn", 6000)
+            return
+        if not self._gm_dumps and not gamerename.undo_count():
+            self._toast("Check the dumps first (Games menu > Check dumps against my DATs); the names come from that.", "warn", 6000)
+            return
+        games = self.gm_store.games()
+        planned = gamerename.plan_exact(games, self._gm_dumps)
+        unknown = any(v and v[0] == dumpstatus.UNKNOWN for v in self._gm_dumps.values())
+        find = (lambda stop, note: datname.plan_possible(games, self._gm_dumps, folder, stop, note)) if unknown else None
+        dlg = RenameFromDatDialog(self, planned, gamerename.undo_count(), find)
+        dlg.exec()
+        if dlg.undo_requested:
+            self._gm_rename_run(None)
+        elif dlg.selected:
+            self._gm_rename_run(dlg.selected)
+
+    def _gm_rename_run(self, proposals: list | None) -> None:
+        """Do the renames (or, with None, undo the last batch) on a thread. RetroArch's saves and states for these games are backed up first and are
+        renamed along with the file."""
+        self._gm_renaming = True
+        store, q = self.gm_store, self.ui_q
+        media = getattr(self, "media_store", None)
+        setup = self._gm_retro()
+        by_id = {g.id: g for g in store.games()}
+        self.gm_status.setText("Putting the last rename back..." if proposals is None else f"Renaming {len(proposals)} file{'s' if len(proposals) != 1 else ''}...")
+
+        def saves_for(p) -> list[Path]:
+            game = by_id.get(p.game_id)
+            if setup is None or game is None:
+                return []
+            try:
+                return [s.path for s in savebackup.find_saves(setup, game)]
+            except Exception:  # noqa: BLE001 - saves that can't be listed are simply not moved
+                return []
+
+        def work() -> None:
+            try:
+                if proposals is None:
+                    out = gamerename.undo_last(store, media)
+                else:
+                    if setup is not None:
+                        for p in proposals:
+                            if (game := by_id.get(p.game_id)) is not None:
+                                try:
+                                    savebackup.backup_game(setup, game, "before renaming the file")
+                                except Exception:  # noqa: BLE001 - a backup that fails must not stop the rename of the others
+                                    pass
+                    out = gamerename.apply(proposals, store, saves_for, media, on_step=lambda n, total, name: q.put(("games_dump", "note", f"Renaming {n} of {total}: {name}", False)))
+                q.put(("games_rename", out, proposals is None))
+            except Exception as exc:  # noqa: BLE001
+                q.put(("games_rename", exc, proposals is None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _gm_rename_done(self, out, was_undo: bool) -> None:
+        self._gm_renaming = False
+        self.gm_status.setText("")
+        self._gm_reload()  # the renamed games have new ids: the grid, the rail and the dump badges are read again
+        if isinstance(out, Exception):
+            msgbox.warning(self, "Rename files", f"It stopped: {out}")
+            return
+        n = out.count
+        head = f"Put {n} file{'s' if n != 1 else ''} back." if was_undo else f"Renamed {n} file{'s' if n != 1 else ''}. The same window can undo it."
+        problems = [f"{title}: {why}" for title, why in out.failed] + list(getattr(out, "side_skipped", []))
+        if problems:
+            msgbox.information(self, "Rename files", head + "\n\nNot done:\n" + "\n".join(problems[:12]) + (f"\n...and {len(problems) - 12} more" if len(problems) > 12 else ""))
+        else:
+            self._toast(head, "info", 7000)
+
     def _gm_library_health(self) -> None:
         """A check-up of the library: lost files, games stored twice, games with no platform, cover or details, pictures lacking. Each problem
         can select the games it is about, so the tools bar deals with them."""
@@ -1361,7 +1561,9 @@ class GamesMixin:
             return
         missing = set(self._gm_missing) or gm.missing_ids(games)
         lacking = len(ms.build_jobs([(self._gm_group_of.get(g.id, g.id), g.name, g.system) for g in games], [k for k in ms.KINDS if k != "cover"]))
-        issues = lh.check(games, missing, lambda g: gm.cover_path(g) is not None, lacking)
+        dumps = self._gm_dumps if self._gm_dat_folder() else {}  # (only when the player has a DAT folder and has checked against it)
+        nameable = [p.game_id for p in gamerename.plan_exact(games, dumps).proposals] if dumps else []
+        issues = lh.check(games, missing, lambda g: gm.cover_path(g) is not None, lacking, nameable=nameable, dumps=dumps)
         dlg = LibraryHealthDialog(self, issues, len(games))
         dlg.exec()
         if dlg.choice is None:
@@ -1369,6 +1571,8 @@ class GamesMixin:
         action, ids = dlg.choice
         if action == "fetch":
             self._gm_fetch_pictures()
+        elif action == "rename":
+            self._gm_rename_from_dat()
         else:
             self._gm_select_ids(ids)
 
@@ -1491,8 +1695,8 @@ class GamesMixin:
             menu.addAction("Edit...", lambda: self._gm_edit(gid))
             menu.addAction("Show in folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(g.path).parent))))
         menu.addSeparator()
-        if any(x.source == "romm" and x.installed and x.id not in self._gm_installs for x in games):
-            menu.addAction("Uninstall..." if not many else "Uninstall installed RomM games...", lambda: self._gm_uninstall_window([x.id for x in games]))
+        if any(x.source and x.installed and x.id not in self._gm_installs for x in games):
+            menu.addAction("Uninstall..." if not many else f"Uninstall installed {self._gm_sources_noun()} games...", lambda: self._gm_uninstall_window([x.id for x in games]))
         menu.addAction("Remove from library" if not many else f"Remove {len(ids)} games from library", lambda: self._gm_bulk_remove(ids))
         menu.exec(where)
 
@@ -1815,10 +2019,13 @@ class GamesMixin:
         self._gm_scan()
 
     def _gm_libraries(self) -> None:
-        dlg = LibrariesDialog(self, self.gm_store, self._gm_retro)
+        def watch(handler) -> None:
+            self._gm_source_listener = handler
+
+        # a source added or changed in the window is read at once from inside it (see LibrariesDialog._read), and says how that went on its row
+        dlg = LibrariesDialog(self, self.gm_store, self._gm_retro, lambda s: self._gm_source_sync(s, True), watch)
         dlg.exec()
-        if dlg.romm_moved:  # installed games are looked for in the new folder, so the paths are worked out again
-            self._gm_romm_sync(True)
+        self._gm_source_listener = None
         if dlg.added:
             self._gm_scan()
         elif dlg.changed:
@@ -1829,9 +2036,9 @@ class GamesMixin:
         if self._gm_scanning:
             return
         roots = self.gm_store.library_roots()
-        self._gm_romm_sync(True)  # Scan looks at every source: the folders, and RomM if it is set up
+        self._gm_sources_sync(True)  # Scan looks at every source: the folders, and RomM and the other sources if any are set up
         if not roots:
-            if not self._gm_romm_configured():
+            if not self._gm_sources_configured():
                 self._gm_choose_folder()
             return
         self._gm_scanning = True
@@ -1868,7 +2075,7 @@ class GamesMixin:
             self._gm_refetch.add(ev[1])
             self._gm_details.pop(ev[1], None)
         elif name == "games_note":
-            if self._gm_scanning:
+            if self._gm_scanning or self._gm_sync_busy:
                 self.gm_status.setText(ev[1])
         elif name == "games_scanned":
             self._gm_scanning = False
@@ -1884,8 +2091,8 @@ class GamesMixin:
                 self.gm_status.setText(text)
         elif name == "games_coverdrop":
             self._gm_coverdrop_event(*ev[1:])
-        elif name == "games_romm":
-            self._gm_romm_done(*ev[1:])
+        elif name == "games_source":
+            self._gm_source_done(*ev[1:])
         elif name == "games_install":
             self._gm_install_event(*ev[1:])
         elif name == "games_media":
@@ -1934,6 +2141,10 @@ class GamesMixin:
                 self.gm_status.setText(ev[1])
         elif name == "games_verify":
             self._gm_verify_done(ev[1], ev[2], ev[3])
+        elif name == "games_dump":
+            self._gm_dump_event(ev[1], ev[2], ev[3])
+        elif name == "games_rename":
+            self._gm_rename_done(ev[1], ev[2])
         elif name == "games_session":
             _n, gid, seconds = ev
             g = self.gm_store.get(gid)
@@ -2071,9 +2282,7 @@ class GamesMixin:
         pix = cover_pixmap(path, DETAIL_W, DETAIL_H, self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0)
         if pix is None:
             return
-        if gid not in self._gm_art and len(self._gm_art) >= ART_CACHE_MAX:
-            self._gm_art.pop(next(iter(self._gm_art)))
-        self._gm_art[gid] = pix
+        self._gm_art.put(gid, pix, ART_CACHE_MAX)
         if repaint:
             self.gm_list.viewport().update()
         if gid == self._gm_current and (cur := self._gm_by_id.get(gid)) is not None:
@@ -2333,7 +2542,7 @@ class GamesMixin:
         clear_layout(self.gmd_chips)
         logo = self.gmd_logo.set_system(g.system)
         self.gmd_logo.setVisible(logo)
-        for text, css in ((g.system.upper() if not logo else "", chip_css(T.accent_text)), (gm.SOURCES.get(g.source, "").upper(), chip_css(QColor(ROMM_COLOUR))),
+        for text, css in ((g.system.upper() if not logo else "", chip_css(T.accent_text)), (gm.source_label(g.source).upper(), chip_css(QColor(ROMM_COLOUR))),
                           (g.region, pill_css(T.fg3)), (g.kind, pill_css(T.fg3)), (f"{g.discs} DISCS" if g.discs > 1 else "", pill_css(T.fg3)),
                           *((t, pill_css(T.fg3)) for t in gm.split_tags(g.tags)[:6])):
             if text:
@@ -2916,6 +3125,7 @@ class GamesMixin:
         played = f"{g.play_count} time{'s' if g.play_count != 1 else ''}" if g.play_count else ""
         session = f"Last session {gm.fmt_playtime(g.last_session)}" if g.last_session else ""
         released, genre = g.year or d.released, g.genre or d.genres
+        dump_text, dump_level = dumpstatus.describe(self._gm_dumps.get(g.id))  # (is the file a known good dump: blank until it has been checked)
         self.gmd_tiles["released"].set_value(released)
         self.gmd_tiles["playtime"].set_value(gm.fmt_playtime(g.play_seconds) if g.play_seconds else "", "\n".join(x for x in (f"Played {played}" if played else "", session) if x))
         self.gmd_tiles["last"].set_value(_when(g.last_played))
@@ -2924,4 +3134,5 @@ class GamesMixin:
             ("DEVELOPER", g.developer or d.developers, None), ("PUBLISHER", g.publisher or d.publishers, None),
             ("PLATFORM", g.system, None), ("REGION", g.region, None), ("FORMAT", g.kind, None), ("DISCS", str(g.discs) if g.discs > 1 else "", None),
             ("SIZE", fmt_size(g.size) if g.size else "", None), ("PLAYED", played, None), ("LAST SESSION", gm.fmt_playtime(g.last_session) if g.last_session else "", None),
+            ("DUMP", dump_text, {"ok": T.ok, "warn": T.warn, "bad": T.bad}.get(dump_level)),
             ("FILE", g.path, None)])

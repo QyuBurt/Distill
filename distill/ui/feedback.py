@@ -110,6 +110,8 @@ class FeedbackMixin:
         self._aura_timer.start()
 
     def _aura_sync(self) -> None:
+        if self.isMinimized() or not self.isVisible():
+            return
         self._runbar_sync()  # a safety net: the bar along the bottom always matches whether a job is running and where
         button = getattr(self, "start_btn", None)
         if button is None or not hasattr(button, "set_state"):
@@ -132,6 +134,8 @@ class FeedbackMixin:
         self._why_refresh()
 
     def _why_refresh(self) -> None:
+        if self.isMinimized() or not self.isVisible():
+            return
         for widget, on, off in self._why_items:
             try:
                 tip = on if widget.isEnabled() else off

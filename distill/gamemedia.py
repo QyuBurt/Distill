@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import artsources
 from . import recomps as rc
 from .constants import APP_DIR
 
@@ -575,8 +576,19 @@ def art_candidates(kind: str, title: str, lb_platform: str, sgdb_key: str = "") 
     key = {"back": "fanart", "shots": "screenshots"}.get(kind, kind)
     thumbs: dict[str, str] = found.get("thumbs", {})  # type: ignore[assignment]
     out += [(u, "LaunchBox") for u in found.get(key, []) if u not in thumbs.values()]
+    if kind == "shots":  # the other sources the player has switched on, labelled as such, after LaunchBox's
+        out += [(u, artsources.BY_ID[src].label) for src, u in _fallback_shots(title, lb_platform, MAX_CANDIDATES, artsources.State())]
     seen: set[str] = set()
     return [(u, src) for u, src in out if not (u in seen or seen.add(u))][:MAX_CANDIDATES]
+
+
+def _fallback_shots(title: str, lb_platform: str, limit: int, state: artsources.State) -> list[tuple[str, str]]:
+    """(source, address) of in-game pictures from libretro, IGDB and Steam (those switched on), for a game known by its LaunchBox platform name."""
+    from . import games as gm  # noqa: PLC0415 - games imports this module
+    try:
+        return list(artsources.shot_urls(artsources.Query(title, gm.LB_TO_SYSTEM.get(lb_platform, lb_platform)), state, limit))
+    except Exception:  # noqa: BLE001 - a source must never take the page down
+        return []
 
 
 def fetch_image(url: str) -> bytes:
@@ -736,6 +748,12 @@ def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int = 8
     found = launchbox_images(lb_game_id(title, lb_platform))
     thumbs: dict[str, str] = found.get("thumbs", {})  # type: ignore[assignment]
     urls = [u for u in found["screenshots"] if u not in thumbs.values()]
+    busy = False
+    if not urls:  # LaunchBox had none: the other sources (libretro's snap, IGDB, Steam), when switched on
+        state = artsources.State()
+        urls = [u for _src, u in _fallback_shots(title, lb_platform, limit, state)]
+        busy = state.busy
+        found = {**found, "screenshots": urls}
     if thumbs:
         urls = urls[:limit]
         for i, url in enumerate(urls):  # the small previews first
@@ -760,7 +778,7 @@ def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int = 8
         if on_update:
             on_update(cached_screenshots(game_id))
     autos = found_here()[:limit]
-    if not autos:
+    if not autos and not busy:  # (a site that was only busy has not said there is nothing)
         miss.write_text(MISS_MARK, encoding="utf-8")
     return autos + mine()
 

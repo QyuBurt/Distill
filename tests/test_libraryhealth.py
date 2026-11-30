@@ -24,6 +24,16 @@ class CheckTests(unittest.TestCase):
     def healthy(self, i, **kw):
         return game(i, title=f"Game {i}", size=1000 + i, developer="Nintendo", **kw)
 
+    def test_dump_problems_and_files_that_can_be_named(self):
+        games = [self.healthy(1), self.healthy(2), self.healthy(3)]
+        dumps = {"g1": ("bad", "d", "G", "", "s", "n", 0), "g2": ("incomplete", "d", "G", "", "s", "n", 0), "g3": ("good", "d", "G", "x.sfc", "s", "", 0),
+                 "gone": ("bad", "d", "G", "", "s", "n", 0)}  # (a game no longer in the library is not counted)
+        issues = lh.check(games, set(), lambda g: True, 0, nameable=["g3"], dumps=dumps)
+        by = {i.key: i for i in issues}
+        self.assertEqual((by["dumps"].count, sorted(by["dumps"].ids), by["dumps"].action), (2, ["g1", "g2"], "select"))
+        self.assertEqual((by["nameable"].title, by["nameable"].ids, by["nameable"].action), ("1 file I can name", ["g3"], "rename"))
+        self.assertEqual(lh.check(games, set(), lambda g: True, 0, nameable=[], dumps={"g3": dumps["g3"]}), [])  # good dumps are no problem
+
     def test_a_healthy_library_has_nothing_to_report(self):
         self.assertEqual(check([self.healthy(1), self.healthy(2)]), [])
 

@@ -17,7 +17,16 @@ from PySide6.QtWidgets import (
 
 from ..artqueue import ArtQueue
 from .. import gamemedia as mm
+from .. import games as library_games
+from .. import needs
+from .perf import LruDict, debounce_text
+from .. import recompaddons
+from .. import recompcard as cc
+from .. import recompcopy
+from .. import recompmatch
+from .. import recompstate
 from .. import recomps as rc
+from .. import sources as game_sources
 from ..systems import SYSTEM_NAMES
 from . import flight, icons, motion, msgbox
 from .emu_cards import LAUNCHBOX_COLOUR, Callout, chip_css, clear_layout, break_path, FactList, pill_css, section_header, SourceChip, tint, TwoColumn
@@ -25,7 +34,9 @@ from .motion import smooth_scroll
 from .theme import AlignC, AlignL, AlignV, T
 from . import pinmath
 from .pinshape import paint_pin, pin_icon
+from .recomp_card import CardView, GameCard
 from .recomp_dialog import AddRecompDialog, CoverSearchDialog, read_picture
+from .recomp_match_dialog import MatchGameDialog
 from .posterart import paint_placeholder, placeholder_pixmap
 from .recomp_group import GroupPicker
 from .source_dialog import SourceDialog
@@ -35,9 +46,12 @@ from .widgets import accent_button, AnimRadio, BackdropView, Card, detail_shell,
 POSTER_W, POSTER_H = 176, 250  # the cover, 7:10
 CELL_W, CELL_H = 196, 346
 DETAIL_W, DETAIL_H = 220, 314
+POSTER_CARD = QSize(92, 130)  # the cover on the Game card
 ID_ROLE, STATE_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
 ART_CACHE_MAX = 400
 PIN_BOX = 26  # the round pin badge on a poster
+PAIR_LEFT = "QPushButton { padding: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }"  # the pin and the branch button are one joined pair
+PAIR_RIGHT = "QPushButton { padding: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }"
 ART_WORKERS = 6  # posters fetched at once, only for what is on screen; a rate-limit answer from SteamGridDB is waited out, never taken for a miss
 
 
@@ -325,8 +339,14 @@ class PosterDelegate(QStyledItemDelegate):
             badges.append(("Installed", T.ok))
         elif state.get("news"):
             badges.append(("New", T.accent_text))  # a bookmarked project with a release newer than the one last seen
+        if state.get("setup") == "set":
+            badges.append(("Set up ✓", T.ok))
+        elif state.get("setup") == "changed":
+            badges.append(("Check again", T.warn))  # marked set up, but the project or what it asks for has changed
         if (own := state.get("owned")) == "verified":
             badges.append(("ROM ✓", T.ok))
+        elif own == "remote":
+            badges.append(("ROM ↓", T.accent_text))  # in the library, on a source, not downloaded yet
         elif own == "likely":
             badges.append(("ROM?", T.warn))
         x = poster.right() - 8
@@ -399,13 +419,26 @@ class RecompMixin:
         self._rc_by_id: dict[str, rc.Recomp] = {}
         self._rc_store: rc.Store | None = None
         self._rc_owned: dict[str, rc.RomMatch] = {}
+        self._rc_checked = False  # the library has been checked for games this session (it is, once, when the page is first opened)
         self._rc_latest: dict[str, object] = {}  # id -> (Release, asset) | error text
-        self._rc_art: dict[str, QPixmap] = {}
+        self._rc_art: LruDict = LruDict()
         self._rc_art_tried: set[str] = set()  # asked for this session (queued, fetched, or settled)
         self._rc_art_q = ArtQueue(lambda r, key, token: rc.fetch_cover(r, token, False, key),
                                   lambda r, found: self.ui_q.put(("recomp_art", r.id, found)),
                                   workers=ART_WORKERS, busy=rc.SgdbBusy, on_busy=lambda r: self._rc_art_tried.discard(r.id))  # rate-limited: ask again next time it is drawn
+        self._rc_card_tried: set[str] = set()  # library games whose front cover the Game card has asked for this session
+        self._rc_card_q = ArtQueue(lambda g, key: library_games.fetch_cover(g, key),  # the Games library's own cover lookup, so the poster is kept for both pages
+                                   self._rc_card_cover_found, workers=2, busy=rc.SgdbBusy,
+                                   on_busy=lambda g: self._rc_card_tried.discard(g.id))  # rate-limited: ask again next time the card is drawn
         self._rc_busy: dict[str, threading.Event] = {}  # installs in progress (the Event cancels)
+        self._rc_inspected: dict[str, tuple[float, list, list, list]] = {}  # rid -> (when, READMEs, their game lines, game files in its folder)
+        self._rc_copying: dict[str, threading.Event] = {}  # "Make copy" / "Add update" runs in progress (the Event stops them)
+        self._rc_copy_done: dict[str, str] = {}  # rid -> what the page says when that run is done ('' = "Copy made")
+        self._rc_addon_cache: dict[str, tuple[float, str, list]] = {}  # rid -> (when, the game's file, updates and DLC found for it)
+        self._rc_disk_busy: set[str] = set()  # projects whose folder is being looked through on a worker thread right now
+        self._rc_copy_frac: dict[str, tuple[float, str]] = {}  # rid -> how far a copy has got, and what it says (for the Game card)
+        self._rc_games_cache: tuple[float, list] = (0.0, [])  # the Games library as the page last read it (reading it is a database query)
+        self._rc_card_art: dict[str, QPixmap] = {}  # game id (or title) -> the poster on the Game card
         self._rc_current = ""
         self._rc_banner_key = ""  # the game whose banner the page is showing or waiting for
         self._rc_banner_real = False  # True once real banner art (not the cover stand-in) is on the page
@@ -486,7 +519,7 @@ class RecompMixin:
         self.rc_search = QLineEdit()
         self.rc_search.setPlaceholderText("Search games and projects...")
         self.rc_search.setClearButtonEnabled(True)
-        self.rc_search.textChanged.connect(self._rc_fill)
+        debounce_text(self.rc_search, self._rc_fill, 200)
         self.rc_system = QComboBox()
         self.rc_system.currentIndexChanged.connect(self._rc_fill)
         self.rc_kind = QComboBox()
@@ -523,6 +556,14 @@ class RecompMixin:
         self.rc_deck.setAutoExclusive(False)
         self.rc_deck.setToolTip("Show only projects that are verified, or reported to work, on the Steam Deck. A project that says nothing is hidden.")
         self.rc_deck.toggled.connect(self._rc_fill)
+        self.rc_has_game = AnimRadio("I have the game")
+        self.rc_has_game.setAutoExclusive(False)
+        self.rc_has_game.setToolTip("Show only projects whose game your library has (here, or on a source you can download it from). Run Check my library first.")
+        self.rc_has_game.toggled.connect(self._rc_fill)
+        self.rc_set_up = AnimRadio("Already set up")
+        self.rc_set_up.setAutoExclusive(False)
+        self.rc_set_up.setToolTip("Show only projects you marked as set up. Press the button again to hide them instead: use it with Installed to see what is left to do.")
+        self.rc_set_up.toggled.connect(self._rc_fill)
         self.rc_hide_ai = AnimRadio("Hide AI-made")
         self.rc_hide_ai.setAutoExclusive(False)
         self.rc_hide_ai.setToolTip("Hide projects that say their code was written with AI (assisted or generated), as Decomp Buddy reads it from each "
@@ -558,7 +599,8 @@ class RecompMixin:
         T.bind(self.rc_filter_btn, self._rc_paint_filters)
         self._rc_filters_changed()
         self.rc_check_btn = QPushButton("Check my library")
-        self.rc_check_btn.setToolTip("Compare the last Library Report with what each project needs. Files are only read, never changed.")
+        self.rc_check_btn.setToolTip("Compare the Games library (including games on your sources that aren't downloaded yet) and the last Library Report with "
+                                     "what each project needs. Files are only read, never changed.")
         self.rc_check_btn.clicked.connect(self._rc_check_library)
         self.rc_updates_btn = QPushButton("Check for updates")
         self.rc_updates_btn.clicked.connect(self._rc_check_updates)
@@ -663,7 +705,14 @@ class RecompMixin:
         self.rcd_desc.setTextFormat(Qt.TextFormat.RichText)
         info.addWidget(self.rcd_desc)
         info.addSpacing(6)
-        self.rcd_rom_box = QVBoxLayout()  # one callout: does the library have the game this needs
+        self.rcd_card = GameCard()  # the game this plays: found or not, where it is, download / make copy / update + DLC
+        self.rcd_card.actionRequested.connect(self._rc_card_action)
+        self.rcd_card.matchRequested.connect(self._rc_open_match)
+        self.rcd_card.showRequested.connect(self._rc_show_rom)
+        self.rcd_addons_menu = self.rcd_card.addons_menu
+        self.rcd_card.setVisible(False)
+        info.addWidget(self.rcd_card)
+        self.rcd_rom_box = QVBoxLayout()  # the few warnings that matter (see recompcard.warnings)
         self.rcd_rom_box.setSpacing(8)
         info.addLayout(self.rcd_rom_box)
         info.addStretch(1)
@@ -683,7 +732,7 @@ class RecompMixin:
         self.rcd_bookmark.setAccessibleName("Bookmark")
         self.rcd_bookmark.setFixedSize(46, 40)
         self.rcd_bookmark.setIconSize(QSize(32, 32))  # (room for the pin to rise and for the ripple while it moves)
-        self.rcd_bookmark.setStyleSheet("padding: 0;")
+        self.rcd_bookmark.setStyleSheet(PAIR_LEFT)
         self.rcd_bookmark.setProperty("bookmarked", False)
         T.bind(self.rcd_bookmark, self._rc_paint_bookmark)
         self.rcd_bookmark.clicked.connect(lambda: self._rc_toggle_bookmark(self._rc_current))
@@ -691,40 +740,51 @@ class RecompMixin:
         self.rcd_play.clicked.connect(self._rc_play)
         self.rcd_more = QPushButton("Open folder")
         self.rcd_more.clicked.connect(self._rc_open_folder)
-        self.rcd_locate = QPushButton("I already have it...")
-        self.rcd_locate.setToolTip("Point Distill at a copy you already installed, so it can start and update it.")
+        self.rcd_locate = QPushButton("I already have it...")  # (an icon: the words are its tooltip)
         locate_menu = QMenu(self.rcd_locate)
         locate_menu.addAction("Choose its folder...", self._rc_locate_folder)
         locate_menu.addAction("Choose its program file...", self._rc_locate_file)
         self.rcd_locate.setMenu(locate_menu)
         self.rcd_remove = QPushButton("Uninstall")
         self.rcd_remove.clicked.connect(self._rc_uninstall)
-        T.bind_css(self.rcd_remove, lambda: f"QPushButton:hover {{ background: {T.btn_danger[0].name()}; border-color: {T.btn_danger[1].name()}; "
-                                      f"color: {T.bad.name()}; }}")  # only the hover is red: it sits apart and stays quiet until pointed at
-        self.rcd_show_rom = QPushButton("Show my ROM")
-        self.rcd_show_rom.clicked.connect(self._rc_show_rom)
+        self.rcd_setup = QPushButton("Mark as set up")  # only a mark: nothing is copied or changed
+        self.rcd_setup.setCheckable(True)
+        self.rcd_setup.clicked.connect(self._rc_toggle_setup)
+        self.rcd_readme = QPushButton("Read README")
+        self.rcd_readme.clicked.connect(self._rc_read_readme)
         self.rcd_rollback = QPushButton("Roll back")  # only while the last update can be taken back
-        self.rcd_rollback.setToolTip("Undo the last update.")
         self.rcd_rollback.clicked.connect(self._rc_rollback)
         self.rcd_source = QPushButton("Install from...")
-        self.rcd_source.setToolTip("Choose which repository this project is installed and updated from: the one it was listed with, another the app knows, "
-                                   "or an address you type.")
         self.rcd_source.clicked.connect(self._rc_choose_source)
         self.rcd_edit = QPushButton("Edit...")  # only for a project from the player's own list
-        self.rcd_edit.setToolTip("Change this project's details: its name, game, which download to pick, or its repository.")
         self.rcd_edit.clicked.connect(lambda: self._rc_add_dialog(self._rc_raw.get(self._rc_current)))
         self.rcd_unlist = QPushButton("Remove from my list")
-        self.rcd_unlist.setToolTip("Take this project off your own list. An installed copy has to be uninstalled first.")
         self.rcd_unlist.clicked.connect(self._rc_unlist)
-        for b in (self.rcd_play, self.rcd_more, self.rcd_locate, self.rcd_show_rom, self.rcd_remove, self.rcd_edit, self.rcd_unlist):
+        for b in (self.rcd_play, self.rcd_more, self.rcd_locate, self.rcd_setup, self.rcd_readme, self.rcd_rollback, self.rcd_source, self.rcd_edit,
+                  self.rcd_unlist, self.rcd_remove):
             b.setMinimumHeight(40)
         symbolize(self.rcd_play, "play", "Play")
-        symbolize(self.rcd_more, "folder-open", "Open folder")
-        symbolize(self.rcd_edit, "edit", "Edit: " + self.rcd_edit.toolTip())
-        symbolize(self.rcd_source, "branch", "Install from a different repository: " + self.rcd_source.toolTip())
-        symbolize(self.rcd_rollback, "undo", "Roll back: " + self.rcd_rollback.toolTip())
-        for b in (self.rcd_main, self.rcd_bookmark, self.rcd_play, self.rcd_more, self.rcd_rollback, self.rcd_locate, self.rcd_show_rom, self.rcd_source, self.rcd_edit):
-            row.addWidget(b)
+        symbolize(self.rcd_more, "folder-open", "Open the project's folder")
+        symbolize(self.rcd_locate, "link", "I already have it: point Distill at a copy you already installed, so it can start and update it.")
+        symbolize(self.rcd_setup, "check", "Mark as set up. Only a mark: nothing is copied or changed.")
+        symbolize(self.rcd_readme, "book", "Read the project's README")
+        symbolize(self.rcd_rollback, "undo", "Roll back: undo the last update.")
+        symbolize(self.rcd_source, "branch", "Install from a different repository.")
+        symbolize(self.rcd_edit, "edit", "Edit this project: its name, game, which download to pick, or its repository.")
+        symbolize(self.rcd_unlist, "close", "Take this project off your own list. An installed copy has to be uninstalled first.")
+        symbolize(self.rcd_remove, "trash", "Delete this install.")
+        self.rcd_source.setStyleSheet(PAIR_RIGHT)  # (symbolize set its own; the pin and the branch are one joined pair)
+        self.rcd_locate.setStyleSheet("QPushButton { padding: 0; } QPushButton::menu-indicator { image: none; width: 0px; }")
+        T.bind_css(self.rcd_setup, lambda: f"QPushButton {{ padding: 0; }} QPushButton:checked {{ background: {tint(T.ok, 40)}; border-color: {T.ok.name()}; }}")
+        T.bind_css(self.rcd_remove, lambda: f"QPushButton {{ padding: 0; }} QPushButton:hover {{ background: {T.btn_danger[0].name()}; border-color: {T.btn_danger[1].name()}; }}")  # only the hover is red: it sits apart and stays quiet until pointed at
+        pair = QWidget()  # the pin and the branch side by side, one joined button
+        pair_lay = QHBoxLayout(pair)
+        pair_lay.setContentsMargins(0, 0, 0, 0)
+        pair_lay.setSpacing(-1)  # (their edges overlap by a pixel, so the join is one line)
+        pair_lay.addWidget(self.rcd_bookmark)
+        pair_lay.addWidget(self.rcd_source)
+        for w in (self.rcd_main, self.rcd_play, pair, self.rcd_locate, self.rcd_more, self.rcd_rollback, self.rcd_setup, self.rcd_readme, self.rcd_edit):
+            row.addWidget(w)
         row.addStretch(1)
         row.addWidget(self.rcd_unlist)
         row.addWidget(self.rcd_remove)
@@ -835,6 +895,9 @@ class RecompMixin:
             if folder := rc.recomps_root(self.rc_store):
                 self.rc_root_edit.setText(str(folder))
                 self._rc_scan(quiet=True)  # picks up anything put there since last time
+        if not self._rc_checked and self.gm_store.totals()[0]:
+            self._rc_checked = True
+            self._rc_check_library(quiet=True)  # which games from the Games library (and its sources) the projects need
         self._rc_refresh_status()
 
     def _rc_apply_catalog(self, catalog: list, first: bool = False) -> None:
@@ -988,8 +1051,9 @@ class RecompMixin:
             update = news = False
         own = self._rc_owned.get(r.id)
         kids = self._rc_group_kids(r.id)
-        return {"group": len(kids) + 1 if kids else 0, "installed": inst is not None, "update": bool(update), "owned": own.status if own else "", "bookmarked": r.id in bookmarks,
-                "news": bool(news), "ai": r.ai, "gone": rc.gone_state(r) if inst is not None else "", "archived": bool(r.archived and inst is not None)}
+        return {"group": len(kids) + 1 if kids else 0, "installed": inst is not None, "update": bool(update), "owned": ("remote" if own.remote else own.status) if own else "", "bookmarked": r.id in bookmarks,
+                "news": bool(news), "ai": r.ai, "gone": rc.gone_state(r) if inst is not None else "", "archived": bool(r.archived and inst is not None),
+                "setup": recompstate.state(self.rc_store, r.id, recompstate.signature(inst.version, needs.for_recomp(r))) if inst is not None else ""}
 
     def _rc_all(self) -> list[rc.Recomp]:
         """Every project that is a card in its own right: the catalog, and any project folded behind one that has been installed since
@@ -1060,16 +1124,11 @@ class RecompMixin:
             have = {r.id for r in pool}
             pool += [c for r in self._rc_catalog for kid in r.folded if kid.id in bookmarks and kid.id not in have and (c := self._rc_by_id.get(kid.id)) is not None]
         for r in sorted(pool, key=lambda r: (r.game.casefold(), -r.stars, r.name.casefold())):
-            state = self._rc_state(r, bookmarks)
-            if system and r.system != system:
+            if system and r.system != system:  # cheap filters first: _rc_state() touches disk
                 continue
             if kind and kind not in rc.kinds_of(r):
                 continue
             if mine and not rc.is_custom(r):
-                continue
-            if installed and not state.get("installed"):
-                continue
-            if only_bookmarked and not state.get("bookmarked"):
                 continue
             if hide_ai and r.ai in rc.AI_MADE:
                 continue
@@ -1079,8 +1138,18 @@ class RecompMixin:
                 continue
             if deck and r.deck not in ("verified", "works"):
                 continue
-            blob = f"{r.name} {r.game} {r.system} {' '.join(r.tags)}".lower()
-            if not all(t in blob for t in text):
+            if text:
+                blob = f"{r.name} {r.game} {r.system} {' '.join(r.tags)}".lower()
+                if not all(t in blob for t in text):
+                    continue
+            state = self._rc_state(r, bookmarks)
+            if installed and not state.get("installed"):
+                continue
+            if self.rc_has_game.isChecked() and not state.get("owned"):
+                continue
+            if self.rc_set_up.isChecked() and state.get("setup") != "set":
+                continue
+            if only_bookmarked and not state.get("bookmarked"):
                 continue
             item = QListWidgetItem()
             item.setData(ID_ROLE, r.id)
@@ -1130,9 +1199,7 @@ class RecompMixin:
         pix = cover_pixmap(path, DETAIL_W, DETAIL_H, dpr)
         if pix is None:
             return
-        if rid not in self._rc_art and len(self._rc_art) >= ART_CACHE_MAX:
-            self._rc_art.pop(next(iter(self._rc_art)))
-        self._rc_art[rid] = pix
+        self._rc_art.put(rid, pix, ART_CACHE_MAX)
         if repaint:
             self.rc_list.viewport().update()
             self._rc_group_refresh()  # (a row in the list may be the one whose cover just arrived)
@@ -1377,55 +1444,52 @@ class RecompMixin:
         own = self._rc_owned.get(r.id)
         unverified = "Unverified" in r.tags
         clear_layout(self.rcd_rom_box)
-        notes: list[tuple[str, str]] = list(rc.gone_notes(r)) if inst is not None else []  # (what matters most about it comes first)
         unavailable = bool(inst is not None and rc.gone_state(r))  # (installed, and no longer to be had: not the same as "files missing" below)
+        gone = bool(inst and not inst.exe_path().exists())  # a linked copy that was moved or deleted
+        shared = bool(inst and inst.linked == "file")  # the person's own, in a folder with other programs: started, never updated
         seen = self.rc_store.bookmarks().get(r.id)
+        # -- the game: one card (found or not, where it is, download / make copy / update + DLC)
+        readmes, _said, held = self._rc_inspect(r, inst)
+        addon_game, addons, addon_notes = self._rc_addon_state(r, inst, own, held)
+        self._rc_paint_card(r, inst, own, held, addon_game, addons, addon_notes, animate)
+        # -- the warnings: only what the player must not miss, worst first, a few at most (the rest lives in the card, the badges and Details)
+        notes: list[tuple[str, str]] = list(cc.gone_lines(r)) if inst is not None else []
+        if gone:
+            notes.append(("bad", f"Its files are missing from {inst.folder}. Reinstall it, or point Distill at your copy."))
+        elif shared:
+            notes.append(("info", "Shares a folder with other programs: Distill starts it but won't update it."))
         if inst is None and isinstance(latest, tuple) and rc.bookmark_news(seen, latest[0].tag):
-            notes.append(("info", f"New release since you last looked: {latest[0].tag} (you last saw {seen})."))
+            notes.append(("info", f"New release {latest[0].tag} since you last looked."))
         elif inst is None and latest is None and rc.news_hinted(seen, r):  # (GitHub not asked yet: the catalog's word)
-            notes.append(("info", f"New release since you last looked: {r.latest} (you last saw {seen})."))
+            notes.append(("info", f"New release {r.latest} since you last looked."))
         listed = self._rc_raw.get(r.id)
         if listed is not None and (listed.host, listed.repo.lower()) != (r.host, r.repo.lower()):  # installing from somewhere other than the listing
             pick = next((c for c in rc.alternatives_for(listed) if (c.host, c.repo.lower()) == (r.host, r.repo.lower())), None)
-            notes.append(("info", f"Installs from {pick.label if pick else rc.repo_url(r)}. {pick.note if pick else 'You chose this repository.'} "
-                                  "Use Install from... to change it."))
+            notes.append(("info", f"Installs from {pick.label if pick else rc.repo_url(r)}."))
         if r.uploaded_by == "other":
             who = ", ".join(r.uploaders) or "someone"
-            notes.append(("warn", f"The release files were uploaded by {who}, who isn't the project's owner or a regular contributor. "
-                                  "Only install them if you know who that is."))
-        if r.ai:
-            says = f" The project says: “{r.ai_note}”" if r.ai_note else ""
-            notes.append(({"none": "ok", "assisted": "info", "generated": "warn"}[r.ai], f"{rc.AI_LABELS[r.ai]}.{says}"))
-        if own and own.status == "verified":
-            notes.append(("ok", f"Your library has the right game: {Path(own.path).name}"))
-        elif own and own.status == "likely":
-            notes.append(("warn", f"Your library probably has it: {Path(own.path).name}." + (f" {own.note}" if own.note else "")))
-        elif own and own.status == "mismatch":
-            notes.append(("bad", f"Found {Path(own.path).name}, but it isn't a dump this project accepts."))
-        elif self._rc_owned and self._rc_needs_game(r):
-            notes.append(("info", f"No matching game found in your library. You need your own copy of {r.game}."))
-        setup = r.setup or ("" if unverified or not self._rc_needs_game(r) else "Needs your own copy of the game. Nothing here includes it.")
-        if setup:
-            notes.append(("info", setup))
+            notes.append(("warn", f"Files uploaded by {who}, who isn't the project's owner. Only install them if you know who that is."))
+        if r.ai == "generated":
+            notes.append(("warn", f"{rc.AI_LABELS[r.ai]}." + (f" {r.ai_note}" if r.ai_note else "")))
         if unverified:
-            notes.append(("warn", "Found by a GitHub search, not checked: it may be a tool rather than a game, "
-                                  "or have no download for your system."))
-        for note in notes:
+            notes.append(("warn", "Found by a GitHub search and not checked: it may not be a game."))
+        stamp = recompstate.state(self.rc_store, r.id, recompstate.signature(inst.version, needs.for_recomp(r))) if inst else ""
+        if stamp == "changed":
+            notes.append(("warn", "Updated since you marked it set up: check again."))
+        for note in cc.warnings(notes, 3):
             self.rcd_rom_box.addWidget(Callout(*note))
+        self.rcd_setup.setChecked(stamp == "set")
+        self.rcd_setup.setToolTip("Set up. Click to unmark." if stamp == "set" else "Updated since you marked it set up. Click to mark it again." if stamp == "changed"
+                                  else "Mark as set up. Only a mark: nothing is copied or changed.")
+        motion.set_visible(self.rcd_setup, inst is not None, axis="width", animate=animate)
+        motion.set_visible(self.rcd_readme, bool(readmes), axis="width", animate=animate)
         self.rcd_bookmark.setProperty("bookmarked", seen is not None)
         self._rc_paint_bookmark()
-        motion.set_visible(self.rcd_show_rom, bool(own and own.path), axis="width", animate=animate)
         undo = rc.rollback_info(self.rc_store, r.id) if not busy else None  # (not while it is being installed)
         if undo is not None:
             self.rcd_rollback.setToolTip(f"Roll back: undo the last update and go back to {undo['version']}.")
         motion.set_visible(self.rcd_rollback, undo is not None, axis="width", animate=animate)
         update = bool(isinstance(latest, tuple) and rc.update_available(inst, latest[0].tag))
-        gone = bool(inst and not inst.exe_path().exists())  # a linked copy that was moved or deleted
-        shared = bool(inst and inst.linked == "file")  # the person's own, in a folder with other programs: started, never updated
-        if gone:
-            self.rcd_rom_box.addWidget(Callout("bad", f"Its files are missing from {inst.folder}. Reinstall it, or point Distill at the copy you have."))
-        elif shared:
-            self.rcd_rom_box.addWidget(Callout("info", "This is your own copy and it shares a folder with other programs, so Distill will start it but won't update it."))
         if busy:
             status, colour = "Working...", T.accent_text
         elif gone:
@@ -1472,6 +1536,9 @@ class RecompMixin:
             rows.append((label, text, T.warn if level == "warn" else None))
         if r.source:
             rows.append(("Listed by", r.source, None))
+        if listed is not None and (listed.host, listed.repo.lower()) != (r.host, r.repo.lower()):
+            rows.append(("Installs from", rc.source_name(r), None))
+        self.rcd_source.setToolTip("Install from a different repository: the one it was listed with, another the app knows, or an address you type.")
         self.rcd_facts.set_facts(rows)
         unknown = bool(inst and inst.linked and not inst.version)  # linked, version not known: the latest release is offered as an update
         self.rcd_main.setText("Cancel" if busy else "Update" if update or unknown else "Install" if not inst else "Reinstall")
@@ -1479,8 +1546,9 @@ class RecompMixin:
         motion.set_visible(self.rcd_play, inst is not None, axis="width", animate=animate)
         self.rcd_play.setEnabled(inst is not None and not busy and not gone)
         self.rcd_locate.setEnabled(not busy)
-        self.rcd_remove.setText("Remove" if inst and inst.linked else "Uninstall")
-        self.rcd_remove.setToolTip("Forget this copy. Your files are left where they are." if inst and inst.linked else "Delete this install.")
+        forget = bool(inst and inst.linked)
+        self.rcd_remove.setAccessibleName("Remove" if forget else "Uninstall")  # (an icon: the words are the tooltip and the accessible name)
+        self.rcd_remove.setToolTip("Remove: forget this copy. Your files are left where they are." if forget else "Uninstall: delete this install.")
         motion.set_visible(self.rcd_more, inst is not None, axis="width", animate=animate)
         motion.set_visible(self.rcd_remove, inst is not None, axis="width", animate=animate)
         self.rcd_remove.setEnabled(not busy)
@@ -1691,7 +1759,7 @@ class RecompMixin:
         self._rc_refresh_status()
 
     def _rc_filter_options(self) -> list[AnimRadio]:
-        return [self.rc_mine, self.rc_installed, self.rc_bookmarked, self.rc_new, self.rc_playable, self.rc_deck, self.rc_hide_ai]
+        return [self.rc_mine, self.rc_installed, self.rc_bookmarked, self.rc_new, self.rc_has_game, self.rc_set_up, self.rc_playable, self.rc_deck, self.rc_hide_ai]
 
     def _rc_show_filters(self) -> None:
         self.rc_filter_menu.exec(self.rc_filter_btn.mapToGlobal(QPoint(0, self.rc_filter_btn.height() + 4)))
@@ -1932,27 +2000,503 @@ class RecompMixin:
         st = self.org.get("report")
         return [e for f in (st.findings if st else []) for e in f.data]
 
-    def _rc_check_library(self) -> None:
-        entries = self._rc_library_entries()
-        if not entries:
-            self.rc_status.setText("Run the Library Report first (Organise Library > Library Report), then come back.")
-            return
-        if not any(getattr(e, "path", "") for e in entries):
-            self.rc_status.setText("That report predates this feature. Scan again, then press Check my library.")
+    def _rc_check_library(self, quiet: bool = False) -> None:
+        """Compare what each project needs with the Library Report and with the Games library (its games on this computer, and the ones its
+        sources list that are not downloaded yet). `quiet` is for the check made when the page opens: it says nothing if there is nothing to check."""
+        entries = [e for e in self._rc_library_entries() if getattr(e, "path", "")]
+        try:
+            games = [g for g in self.gm_store.games() if g.path]
+        except Exception:  # noqa: BLE001 - a Games database that can't be read must not stop the check of the report
+            games = []
+        if not entries and not games:
+            if not quiet:
+                self.rc_status.setText("Nothing to check yet: scan your games in Games, or run the Library Report (Organise Library > Library Report), then come back.")
             return
         self.rc_check_btn.setEnabled(False)
         self._rc_check_stop.clear()
+        self._rc_check_quiet = quiet
         catalog, stop = list(self._rc_catalog), self._rc_check_stop
 
         def work() -> None:
             try:
-                found = rc.match_library(catalog, entries, stop, lambda t: self.ui_q.put(("recomp_note", t)))
+                note = lambda t: self.ui_q.put(("recomp_note", t))  # noqa: E731
+                found = rc.merge_matches(rc.match_library(catalog, entries, stop, note) if entries else {},
+                                         rc.match_games(catalog, games, stop, note, game_sources.label))
+                found = recompmatch.apply_confirmed(found, recompmatch.confirmed(self.rc_store), games, game_sources.label)  # (the player's word wins)
             except Exception as exc:
-                self.ui_q.put(("recomp_owned", None, f"Check failed: {exc}"))
+                self.ui_q.put(("recomp_owned", None, "" if quiet else f"Check failed: {exc}"))
                 return
             self.ui_q.put(("recomp_owned", found, ""))
         threading.Thread(target=work, daemon=True).start()
-        self.rc_status.setText("Checking your library...")
+        if not quiet:
+            self.rc_status.setText("Checking your library...")
+
+    # ---- the Game card ------------------------------------------------------------------------------------------
+    def _rc_library_games(self) -> list:
+        """The Games library's games that have a file (or a place one would go). Read from the database at most once a minute: the page asks
+        for it often, and a big library takes a moment to list."""
+        when, games = self._rc_games_cache
+        if games and time.time() - when < 60:
+            return games
+        try:
+            games = [g for g in self.gm_store.games() if g.path]
+        except Exception:  # noqa: BLE001 - a Games database that can't be read leaves the list empty
+            games = []
+        self._rc_games_cache = (time.time(), games)
+        return games
+
+    def _rc_card_poster(self, game, title: str) -> QPixmap:
+        """The Game card's cover: the library game's own picture when it has one, else a poster made from the title's letters."""
+        key = game.id if game is not None else "t:" + title
+        pix = self._rc_card_art.get(key)
+        if pix is None:
+            dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
+            path = None
+            if game is not None:
+                try:
+                    path = library_games.cover_path(game)
+                except Exception:  # noqa: BLE001 - a picture that can't be found is a poster made from the letters
+                    path = None
+            shown = cover_pixmap(path, POSTER_CARD.width(), POSTER_CARD.height(), dpr)
+            pix = rounded_pixmap(shown if shown is not None else placeholder_pixmap(title, POSTER_CARD.width(), POSTER_CARD.height(), dpr), 10)
+            self._rc_card_art[key] = pix  # (the letters stand in until a cover arrives; then this entry is dropped and drawn again)
+            if shown is None and game is not None:
+                self._rc_card_look_up(game)
+        return pix
+
+    def _rc_card_look_up(self, game) -> None:
+        """The matched game has no front cover yet: look for one in the background with the Games library's own lookup (LaunchBox, SteamGridDB
+        with the player's key, then the other art sources). It is kept as the game's poster, so the Games page shows it too. A cover the player
+        removed is never looked for, and each game is asked about once a session."""
+        key = self.rc_store.sgdb_key()
+        if game.id in self._rc_card_tried or rc.cover_settled(library_games.shim(game), key):
+            return
+        self._rc_card_tried.add(game.id)
+        self._rc_card_q.add(game, key)
+
+    def _rc_card_cover_found(self, game, found) -> None:
+        """(Worker thread.) Hand the answer to the window. The Games grid is told as well, so it shows the same poster."""
+        self.ui_q.put(("recomp_cardart", game.id, found))
+        if found is not None:
+            self.ui_q.put(("games_art", game.id, found))
+
+    def _rc_paint_card(self, r: rc.Recomp, inst, own, held: list, addon_game, addons: list, addon_notes: list, animate: bool = False) -> None:
+        """Fill in the Game card from what the library check found, what is downloading or copying, and what is in the project's folder."""
+        show = self._rc_needs_game(r)  # (an engine remake builds the game from scratch: no card)
+        motion.set_visible(self.rcd_card, show, axis="height", animate=animate)
+        if not show:
+            return
+        gid = own.game_id if own is not None and own.game_id else ""
+        downloading = bool(own is not None and own.remote and gid and gid in self._gm_installs)
+        ph = cc.phase(own, downloading)
+        game = self.gm_store.get(gid) if gid else None
+        wants = needs.for_recomp(r)
+        want = wants.games[0] if wants is not None and wants.games else None
+        title = (game.name if game is not None else Path(own.path).stem if own is not None and own.path else "") or (want.title if want else r.game)
+        v = CardView(phase=ph, title=title, status=cc.status_text(ph, own), poster=self._rc_card_poster(game, title))
+        v.chips, v.chips_tip = cc.need_chips(want), cc.need_tip(want)
+        v.matched = bool(gid) and recompmatch.confirmed(self.rc_store).get(r.id) == gid
+        if own is not None and own.path:
+            v.place = (own.source or "a source") if own.remote else str(Path(own.path).parent)
+            v.place_tip = own.path
+        copying = r.id in self._rc_copying
+        if ph == cc.NONE:
+            v.action, v.action_text, v.action_icon = "match", "Match game", "search"
+            v.extras.append(("muted", "Not found in your library yet." if self._rc_owned or self._rc_checked else "Your library hasn't been checked yet."))
+        elif ph == cc.REMOTE:
+            v.action, v.action_text, v.action_icon = "download", "Download", "download"
+        elif ph == cc.DOWNLOADING:
+            v.action, v.action_text = "cancel", "Cancel"
+            v.progress = float(self._gm_installs.get(gid, 0.0))
+            v.progress_text = f"Downloading... {int(v.progress * 100)}%"
+        else:
+            v.can_show = True
+            target = self._rc_copy_target(r, inst, own)
+            if copying:
+                frac, text = self._rc_copy_frac.get(r.id, (-1.0, ""))
+                v.action, v.action_text = "cancel_copy", "Cancel"
+                v.progress, v.progress_text = frac, text
+            elif target:
+                kind = target[2]
+                v.action, v.action_text, v.action_icon = "copy", "Make copy" if kind == "same" else f"Make copy as {kind.upper()}", "copy"
+            elif inst is None:
+                v.extras.append(("muted", "Install the project to put the game where it looks for it."))
+        if held:
+            names = ", ".join(Path(n).name for n, _s in held[:2]) + (f" +{len(held) - 2}" if len(held) > 2 else "")
+            v.extras.append(("ok", f"Already in its folder: {names}"))
+        for kind, text in addon_notes:
+            v.extras.insert(0, (kind, text))
+        if addons and not copying:
+            kinds = {a.kind for a in addons}
+            v.addons_text = "+ Update / DLC" if len(kinds) > 1 else "+ DLC" if kinds == {recompaddons.DLC} else "+ Update"
+        self._rc_fill_addon_menu(inst, held, addon_game, addons)
+        self.rcd_card.paint(v, animate)
+
+    def _rc_card_action(self, key: str) -> None:
+        own = self._rc_owned.get(self._rc_current)
+        if key == "match":
+            self._rc_open_match()
+        elif key == "download":
+            self._rc_get_game()
+        elif key == "cancel" and own is not None and own.game_id:
+            self._gm_cancel_install(own.game_id)
+            self.rcd_msg.setText("Cancelling the download...")
+        elif key in ("copy", "cancel_copy"):
+            self._rc_make_copy()
+
+    # ---- telling Distill which game it is ---------------------------------------------------------------------
+    def _rc_after_match(self) -> None:
+        self._rc_check_library(quiet=True)
+        self._rc_refresh_detail()
+
+    def _rc_pick_game(self, gid: str) -> None:
+        rid = self._rc_current
+        recompmatch.confirm(self.rc_store, rid, gid)
+        games = self._rc_library_games()
+        if any(g.id == gid for g in games):
+            # the pick overrides whatever the check found for this one project, so only it is updated: no re-check of the whole catalog
+            self._rc_owned = recompmatch.apply_confirmed(self._rc_owned, {rid: gid}, games, game_sources.label)
+            self._rc_owned_changed(rid)
+        else:
+            self._rc_after_match()
+
+    def _rc_owned_changed(self, rid: str) -> None:
+        """One project's match changed: save it and redraw that poster and the detail, not the whole grid."""
+        owned = dict(self._rc_owned)
+        threading.Thread(target=self.rc_store.set_owned, args=(owned,), daemon=True).start()  # (a disk write: off the UI thread)
+        self._rc_card_art.clear()
+        self._rc_refresh_item(rid)
+        self._rc_refresh_detail()
+
+    def _rc_forget_match(self) -> None:
+        rid = self._rc_current
+        recompmatch.forget(self.rc_store, rid)
+        r = self._rc_by_id.get(rid)
+        if r is None:
+            self._rc_after_match()
+            return
+        entries = [e for e in self._rc_library_entries() if getattr(e, "path", "")]
+        games = self._rc_library_games()
+        picks = recompmatch.confirmed(self.rc_store)
+
+        def work() -> None:  # only this project is matched again, on a worker
+            try:
+                found = rc.merge_matches(rc.match_library([r], entries) if entries else {}, rc.match_games([r], games, None, lambda t: None, game_sources.label))
+                found = recompmatch.apply_confirmed(found, {rid: picks[rid]} if rid in picks else {}, games, game_sources.label)
+            except Exception:  # noqa: BLE001 - fall back to the full check
+                self.ui_q.put(("recomp_one", rid, None, True))
+                return
+            self.ui_q.put(("recomp_one", rid, found.get(rid), False))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _rc_open_match(self) -> None:
+        """The Match game window: the games Distill thinks it is, a search box for the whole library, click one and press OK."""
+        r = self._rc_by_id.get(self._rc_current)
+        if r is None:
+            return
+        games = self._rc_library_games()
+        no = recompmatch.dismissed(self.rc_store, r.id)
+        picked = recompmatch.confirmed(self.rc_store).get(r.id, "")
+        guesses = recompmatch.suggest(r, games, no, limit=4)
+        own = self._rc_owned.get(r.id)  # what the check found by itself is the first guess
+        if own is not None and own.game_id and own.game_id not in no and all(g.id != own.game_id for g in guesses):
+            if cur := next((g for g in games if g.id == own.game_id), None):
+                guesses.insert(0, cur)
+        dlg = MatchGameDialog(self, r.name, r, games, guesses, picked, bool(no), game_sources.label)
+        dlg.exec()
+        if dlg.cleared:
+            self._rc_forget_match()
+            return
+        for gid in dlg.rejected:
+            recompmatch.dismiss(self.rc_store, r.id, gid)
+        if dlg.chosen:
+            self._rc_pick_game(dlg.chosen)
+        elif dlg.rejected:
+            self._rc_refresh_detail()
+
+    # ---- what the installed project says and holds --------------------------------------------------------------
+    def _rc_inspect(self, r: rc.Recomp, inst) -> tuple[list, list, list]:
+        """(READMEs, the sentences in the first that are about the game's files, game files already in its folder) for an installed project.
+        Never waits for the disk: it gives what was found last time (nothing at first) and, when that is over a minute old, starts looking
+        again on a worker thread; the page is redrawn when that is done (a big folder or a slow drive must not freeze the page)."""
+        if inst is None:
+            return [], [], []
+        old = self._rc_inspected.get(r.id)
+        if old is None or time.time() - old[0] >= 60:
+            self._rc_scan_disk(r, inst)
+        return (old[1], old[2], old[3]) if old else ([], [], [])
+
+    def _rc_scan_disk(self, r: rc.Recomp, inst) -> None:
+        """Look through the project's folder (READMEs, game files) and, where it takes an update or DLC, for those next to the game and in the
+        library. All on one worker thread: the answer arrives as a 'recomp_disk' event."""
+        rid = r.id
+        if rid in self._rc_disk_busy:
+            return
+        self._rc_disk_busy.add(rid)
+        own = self._rc_owned.get(rid)
+        wants = needs.for_recomp(r)
+        game = wants.games[0] if wants is not None and wants.games else None
+        takes = bool(game is not None and (game.update in ("merge", "beside") or game.dlc))
+        file = own.path if own is not None and not own.remote and own.path else ""
+        library = [g.path for g in self._rc_library_games() if not g.remote and rc._same_system(g.system, r.system)] if takes else []  # (read here: the database is this thread's)
+        folder, q = inst.folder, self.ui_q
+
+        def work() -> None:
+            try:
+                readmes = recompstate.find_readmes(folder)
+                said = recompstate.game_lines(recompstate.read_text(readmes[0])) if readmes else []
+                held = recompstate.in_folder(folder)
+                found = []
+                if takes and held:
+                    found = recompaddons.find(file or None, [game.title, *game.alt, Path(file).stem if file else ""], game.title_ids or game.serials, library)
+            except Exception:  # noqa: BLE001 - a folder that can't be read is an empty answer, not a frozen page
+                readmes, said, held, found = [], [], [], []
+            q.put(("recomp_disk", rid, readmes, said, held, file, found))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _rc_disk_done(self, ev: tuple) -> None:
+        _n, rid, readmes, said, held, file, found = ev
+        self._rc_disk_busy.discard(rid)
+        now = time.time()
+        self._rc_inspected[rid] = (now, readmes, said, held)
+        self._rc_addon_cache[rid] = (now, file, found)
+        if rid == self._rc_current:
+            self._rc_refresh_detail()
+
+    def _rc_disk_stale(self) -> None:
+        """What is on disk may be different now (the game was matched again, or a copy was made): look again the next time the page is drawn,
+        though what was found before is still shown meanwhile."""
+        self._rc_inspected = {k: (0.0, *v[1:]) for k, v in self._rc_inspected.items()}
+        self._rc_addon_cache = {k: (0.0, *v[1:]) for k, v in self._rc_addon_cache.items()}
+
+    def _rc_toggle_setup(self) -> None:
+        r = self._rc_by_id.get(self._rc_current)
+        inst = self.rc_store.installed(r.id) if r else None
+        if r is None or inst is None:
+            return
+        sig = recompstate.signature(inst.version, needs.for_recomp(r))
+        if recompstate.state(self.rc_store, r.id, sig) == "set":
+            recompstate.unmark(self.rc_store, r.id)
+        else:  # not marked, or marked and changed ("Still set up"): marked against what it is now
+            recompstate.mark(self.rc_store, r.id, sig)
+        self._rc_refresh_item(r.id)  # (its poster's badge)
+        self._rc_refresh_detail()
+
+    def _rc_read_readme(self) -> None:
+        r = self._rc_by_id.get(self._rc_current)
+        inst = self.rc_store.installed(r.id) if r else None
+        readmes = self._rc_inspect(r, inst)[0] if r and inst else []
+        if not readmes:
+            return
+        from PySide6.QtWidgets import QDialog, QPlainTextEdit, QVBoxLayout  # noqa: PLC0415
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"{r.name}: {readmes[0].name}")
+        dlg.resize(720, 560)
+        box = QVBoxLayout(dlg)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(recompstate.read_text(readmes[0]) or "The file could not be read.")
+        box.addWidget(view)
+        dlg.exec()
+
+    # ---- making a copy of the game for the project ------------------------------------------------------------
+    def _rc_copy_target(self, r: rc.Recomp, inst, own) -> tuple[Path, needs.Game, str] | None:
+        """(the folder the copy goes in, what the project asks for, the kind to make) when a copy can be made now, else None."""
+        wants = needs.for_recomp(r)
+        if wants is None or not wants.games or inst is None or own is None or own.remote or not own.path or not Path(own.path).exists():
+            return None
+        game = wants.games[0]
+        folder = Path(inst.folder) / game.dest if game.dest else Path(inst.folder)
+        if not folder.parent.exists() and not game.dest_new:
+            return None
+        return folder, game, recompcopy.wanted_kind(Path(own.path), game.kinds)
+
+    def _rc_make_copy(self) -> None:
+        r = self._rc_by_id.get(self._rc_current)
+        if r is None:
+            return
+        if stop := self._rc_copying.get(r.id):  # a second press while it runs cancels it
+            stop.set()
+            return
+        inst, own = self.rc_store.installed(r.id), self._rc_owned.get(r.id)
+        target = self._rc_copy_target(r, inst, own)
+        if target is None:
+            return
+        folder, _game, kind = target
+        tools = self._resolved_tools() if hasattr(self, "_resolved_tools") else {}
+        try:
+            plan = recompcopy.plan(Path(own.path), kind, tools)
+        except recompcopy.CopyError as exc:
+            self.rcd_msg.setText(str(exc))
+            return
+        stop = threading.Event()
+        self._rc_copying[r.id] = stop
+        rid = r.id
+
+        def work() -> None:
+            try:
+                made = recompcopy.run(plan, folder, stop, lambda f: self.ui_q.put(("recomp_copy", rid, plan.label, f, "", "")),
+                                      lambda t: self.ui_q.put(("recomp_copy", rid, t, -1.0, "", "")))
+                self.ui_q.put(("recomp_copy", rid, "", 1.0, "", str(made)))
+            except recompcopy.CopyError as exc:
+                self.ui_q.put(("recomp_copy", rid, "", 0.0, str(exc), ""))
+            except OSError as exc:
+                self.ui_q.put(("recomp_copy", rid, "", 0.0, f"The copy failed: {exc}", ""))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.rcd_msg.setText(f"{plan.label}: {plan.src.name}...")
+        self._rc_refresh_detail()
+
+    def _rc_copy_event(self, ev: tuple) -> None:
+        _n, rid, text, frac, error, made = ev
+        if error or made:  # finished
+            self._rc_copying.pop(rid, None)
+            self._rc_copy_frac.pop(rid, None)
+            self._rc_disk_stale()  # (what is in its folder has changed)
+            done = self._rc_copy_done.pop(rid, "")
+            if rid == self._rc_current:
+                self.rcd_msg.setText(error or done or f"Copy made: {Path(made).name}. Your own file was not touched.")
+                self._rc_refresh_detail()
+            return
+        if text or frac >= 0:
+            self._rc_copy_frac[rid] = (frac, text or self._rc_copy_frac.get(rid, (0.0, ""))[1])
+        if rid == self._rc_current:
+            self.rcd_card.set_progress(frac, text or self._rc_copy_frac.get(rid, (0.0, ""))[1])
+
+    # ---- updates and DLC, only where the project says it takes them ---------------------------------------------
+    def _rc_addon_state(self, r: rc.Recomp, inst, own, held: list) -> tuple[needs.Game | None, list, list[tuple[str, str]]]:
+        """(what the project asks for, the updates and DLC found that it takes, short notes for the Game card). Nothing is offered unless the
+        project's list says it takes an update or DLC, and the game is already in its folder. What was found comes from the worker thread's
+        last look (`_rc_scan_disk`); this only sorts it."""
+        wants = needs.for_recomp(r)
+        game = wants.games[0] if wants is not None and wants.games else None
+        if game is None or inst is None or not held or not (game.update in ("merge", "beside") or game.dlc):
+            return None, [], []
+        old = self._rc_addon_cache.get(r.id)
+        found = old[2] if old else []
+        addons = [a for a in found if (a.kind == recompaddons.UPDATE and game.update) or (a.kind == recompaddons.DLC and game.dlc)]
+        notes: list[tuple[str, str]] = []
+        updates = [a for a in addons if a.kind == recompaddons.UPDATE]
+        need = ", ".join(game.update_need)
+        if old is None:  # not looked for yet: say nothing rather than "none found"
+            return game, addons, notes
+        if game.update and not updates:
+            notes.append(("muted", f"Update{f' {need}' if need else ''}: none found."))
+        elif game.update and need and not any(recompaddons.meets(a, game.update_need) is not False for a in updates):
+            notes.append(("warn", f"Updates found are older than {need}."))
+        if game.dlc == "needed" and not any(a.kind == recompaddons.DLC for a in addons):
+            notes.append(("warn", "DLC needed: none found."))
+        return game, addons, notes
+
+    def _rc_fill_addon_menu(self, inst, held: list, game: needs.Game | None, addons: list) -> None:
+        """The menu behind the card's + Update / DLC button."""
+        menu = self.rcd_addons_menu
+        menu.clear()
+        for a in addons:
+            mode = game.update if a.kind == recompaddons.UPDATE and game else "beside"
+            ok = recompaddons.meets(a, game.update_need) if game and a.kind == recompaddons.UPDATE else None
+            tail = "  (older than needed)" if ok is False else "  ✓" if ok else ""
+            dest = recompaddons.drop_folder(inst.folder, held, mode) if inst else None
+            act = menu.addAction(a.label + tail, lambda _checked=False, a=a, mode=mode: self._rc_add_addon(a, mode))  # (a menu click may pass 'checked' first)
+            act.setToolTip(f"{'Laid over the game in' if mode == 'merge' else 'Copied into'} {dest}. Your own file is never changed." if dest
+                           else "The game has to be in the project's folder as extracted files first." if mode == "merge" else "")
+
+    def _rc_add_addon(self, addon, mode: str) -> None:
+        r = self._rc_by_id.get(self._rc_current)
+        inst = self.rc_store.installed(r.id) if r else None
+        if r is None or inst is None:
+            return
+        if r.id in self._rc_copying:
+            self.rcd_msg.setText("Wait for the copy that is running, or cancel it first.")
+            return
+        held = self._rc_inspect(r, inst)[2]
+        dest = recompaddons.drop_folder(inst.folder, held, mode)
+        try:
+            if dest is None:
+                raise recompcopy.CopyError("Merging needs the game as a folder of extracted files in the project's folder. Make a copy of the game that way first."
+                                           if mode == "merge" else "The game isn't in the project's folder yet. Make a copy first.")
+            plan = recompaddons.plan(addon, mode, dest)
+            clash = recompaddons.conflicts(plan)
+        except recompcopy.CopyError as exc:
+            self.rcd_msg.setText(str(exc))
+            return
+        overwrite = False
+        if clash and mode == "merge":
+            shown = "\n".join(clash[:6]) + (f"\n...and {len(clash) - 6} more" if len(clash) > 6 else "")
+            if msgbox.question(self, "Replace files?", f"Merging {addon.name} replaces {len(clash)} file{'s' if len(clash) != 1 else ''} in {dest}:\n\n{shown}\n\n"
+                               "They are in the project's own copy of the game; your original files are not touched. Replace them?") != QMessageBox.StandardButton.Yes:
+                return
+            overwrite = True
+        elif clash:
+            self.rcd_msg.setText(f"{clash[0]} is already in {dest}, so nothing was added.")
+            return
+        stop = threading.Event()
+        self._rc_copying[r.id] = stop
+        self._rc_copy_done[r.id] = f"{'Update' if addon.kind == recompaddons.UPDATE else 'DLC'} added: {addon.name}. Your own file was not touched."
+        rid = r.id
+
+        def work() -> None:
+            try:
+                made = recompaddons.run(plan, stop, lambda f: self.ui_q.put(("recomp_copy", rid, plan.label, f, "", "")), overwrite)
+                self.ui_q.put(("recomp_copy", rid, "", 1.0, "", str(made)))
+            except recompcopy.CopyError as exc:
+                self.ui_q.put(("recomp_copy", rid, "", 0.0, str(exc), ""))
+            except OSError as exc:
+                self.ui_q.put(("recomp_copy", rid, "", 0.0, f"It could not be added: {exc}", ""))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.rcd_msg.setText(f"{plan.label}: {addon.name}...")
+        self._rc_refresh_detail()
+
+    def _rc_get_game(self) -> None:
+        """Download the game the open project needs from the source that lists it (the Games page's own install, which resumes and can be
+        cancelled there). It is not started in an emulator, and when it is in the project's page says so."""
+        own = self._rc_owned.get(self._rc_current)
+        if own is None or not own.remote or not own.game_id or own.game_id in self._gm_installs:
+            return
+        g = self.gm_store.get(own.game_id)
+        if g is None or not g.remote:
+            self.rcd_msg.setText("That game isn't in your library any more. Check your library again.")
+            return
+        if g.installed:  # it arrived some other way since the check
+            self._rc_game_installed(g.id, "")
+            return
+        self._gm_no_launch.add(g.id)
+        self._gm_install(g.id)
+        if g.id not in self._gm_installs:  # it could not start (the source is gone): the Games page has said why
+            self._gm_no_launch.discard(g.id)
+            return
+        self.rcd_msg.setText(f"Downloading {g.name} from {game_sources.label(g.source)}...")
+        self._rc_refresh_detail()
+
+    def _rc_game_progress(self, gid: str) -> None:
+        """A download that this page asked for moved on: only the card's bar moves (nothing else on the page is redrawn)."""
+        if (own := self._rc_owned.get(self._rc_current)) and own.game_id == gid and gid in self._gm_installs:
+            frac = float(self._gm_installs[gid])
+            self.rcd_card.set_progress(frac, f"Downloading... {int(frac * 100)}%")
+
+    def _rc_game_installed(self, gid: str, error: str) -> None:
+        """A game this page asked the Games page to download is in (or the download failed). Projects that wanted it are checked again against
+        the file that is there now, so a hashed match can become 'verified'."""
+        self._gm_no_launch.discard(gid)
+        fresh = self.gm_store.get(gid)
+        if error or fresh is None or not fresh.installed:
+            if self._rc_owned.get(self._rc_current) and self._rc_owned[self._rc_current].game_id == gid:
+                self.rcd_msg.setText(error or "The download didn't finish.")
+                self._rc_refresh_detail()
+            return
+        affected = [r for r in self._rc_catalog if (m := self._rc_owned.get(r.id)) and m.game_id == gid]
+        owned = dict(self._rc_owned)
+
+        def work() -> None:
+            found = rc.match_games(affected, [fresh], None, lambda t: None, game_sources.label)
+            for r in affected:  # the file is here now whatever the check says about it
+                if r.id not in found:
+                    found[r.id] = rc.RomMatch("likely", fresh.path, "", fresh.id)
+            self.ui_q.put(("recomp_owned", {**owned, **found}, ""))
+        threading.Thread(target=work, daemon=True).start()
+        if affected and any(r.id == self._rc_current for r in affected):
+            self.rcd_msg.setText(f"{fresh.name} is downloaded. You can install {self._rc_by_id[self._rc_current].name} now.")
 
     # ---- events from the worker threads ---------------------------------------------------------------------
     def _rc_event(self, ev: tuple) -> None:
@@ -1971,6 +2515,12 @@ class RecompMixin:
             if ev[1] == self._rc_current:
                 self._rc_set_about(ev[2] or "The developers haven't written a description.")
             return
+        if name == "recomp_copy":
+            self._rc_copy_event(ev)
+            return
+        if name == "recomp_disk":
+            self._rc_disk_done(ev)
+            return
         if name == "recomp_game":
             self._rc_game[ev[1]] = ev[2]
             if ev[1] == self._rc_current:
@@ -1981,6 +2531,13 @@ class RecompMixin:
             self._rc_banner_busy.discard(key)
             if path and key == self._rc_banner_key and self._rc_current:  # only for the game whose page is open
                 self._rc_set_banner(QPixmap(path), True)
+            return
+        if name == "recomp_cardart":
+            if ev[2] is not None:  # the card's cover arrived: draw the card again with it
+                self._rc_card_art.pop(ev[1], None)
+                own = self._rc_owned.get(self._rc_current)
+                if self._rc_current and own is not None and own.game_id == ev[1]:
+                    self._rc_refresh_detail()
             return
         if name == "recomp_art":
             self._rc_set_art(ev[1], ev[2])
@@ -2008,17 +2565,37 @@ class RecompMixin:
                 self._rc_fill()  # (it was folded behind another project: now it is installed it is a card of its own)
         elif name == "recomp_note":
             self.rc_status.setText(ev[1])
+        elif name == "recomp_one":
+            _n, rid, match, redo = ev
+            if redo:
+                self._rc_after_match()
+                return
+            if match is None:
+                self._rc_owned.pop(rid, None)
+            else:
+                self._rc_owned[rid] = match
+            self._rc_owned_changed(rid)
         elif name == "recomp_owned":
             self.rc_check_btn.setEnabled(True)
+            quiet = getattr(self, "_rc_check_quiet", False)
             if ev[1] is None:
-                self.rc_status.setText(ev[2])
+                if ev[2]:
+                    self.rc_status.setText(ev[2])
                 return
             self._rc_owned = ev[1]
+            self._rc_games_cache = (0.0, [])  # (the library may have changed under the check)
+            self._rc_card_art.clear()  # (a cover may have arrived)
+            self._rc_disk_stale()
             self.rc_store.set_owned(ev[1])
             self._rc_fill()
             self._rc_refresh_detail()
-            if not ev[1]:
+            if not ev[1] and not quiet:
                 self.rc_status.setText("No game in your library matches a project in the catalog.")
+            elif ev[1] and not quiet:
+                ready = sum(1 for m in ev[1].values() if not m.remote)
+                waiting = len(ev[1]) - ready
+                self.rc_status.setText(f"Your library can run {ready} project{'s' if ready != 1 else ''}" + (f", and {waiting} more once you download the game from a source." if waiting else "."))
+            self._rc_check_quiet = False
 
     def _rc_refresh_item(self, rid: str) -> None:
         r = self._rc_by_id.get(rid)

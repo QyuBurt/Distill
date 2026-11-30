@@ -893,11 +893,13 @@ class AlbumGrid(QWidget):
     def tiles(self) -> list[AlbumTile]:
         return list(self._tiles)
 
-    def add_tile(self, tile: AlbumTile) -> None:
+    def add_tile(self, tile: AlbumTile, flow: bool = True) -> None:
+        """Add a tile. When adding many, pass flow=False and call reflow() once after the last (one layout pass, not one per tile)."""
         tile.setParent(self)
         self._tiles.append(tile)
         tile.show()
-        self._flow()
+        if flow:
+            self._flow()
 
     def clear(self) -> None:
         for tile in self._tiles:

@@ -4,6 +4,7 @@ Database; the best entry fills in the platform, developer, publisher, year and g
 the right one (a game often exists on several platforms) can be picked, which fills in all of them. Nothing is saved until Save is pressed."""
 from __future__ import annotations
 
+import html as html_lib
 import threading
 import webbrowser
 from pathlib import Path
@@ -15,15 +16,18 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QF
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import apikeys
+from .. import datlibrary
 from .. import gameexport, gameimport, launchprofile as lp, streaming
 from .. import games as gm
 from .. import gamemedia
+from .. import linksource, romm
 from .. import recomps as rc
-from . import msgbox
-from .emu_cards import clear_layout
+from .. import sources as src
+from . import icons, msgbox
+from .emu_cards import chip_css, clear_layout
 from .frameless import FramelessDialog, hairline
 from .games_edit_tabs import EmulatorTab, MediaTab, tabs_css
-from .games_widgets import StarRating
+from .games_widgets import ROMM_COLOUR, ElideLabel, StarRating
 from .recomp_dialog import EMPTY_NOTE, REMOVED_NOTE, CoverSearchDialog, PosterBox, _caption, _icon_button, _stack, pick_picture
 from .tabs import MediaTabs
 from .theme import T
@@ -355,7 +359,7 @@ class EditGameDialog(FramelessDialog):
         self._serial += 1
         serial, system = self._serial, self.system.currentText().strip()
         self.look_btn.setEnabled(False)  # (the line below the name says it is searching)
-        self.status.setText("Searching the LaunchBox Games Database...")
+        self.status.setText("Searching LaunchBox and the other art sources...")
 
         def work() -> None:
             matches, error = None, ""
@@ -684,15 +688,27 @@ class PlatformSetupDialog(FramelessDialog):
 class LibrariesDialog(FramelessDialog):
     """The folders that hold the player's games: add one, take one off, and whether to scan them when the Games page is opened."""
 
-    def __init__(self, parent: QWidget, store: gm.GameStore, retro: Callable[[], gm.RetroSetup | None] | None = None):
-        super().__init__(parent, "Game libraries", "folder", (640, 470), (520, 360))
+    def __init__(self, parent: QWidget, store: gm.GameStore, retro: Callable[[], gm.RetroSetup | None] | None = None,
+                 sync: Callable[[src.Source], None] | None = None, watch: Callable[[Callable | None], None] | None = None):
+        """`sync(source)` starts reading one source in the background (the Games page does this); `watch(handler)` hands the page the function to
+        call with each read's result: (id, name, new, gone, error, manual), or None when this window closes."""
+        super().__init__(parent, "Game libraries", "folder", (700, 500), (580, 380))
         self.store = store
+        self._sync = sync
+        self._watch = watch
+        self._reading: dict[str, str] = {}  # source id -> what its row says about the last read ("Reading...", "3 new", or what went wrong)
+        self._failed: set[str] = set()
+        self._alive = True
+        if watch is not None:
+            watch(self._on_read)
         self._retro = retro or (lambda: None)  # the installed RetroArch, for exporting its playlists
         self.changed = False  # a folder was added or taken off
         self.added = False  # a folder was added, so a scan is due
-        self.romm_moved = False  # the folder RomM games are installed into was changed
+        self.romm_moved = False  # the folder a source's games are installed into was changed
+        self.sources_changed = False  # a source was added or edited (it has been read already: see `_read`)
         outer = self.content
-        intro = hint("Distill looks through these folders for games, and works out each game's platform. Files are only read, never changed.")
+        intro = hint("Distill looks through these folders for games, and works out each game's platform. Files are only read, never changed. "
+                     "Sources list games that are not on this computer yet and install them into a folder of their own.")
         intro.setContentsMargins(20, 14, 20, 0)
         outer.addWidget(intro)
         scroll = QScrollArea()
@@ -721,6 +737,10 @@ class LibrariesDialog(FramelessDialog):
         add.setAutoDefault(False)
         add.clicked.connect(self._add)
         symbolize(add, "plus", "Add a folder of games")
+        add_source = QPushButton("Add source...")  # games that are not on this computer yet: web links, a RomM server
+        add_source.setAutoDefault(False)
+        add_source.clicked.connect(self._add_source)
+        symbolize(add_source, "link", "Add a source: web links or folder listings, or a RomM server, whose games are listed here and installed with a click")
         bring = QPushButton("Import / export")  # history from another front end, and the library out to one
         bring.setAutoDefault(False)
         bring.setToolTip("Bring your favourites, play time, stars and collections across from LaunchBox or Playnite (only games already in your library are updated), "
@@ -738,6 +758,7 @@ class LibrariesDialog(FramelessDialog):
         foot.addWidget(self.scan_open)
         foot.addStretch(1)
         foot.addWidget(bring)
+        foot.addWidget(add_source)
         foot.addWidget(add)
         foot.addWidget(done)
         outer.addLayout(foot)
@@ -747,6 +768,8 @@ class LibrariesDialog(FramelessDialog):
         clear_layout(self.rows)
         roots = self.store.library_roots()
         counts = self.store.root_counts()
+        if roots or not src.all_sources():
+            self.rows.addWidget(self._section("Folders", len(roots)))
         if not roots:
             self.rows.addWidget(hint("No folders yet. Add the folder that holds your games."))
         for root in roots:
@@ -776,42 +799,277 @@ class LibrariesDialog(FramelessDialog):
             drop.clicked.connect(lambda _c=False, r=root: self._remove(r))
             lay.addWidget(drop, 0, Qt.AlignmentFlag.AlignVCenter)
             self.rows.addWidget(row)
-        if apikeys.get("romm_url") and apikeys.get("romm"):  # RomM is set up: say where its games are installed, and let that be changed
-            self.rows.addWidget(self._romm_row())
+        have = src.all_sources()
+        if have:
+            self.rows.addWidget(self._section("Sources", len(have)))
+            made: dict[str, int] = {}
+            for g in self.store.games():
+                if g.source:
+                    made[g.source] = made.get(g.source, 0) + 1
+            for source in have:
+                self.rows.addWidget(self._source_row(source, made.get(source.id, 0)))
+        self.rows.addWidget(self._section("Dump check", 1))
+        self.rows.addWidget(self._dat_row())
         self.rows.addStretch(1)
 
-    def _romm_row(self) -> QFrame:
+    def _dat_row(self) -> QFrame:
+        """The DAT folder: where the player keeps No-Intro / Redump DAT files. With it set, the Games menu can check every file against them (a badge on
+        each poster says good dump / incomplete / doesn't match) and rename files to the DAT's name."""
+        folder = self.store.setting("dat_folder")
         row = QFrame()
-        row.setObjectName("rommRow")
-        T.bind_css(row, lambda: f"QFrame#rommRow {{ background: {T.card.name()}; border: 1px dashed {T.card_border.name()}; border-radius: 12px; }}")
-        lay = QHBoxLayout(row)
-        lay.setContentsMargins(14, 10, 10, 10)
-        lay.setSpacing(10)
-        text = QVBoxLayout()
-        text.setSpacing(2)
-        title = QLabel("RomM downloads go to")
-        T.bind_css(title, lambda: f"color: {T.title.name()}; font-weight: 600; background: transparent;")
-        folder = self.store.setting("romm_folder") or str(rc.root() / "RomM")
-        where = QLabel(folder)
-        where.setWordWrap(True)
-        T.bind_css(where, lambda: f"color: {T.fg3.name()}; background: transparent;")
-        text.addWidget(title)
-        text.addWidget(where)
-        lay.addLayout(text, 1)
-        change = QPushButton("Change...")
-        change.setAutoDefault(False)
-        change.clicked.connect(self._change_romm_folder)
-        symbolize(change, "folder-open", "Change the folder")
-        lay.addWidget(change, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.setObjectName("libRow")
+        T.bind_css(row, lambda: f"QFrame#libRow {{ background: {T.card.name()}; border: 1px solid {T.card_border.name()}; border-radius: 14px; }}")
+        outer = QVBoxLayout(row)
+        outer.setContentsMargins(14, 12, 12, 12)
+        outer.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        title = QLabel("DAT folder")
+        T.bind_css(title, lambda: f"color: {T.title.name()}; background: transparent; font-weight: 700;")
+        top.addWidget(title)
+        top.addStretch(1)
+        choose = QPushButton("Change..." if folder else "Choose...")
+        choose.setAutoDefault(False)
+        choose.clicked.connect(self._pick_dat_folder)
+        top.addWidget(choose)
+        if folder:
+            clear = QPushButton("Clear")
+            clear.setAutoDefault(False)
+            clear.clicked.connect(lambda: self._set_dat_folder(""))
+            top.addWidget(clear)
+        outer.addLayout(top)
+        if not folder:
+            outer.addWidget(hint("Not set. Choose the folder where you keep your No-Intro and Redump DAT files (.dat or .xml). Distill then checks your "
+                                 "games against them (Games menu > Check dumps against my DATs) and shows which files are known good dumps.", live=True))
+            return row
+        outer.addWidget(hint(folder, live=True))
+        files = datlibrary.scan(folder)
+        systems = sorted({f.system for f in files if f.system})
+        if not files:
+            outer.addWidget(hint("No DAT files found there (it looks for .dat and .xml files in the folder and two levels down).", live=True))
+        else:
+            others = len([f for f in files if not f.system])
+            text = f"{len(files)} DAT file{'s' if len(files) != 1 else ''}; {len(systems)} console{'s' if len(systems) != 1 else ''} Distill knows: {', '.join(systems) or 'none'}."
+            if others:
+                text += f" {others} not for a console Distill has (BIOS lists and the like) and ignored."
+            outer.addWidget(hint(text, live=True))
         return row
 
-    def _change_romm_folder(self) -> None:
-        current = self.store.setting("romm_folder") or str(rc.root() / "RomM")
-        folder = QFileDialog.getExistingDirectory(self, "Choose where games from RomM are installed", current)
-        if folder and folder != current:
-            self.store.set_setting("romm_folder", folder)
-            self.romm_moved = True
+    def _pick_dat_folder(self) -> None:
+        start = self.store.setting("dat_folder") or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "Choose the folder with your DAT files", start)
+        if chosen:
+            self._set_dat_folder(chosen)
+
+    def _set_dat_folder(self, folder: str) -> None:
+        self.store.set_setting("dat_folder", folder)
+        self._fill()
+
+    def _section(self, title: str, count: int) -> QLabel:
+        """The small heading over a group of cards: 'FOLDERS  ·  2', 'SOURCES  ·  1'."""
+        label = QLabel(f"{title.upper()}  ·  {count}")
+        label.setContentsMargins(4, 8, 0, 0)
+        T.bind_css(label, lambda: f"color: {T.fg3.name()}; background: transparent; font-size: 8.5pt; font-weight: 700;")
+        return label
+
+    def _source_state(self, source: src.Source, count: int) -> tuple[str, str, str]:
+        """(what the badge says, its colour name, the longer line under the card, '' when there is none) for one source."""
+        note = self._reading.get(source.id, "")
+        if source.id in self._failed:
+            return "Couldn't read", "bad", note
+        if note.startswith("Reading"):
+            return "Reading...", "accent_text", ""
+        if not src.configured(source):
+            return "Needs setup", "warn", "Not finished: edit it to say where it is."
+        if note:  # 'Read just now: 12 new'
+            return "Up to date", "ok", note.replace("Read just now: ", "Just read: ")
+        if count or self.store.setting(src.synced_setting(source), ""):
+            return "Ready", "ok", ""
+        return "Not read yet", "fg3", ""
+
+    def _source_row(self, source: src.Source, count: int) -> QFrame:
+        """One source as a card. Top: a tile for what kind it is, its name with the kind and how it is doing, its address, how many games it has
+        brought, and the buttons (read again, move the install folder, change, take off). Under a hairline: where its games are installed, and
+        a line about the last read, in red with the reason when it failed."""
+        row = QFrame()
+        row.setObjectName("libRow")
+        T.bind_css(row, lambda: f"QFrame#libRow {{ background: {T.card.name()}; border: 1px solid {T.card_border.name()}; border-radius: 14px; }}")
+        outer = QVBoxLayout(row)
+        outer.setContentsMargins(14, 12, 12, 10)
+        outer.setSpacing(8)
+        badge_text, badge_colour, detail = self._source_state(source, count)
+        failed = source.id in self._failed
+        kind_colour = lambda: QColor(ROMM_COLOUR) if source.kind == "romm" else T.accent_text  # noqa: E731
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        tile = QLabel()
+        tile.setFixedSize(42, 42)
+        tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        def style_tile() -> None:
+            c = kind_colour()
+            tile.setStyleSheet(f"background: rgba({c.red()}, {c.green()}, {c.blue()}, 34); border-radius: 12px;")
+            tile.setPixmap(icons.pixmap("gamepad" if source.kind == "romm" else "link", c, 22))
+
+        T.bind(tile, style_tile)
+        top.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = ElideLabel()
+        title.set_full_text(source.name)
+        T.bind_css(title, lambda: f"color: {T.title.name()}; font-weight: 700; font-size: 11pt; background: transparent;")
+        kind = QLabel(src.KINDS[source.kind].upper())
+        T.bind_css(kind, lambda: chip_css(kind_colour()))
+        badge = QLabel(badge_text)
+        T.bind_css(badge, lambda: self._badge_css(getattr(T, badge_colour)))
+        head.addWidget(title, 1)
+        head.addWidget(kind, 0)
+        head.addWidget(badge, 0)
+        where_text = linksource.summary(source.url) if source.kind == "links" else (source.url or "no address")
+        where = ElideLabel()
+        where.set_full_text(where_text)
+        where.setToolTip(source.url)
+        T.bind_css(where, lambda: f"color: {T.fg3.name()}; background: transparent;")
+        text.addLayout(head)
+        text.addWidget(where)
+        top.addLayout(text, 1)
+
+        stat = QVBoxLayout()
+        stat.setSpacing(0)
+        read = bool(count or self.store.setting(src.synced_setting(source), ""))
+        number = QLabel(f"{count:,}" if read else "-")
+        number.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        T.bind_css(number, lambda: f"color: {T.title.name()}; font-weight: 700; font-size: 15pt; background: transparent;")
+        caption = QLabel("game" if count == 1 else "games" if read else "not read")
+        caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        T.bind_css(caption, lambda: f"color: {T.fg3.name()}; font-size: 8.5pt; background: transparent;")
+        stat.addWidget(number)
+        stat.addWidget(caption)
+        holder = QWidget()
+        holder.setLayout(stat)
+        holder.setMinimumWidth(64)
+        top.addWidget(holder, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        busy = self._reading.get(source.id, "").startswith("Reading")
+        refresh = _icon_button("refresh", "Read it again now: new games are added and removed ones taken off the list", size=(34, 32))
+        refresh.setEnabled(self._sync is not None and not busy and src.configured(source))
+        refresh.clicked.connect(lambda _c=False, s=source: self._read(s))
+        move = _icon_button("folder-open", "Change the folder its games are installed into", size=(34, 32))
+        move.clicked.connect(lambda _c=False, s=source: self._change_source_folder(s))
+        edit = _icon_button("edit", "Change its name, address or token", size=(34, 32))
+        edit.clicked.connect(lambda _c=False, s=source: self._edit_source(s))
+        drop = _icon_button("trash", "Take this source off the list", danger=True, size=(34, 32))
+        drop.clicked.connect(lambda _c=False, s=source: self._remove_source(s, count))
+        for button in (refresh, move, edit, drop):
+            top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        outer.addLayout(top)
+
+        rule = QFrame()
+        rule.setFixedHeight(1)
+        T.bind_css(rule, lambda: f"background: {T.card_border.name()}; border: none;")
+        outer.addWidget(rule)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(10)
+        folder_path = str(src.folder(source, rc.root()))
+        installs = ElideLabel()
+        installs.set_full_text(f"Installs to  {folder_path}")
+        installs.setToolTip(folder_path)
+        T.bind_css(installs, lambda: f"color: {T.fg3.name()}; font-size: 9pt; background: transparent;")
+        foot.addWidget(installs, 1)
+        if detail and not failed:
+            line = QLabel(detail)
+            T.bind_css(line, lambda: f"color: {getattr(T, badge_colour).name()}; font-size: 9pt; background: transparent;")
+            foot.addWidget(line, 0)
+        outer.addLayout(foot)
+        if detail and failed:  # the reason, in full, where it can be read
+            why = QLabel(detail)
+            why.setWordWrap(True)
+            T.bind_css(why, lambda: f"color: {T.bad.name()}; font-size: 9.5pt; background: transparent;")
+            outer.addWidget(why)
+        return row
+
+    @staticmethod
+    def _badge_css(colour: QColor) -> str:
+        r, g, b = colour.red(), colour.green(), colour.blue()
+        return (f"background: rgba({r}, {g}, {b}, 28); color: {colour.name()}; border-radius: 9px; padding: 1px 10px; font-size: 9pt; "
+                "font-weight: 600;")
+
+    def _read(self, source: src.Source) -> None:
+        """Read a source now (when it is added or changed, or its refresh button is pressed) and say how it went on its row."""
+        if self._sync is None or not src.configured(source):
+            return
+        self._failed.discard(source.id)
+        self._reading[source.id] = "Reading..."
+        self._sync(source)
+        self._fill()
+
+    def _on_read(self, source_id: str, name: str, added: int, removed: int, error: str, _manual: bool = True) -> None:
+        if not self._alive:
+            return
+        if error:
+            self._failed.add(source_id)
+            self._reading[source_id] = error
+        else:
+            self._failed.discard(source_id)
+            bits = [f"{added} new" if added else "", f"{removed} gone" if removed else ""]
+            self._reading[source_id] = "Read just now: " + (", ".join(b for b in bits if b) or "nothing changed")
+        self.sources_changed = True
+        try:
             self._fill()
+        except RuntimeError:  # the window is going away
+            pass
+
+    def done(self, result: int) -> None:
+        self._alive = False
+        if self._watch is not None:
+            self._watch(None)
+        super().done(result)
+
+    def _change_source_folder(self, source: src.Source) -> None:
+        current = str(src.folder(source, rc.root()))
+        folder = QFileDialog.getExistingDirectory(self, f"Choose where games from {source.name} are installed", current)
+        if folder and folder != current:
+            self.store.set_setting(src.folder_setting(source), folder)
+            self.romm_moved = True
+            if not self._sync:
+                self._fill()
+            else:
+                self._read(source)  # installed games are looked for in the new folder now
+
+    def _add_source(self) -> None:
+        self._source_dialog(None)
+
+    def _edit_source(self, source: src.Source) -> None:
+        self._source_dialog(source)
+
+    def _source_dialog(self, source: src.Source | None) -> None:
+        dlg = SourceDialog(self, source)
+        if dlg.exec() and dlg.saved is not None:
+            self.sources_changed = True
+            if self._sync is not None and src.configured(dlg.saved):
+                self._read(dlg.saved)  # read it straight away, so the player sees at once whether it worked
+            else:
+                self._fill()
+
+    def _remove_source(self, source: src.Source, count: int) -> None:
+        folder = src.folder(source, rc.root())
+        answer = msgbox.question(self, "Take source off the list", f"Take {source.name} off the list?\n\n{count} game{'s' if count != 1 else ''} from it will leave your "
+                                 f"library. Games already installed stay on this computer, in {folder}. Adding the source again brings the games back.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.store.forget_root(src.root_key(source))
+        src.remove(source.id)
+        self._reading.pop(source.id, None)
+        self._failed.discard(source.id)
+        for setting in (src.folder_setting(source), src.synced_setting(source)):
+            self.store.set_setting(setting, "")
+        self.changed = True
+        self._fill()
 
     def _add(self) -> None:
         roots = self.store.library_roots()
@@ -919,6 +1177,171 @@ class LibrariesDialog(FramelessDialog):
         self.store.remove_library_root(root)
         self.changed = True
         self._fill()
+
+
+class SourceDialog(FramelessDialog):
+    """Add a source of games (web links / folder listings, or a RomM server), or change one that was added. Test tries it without saving; Save
+    keeps it. `saved` holds the source once it is kept. (RomM is set up only here: Settings > API keys no longer has it.)"""
+    _tested = Signal(int, str, str)  # (test number, what is wrong or '', what was found), sent from the worker thread
+
+    ABOUT = {
+        "links": "Games you already serve over plain web links. Give a folder listing (every file in it and below it is read), the address of a text file of "
+                 "links, or type the links here, one per line: a file, or folder https://... for a whole listing; [ps2] before the lines sets their platform. "
+                 "A site that needs a login uses the one in Settings > API keys > Downloads.",
+        "romm": "A RomM server on your network or the web. Its games are listed beside your own and installed with a click. Use the server's address and an "
+                "API token from RomM (your profile > Client API tokens). A user:password pair or a session cookie (name=value) also work.",
+    }
+
+    def __init__(self, parent: QWidget, source: src.Source | None = None):
+        super().__init__(parent, "Add a source" if source is None else f"Change {source.name}", "link", (600, 580), (500, 480))
+        self.source = source
+        self.saved: src.Source | None = None
+        self._serial = 0
+        self._alive = True
+        self._tested.connect(self._on_tested)
+        outer = self.content
+        self.about = hint("")
+        self.about.setContentsMargins(20, 14, 20, 0)
+        outer.addWidget(self.about)
+        form = QVBoxLayout()
+        form.setContentsMargins(20, 12, 20, 6)
+        form.setSpacing(12)
+        self.kind = QComboBox()
+        for kind in sorted(src.KINDS, key=lambda k: k != "links"):
+            self.kind.addItem(src.KINDS[kind], kind)
+        if source is not None:
+            self.kind.setCurrentIndex(max(0, self.kind.findData(source.kind)))
+            self.kind.setEnabled(False)  # what a source is does not change; make another
+        self.name = QLineEdit(source.name if source else "")
+        self.links = QPlainTextEdit(source.url if source and source.kind == "links" else "")
+        self.links.setMinimumHeight(120)
+        self.address = QLineEdit(source.url if source and source.kind == "romm" else "")
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token.setPlaceholderText("Leave empty to keep the one it has" if source else "API token")
+        form.addLayout(_stack("Kind", self.kind))
+        form.addLayout(_stack("Name", self.name))
+        self.links_box, self.address_box, self.token_box = QWidget(), QWidget(), QWidget()
+        for box, caption, widget in ((self.links_box, "Address or links", self.links), (self.address_box, "Server address", self.address),
+                                     (self.token_box, "API token", self.token)):
+            inner = _stack(caption, widget)
+            box.setLayout(inner)
+            form.addWidget(box)
+        outer.addLayout(form)
+        self.problem = QLabel()
+        self.problem.setWordWrap(True)
+        self.problem.setContentsMargins(20, 4, 20, 0)
+        self.problem.setVisible(False)
+        outer.addWidget(self.problem)
+        outer.addStretch(1)
+        outer.addWidget(hairline())
+        foot = QHBoxLayout()
+        foot.setContentsMargins(20, 12, 20, 14)
+        foot.setSpacing(8)
+        self.test_button = QPushButton("Test")
+        self.test_button.setAutoDefault(False)
+        self.test_button.clicked.connect(self._test)
+        cancel = QPushButton("Cancel")
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        save = accent_button("Save")
+        save.setAutoDefault(False)
+        save.setMinimumWidth(100)
+        save.clicked.connect(self._save)
+        foot.addWidget(self.test_button)
+        foot.addStretch(1)
+        foot.addWidget(cancel)
+        foot.addWidget(save)
+        outer.addLayout(foot)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
+        self._kind_changed()
+
+    def _kind(self) -> str:
+        return str(self.kind.currentData())
+
+    def _kind_changed(self, _index: int = 0) -> None:
+        kind = self._kind()
+        self.about.setText(self.ABOUT[kind])
+        self.name.setPlaceholderText(src.KINDS[kind])
+        self.links_box.setVisible(kind == "links")
+        self.address_box.setVisible(kind == "romm")
+        self.token_box.setVisible(kind == "romm")
+        self.links.setPlaceholderText("https://example.com/games/PS1/\n\nor the address of a links.txt, or links one per line.")
+        self.address.setPlaceholderText("RomM address, for example http://romm.local:8080")
+        self.problem.setVisible(False)
+
+    def _url(self) -> str:
+        return self.links.toPlainText().strip() if self._kind() == "links" else romm.normalize_url(self.address.text())
+
+    def _secret(self) -> str:
+        """The token typed, else (changing a source) the one it already has."""
+        return self.token.text().strip() or (src.credential(self.source) if self.source is not None else "")
+
+    def _wrong(self) -> str:
+        """What stops this from being saved or tested, in words; '' when nothing does."""
+        if self._kind() == "links":
+            return linksource.address_problem(self._url())
+        if not self._url():
+            return "That doesn't look like an address. For example http://romm.local:8080"
+        return "" if self._secret() else "Enter the API token."
+
+    def _say(self, text: str, good: bool = False) -> None:
+        colour = (T.ok if good else T.bad).name()
+        self.problem.setText(f'<span style="color:{colour}">{html_lib.escape(text)}</span>')
+        self.problem.setVisible(True)
+
+    def _test(self) -> None:
+        if wrong := self._wrong():
+            self._say(wrong)
+            return
+        self._serial += 1
+        serial = self._serial
+        probe = src.Source(self.source.id if self.source else "new", self._kind(), self.name.text().strip() or src.KINDS[self._kind()], self._url())
+        secret = self._secret()
+        self.test_button.setEnabled(False)
+        self._say("Trying it...", good=True)
+
+        def work() -> None:
+            found = ""
+            try:
+                answer, found = src.probe(probe, secret)
+            except src.SourceError as exc:
+                answer = str(exc)
+            except Exception as exc:  # noqa: BLE001 - a test must always say something
+                answer = f"Couldn't try it: {exc}"
+            if self._alive:
+                try:
+                    self._tested.emit(serial, answer, found)
+                except RuntimeError:  # the window is gone
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_tested(self, serial: int, answer: str, found: str = "") -> None:
+        if serial != self._serial:
+            return
+        self.test_button.setEnabled(True)
+        self._say(answer or f"That works. {found}".strip(), good=not answer)
+
+    def _save(self) -> None:
+        if wrong := self._wrong():
+            self._say(wrong)
+            return
+        kind, name, url = self._kind(), self.name.text().strip(), self._url()
+        try:
+            if self.source is None:
+                self.saved = src.add(kind, name, url, self._secret() if kind == "romm" else "")
+            else:
+                src.update(self.source.id, name=name, url=url, secret=self.token.text().strip() or None)
+                self.saved = src.find(self.source.id)
+        except src.SourceError as exc:
+            self._say(str(exc))
+            return
+        self.accept()
+
+    def done(self, result: int) -> None:
+        self._alive = False
+        super().done(result)
 
 
 class RetroAchievementsDialog(FramelessDialog):
@@ -1160,13 +1583,19 @@ class LaunchBoxCoverDialog(FramelessDialog):
         self.status.setText("Searching the LaunchBox Games Database...")
 
         def work() -> None:
+            problem = ""
             try:
                 urls = gm.launchbox_cover_urls(term, system)
             except gm.GameError as exc:
-                self._emit(self._urls_in, serial, None, str(exc))
-                return
+                urls, problem = [], str(exc)
             except Exception as exc:  # a page that can't be read must not take the window down
-                self._emit(self._urls_in, serial, None, f"The search failed: {exc}")
+                urls, problem = [], f"The search failed: {exc}"
+            try:  # the other sources the player has switched on (libretro, GameTDB, IGDB, Wikipedia), after LaunchBox's own
+                urls += [u for u in gm.fallback_cover_urls(term, system) if u not in urls]
+            except Exception:  # noqa: BLE001 - a source must never take the window down
+                pass
+            if problem and not urls:
+                self._emit(self._urls_in, serial, None, problem)
                 return
             self._emit(self._urls_in, serial, urls, "")
             from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415

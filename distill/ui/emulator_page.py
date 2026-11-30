@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from .. import emulators as em
 from .. import recomps as rc
 from . import flight, icons, motion, msgbox
+from .perf import debounce_text
 from .emu_images import normalize_icons
 from .emu_cards import (
     caps_label, CardGrid, Callout, chip_css, clear_layout, break_path, EmulatorCard, EmulatorTile, FactList, ForkRow, group_chip, group_colour, LogoTile,
@@ -152,7 +153,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.em_search = QLineEdit()
         self.em_search.setPlaceholderText("Search emulators, systems and forks...")
         self.em_search.setClearButtonEnabled(True)
-        self.em_search.textChanged.connect(self._em_fill)
+        debounce_text(self.em_search, self._em_fill, 150)
         self.em_filter = QComboBox()
         self.em_filter.addItems(FILTERS)
         self.em_filter.currentIndexChanged.connect(self._em_fill)

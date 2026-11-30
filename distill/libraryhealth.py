@@ -21,7 +21,7 @@ class Issue:
     detail: str  # what it means and what can be done, in a sentence or two
     count: int  # games it is about
     ids: list[str] = field(default_factory=list)  # their ids, to select them
-    action: str = "select"  # 'select' (select these games) or 'fetch' (open the Fetch pictures window)
+    action: str = "select"  # 'select' (select these games), 'fetch' (open the Fetch pictures window) or 'rename' (review file names from the DAT)
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -41,8 +41,10 @@ def duplicate_groups(games: Iterable[gm.Game]) -> list[list[gm.Game]]:
     return [group for group in seen.values() if len({g.path for g in group}) > 1]
 
 
-def check(games: list[gm.Game], missing_ids: set[str], has_cover: Callable[[gm.Game], bool], games_lacking_pictures: int = 0) -> list[Issue]:
-    """The problems with the library, most serious first. Nothing is returned for a healthy library."""
+def check(games: list[gm.Game], missing_ids: set[str], has_cover: Callable[[gm.Game], bool], games_lacking_pictures: int = 0,
+          nameable: list[str] | None = None, dumps: dict[str, tuple] | None = None) -> list[Issue]:
+    """The problems with the library, most serious first. Nothing is returned for a healthy library. `nameable` = ids of games whose file is a
+    known dump under another name; `dumps` = GameStore.dump_statuses() (both only when the player has a DAT folder and has checked it)."""
     out: list[Issue] = []
     gone = [g for g in games if g.id in missing_ids]
     if gone:
@@ -55,11 +57,21 @@ def check(games: list[gm.Game], missing_ids: set[str], has_cover: Callable[[gm.G
         out.append(Issue("duplicates", f"{_plural(len(groups), 'game seems', 'games seem')} to be stored twice",
                          "The same platform, size and name in more than one place. Select the spare copies to remove them from the library "
                          "(the files themselves are left where they are).", len(extra), [g.id for g in extra]))
+    ids = {g.id for g in games}
+    odd = [i for i, row in (dumps or {}).items() if i in ids and row and row[0] in ("bad", "incomplete")]
+    if odd:
+        out.append(Issue("dumps", f"{_plural(len(odd), 'game is', 'games are')} not a good dump",
+                         "Checked against your DAT folder: the file is not the dump the DAT lists (a bad dump, a patch, a hack or a trimmed file), or part of it "
+                         "is missing. Select them to look at each one; a hack is fine to keep.", len(odd), odd))
     unplaced = [g for g in games if g.system == gm.UNKNOWN]
     if unplaced:
         out.append(Issue("unplaced", f"{_plural(len(unplaced), 'game has', 'games have')} no platform",
                          "The scan couldn't tell which platform they belong to. Select them and choose a platform from the tools bar.", len(unplaced),
                          [g.id for g in unplaced]))
+    if nameable:
+        out.append(Issue("nameable", f"{_plural(len(nameable), 'file', 'files')} I can name",
+                         "Their contents are a known dump from your DAT folder, but the file has another name. Review the new names and rename them: "
+                         "everything you have set up for the game goes with it, and there is Undo.", len(nameable), list(nameable), "rename"))
     if games_lacking_pictures:
         out.append(Issue("pictures", f"{_plural(games_lacking_pictures, 'game lacks', 'games lack')} backgrounds, discs or screenshots",
                          "Look for them online in one go.", games_lacking_pictures, [], "fetch"))

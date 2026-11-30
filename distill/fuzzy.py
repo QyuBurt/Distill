@@ -13,6 +13,7 @@ import re
 import threading
 import time
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
 from .constants import APP_DIR
@@ -28,6 +29,7 @@ def strip_accents(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
+@lru_cache(maxsize=65536)
 def fold(text: str) -> str:
     """Comparison form: no accents, case or punctuation, '&' read as 'and'. 'Pokémon Legends: Z-A' -> 'pokemon legends z a'."""
     text = strip_accents(text).casefold().replace("&", " and ")
@@ -111,13 +113,17 @@ def fuzzy_match(query: str, *texts: str) -> bool:
     return len(q) > 1 and fold(query).replace(" ", "") in glued
 
 
-def similarity(a: str, b: str) -> float:
-    """0..1 how alike two names are once folded (used to rank suggestions)."""
+def similarity(a: str, b: str, cutoff: float = 0.0) -> float:
+    """0..1 how alike two names are once folded (used to rank suggestions). With a `cutoff`, a pair that cannot reach it is
+    given 0.0 after a cheap bound, so a long library isn't run through the slow comparison name by name."""
     import difflib
     fa, fb = fold(a), fold(b)
     if not fa or not fb:
         return 0.0
-    return difflib.SequenceMatcher(None, fa, fb).ratio()
+    sm = difflib.SequenceMatcher(None, fa, fb)
+    if cutoff and (sm.real_quick_ratio() < cutoff or sm.quick_ratio() < cutoff):
+        return 0.0
+    return sm.ratio()
 
 
 # --- other spellings of a query --------------------------------------------------------------------------

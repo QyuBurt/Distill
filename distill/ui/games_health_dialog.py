@@ -10,7 +10,7 @@ from .frameless import FramelessDialog, hairline
 from .theme import T
 from .widgets import accent_button, hint
 
-BUTTONS = {"select": "Select these games", "fetch": "Fetch pictures..."}
+BUTTONS = {"select": "Select these games", "fetch": "Fetch pictures...", "rename": "Review names..."}
 
 
 class LibraryHealthDialog(FramelessDialog):

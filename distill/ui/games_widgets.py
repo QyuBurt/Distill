@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QLinea
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle,
                                QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
 
+from .. import dumpstatus
 from .. import games as gm
 from .. import mediashape as mshape
 from . import fillmath, icons, motion, shimmermath
@@ -171,13 +172,13 @@ class GameDelegate(QStyledItemDelegate):
             f.setPointSizeF(8.5)
             f.setBold(True)
             p.setFont(f)
-            chip = QRectF(poster.x() + 9, poster.bottom() - 29, p.fontMetrics().horizontalAdvance(gm.SOURCES.get(g.source, g.source).upper()) + 16, 20)
+            chip = QRectF(poster.x() + 9, poster.bottom() - 29, p.fontMetrics().horizontalAdvance(gm.source_label(g.source).upper()) + 16, 20)
             colour = QColor(ROMM_COLOUR)
             p.setPen(QPen(QColor(colour.red(), colour.green(), colour.blue(), 200), 1))
             p.setBrush(QColor(14, 14, 20, 215))
             p.drawRoundedRect(chip, 10, 10)
             p.setPen(colour.lighter(125))
-            p.drawText(chip, AlignC, gm.SOURCES.get(g.source, g.source).upper())
+            p.drawText(chip, AlignC, gm.source_label(g.source).upper())
             lift = 26
             frac = self.win._gm_installs.get(gid)
             if frac is not None:
@@ -213,6 +214,14 @@ class GameDelegate(QStyledItemDelegate):
             p.setBrush(QColor(14, 14, 20, 205))
             p.drawEllipse(btn)
             p.drawPixmap(int(btn.center().x() - 8), int(btn.center().y() - 8), icons.pixmap("edit", QColor("#ffffff"), 16))
+        if (dump := self.win._gm_dumps.get(gid)) and dump[0] in dumpstatus.SHOWN:  # is the file a known good dump? a small badge beside the pencil
+            level = dumpstatus.LEVEL[dump[0]]
+            badge = QRectF(poster.right() - EDIT_BTN - 9 - 6 - 20, poster.bottom() - 9 - 20 - 5, 20, 20)
+            p.setPen(QPen(QColor(255, 255, 255, 200), 1.2))
+            p.setBrush(getattr(T, level))
+            p.drawEllipse(badge)
+            p.drawPixmap(int(badge.center().x() - 5), int(badge.center().y() - 5),
+                         icons.pixmap({"ok": "check", "warn": "alert", "bad": "close"}[level], QColor("#ffffff"), 10, stroke=2.4))
         name_font = QFont(option.font)
         name_font.setBold(True)
         p.setFont(name_font)

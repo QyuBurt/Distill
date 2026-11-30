@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 from .constants import APP_NAME
+from .sources import SourceError
 
 SOURCE = "romm"  # what a game from RomM has as its source
 PAGE_SIZE = 500  # games asked for at a time
@@ -39,7 +40,7 @@ _SLUGS = {  # RomM's platform slugs the name lookup may not know
 }
 
 
-class RommError(Exception):
+class RommError(SourceError):
     """Something the player can act on, in words."""
 
 
@@ -205,9 +206,9 @@ class Client:
         self.base = normalize_url(url)
         self.headers = {"User-Agent": f"{APP_NAME}-romm", "Accept": "application/json", **auth_headers(credential)}
         if not self.base:
-            raise RommError("Enter your RomM server's address first (Settings > API keys > Games & artwork).")
+            raise RommError("Enter your RomM server's address first (Games > Libraries > Add source).")
         if not credential.strip():
-            raise RommError("Enter your RomM API token first (Settings > API keys > Games & artwork).")
+            raise RommError("Enter your RomM API token first (Games > Libraries > Add source).")
 
     def _open(self, path: str, params: dict | None = None, timeout: int = TIMEOUT):
         url = self.base + path + (("?" + urllib.parse.urlencode(params)) if params else "")

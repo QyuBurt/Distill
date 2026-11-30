@@ -18,6 +18,7 @@ class CoverCache:
         self.folder = Path(folder)
         self._limit = limit_bytes
         self._lock = threading.Lock()
+        self._total: int | None = None  # bytes kept, tracked from the first scan on so a put doesn't walk the folder
 
     def _path(self, url: str) -> Path:
         return self.folder / (hashlib.sha1(url.encode("utf-8")).hexdigest() + ".img")
@@ -40,12 +41,22 @@ class CoverCache:
         with self._lock:
             try:
                 self.folder.mkdir(parents=True, exist_ok=True)
-                tmp = self._path(url).with_suffix(".part")
+                dest = self._path(url)
+                try:
+                    replaced = dest.stat().st_size
+                except OSError:
+                    replaced = 0
+                tmp = dest.with_suffix(".part")
                 tmp.write_bytes(data)
-                tmp.replace(self._path(url))
+                tmp.replace(dest)
             except OSError:
                 return False
-            self._trim_locked(limit, keep=self._path(url))
+            if self._total is None:
+                self._trim_locked(limit, keep=dest)  # first put: one scan, which also sets the running total
+            else:
+                self._total += len(data) - replaced
+                if self._total > limit:
+                    self._trim_locked(limit, keep=dest)
         return True
 
     def _files(self) -> list[tuple[float, int, Path]]:
@@ -65,6 +76,7 @@ class CoverCache:
         files = self._files()
         total = sum(size for _m, size, _p in files)
         removed = 0
+        self._total = total
         for _mtime, size, path in files:  # oldest used first
             if total <= limit:
                 break
@@ -76,6 +88,7 @@ class CoverCache:
                 continue
             total -= size
             removed += 1
+        self._total = total
         return removed
 
     def trim(self) -> int:
@@ -94,4 +107,5 @@ class CoverCache:
                     path.unlink()
                 except OSError:
                     pass
+            self._total = None
         return len(files)

@@ -24,9 +24,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
+from . import artsources
 from . import launchprofile as lp
 from . import libretro_cores as lc
 from . import recomps as rc
+from . import sources
 from . import systems as sysmod
 from .formats import playlist_discs
 
@@ -147,6 +149,8 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS collections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS collection_games (cid INTEGER NOT NULL, gid TEXT NOT NULL, PRIMARY KEY (cid, gid));
 CREATE TABLE IF NOT EXISTS smart_collections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, rules TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dump_status (id TEXT PRIMARY KEY, status TEXT DEFAULT '', dat TEXT DEFAULT '', dat_game TEXT DEFAULT '', canonical TEXT DEFAULT '',
+    sig TEXT DEFAULT '', note TEXT DEFAULT '', checked REAL DEFAULT 0);  -- is the file a known good dump (see dumpstatus.py); one row per game that was checked
 CREATE INDEX IF NOT EXISTS games_system ON games (system);
 CREATE INDEX IF NOT EXISTS games_root ON games (root);  -- a scan reads and replaces one library folder's games
 CREATE INDEX IF NOT EXISTS collection_games_gid ON collection_games (gid);  -- a game's collections, and what remains of it when it is removed
@@ -176,11 +180,12 @@ def _game(row: tuple) -> Game:
 
 
 class GameStore:
-    """games.db beside state.json. Every call opens its own connection, so the page's threads can use one store freely."""
+    """games.db beside state.json. One shared connection behind a lock, so the page's threads can use one store freely."""
 
     def __init__(self, path: Path | None = None):
         self.path = path or rc.root() / "games.db"
         self._lock = threading.RLock()
+        self._conn: sqlite3.Connection | None = None
         self.revision = 0  # goes up whenever a call changes the file: lets the page tell that nothing it shows can be out of date
         with self._db() as db:
             db.executescript(_SCHEMA)
@@ -192,18 +197,39 @@ class GameStore:
             for column, kind in _GAME_COLUMNS.items():
                 if column not in have:
                     db.execute(f"ALTER TABLE games ADD COLUMN {column} {kind}")
+        sources.bind(self.setting, self.set_setting)  # the sources the player added are kept in this database
+
+    def _connect(self) -> sqlite3.Connection:
+        """One long-lived connection (guarded by the lock), in WAL mode: no connect/close cost on every call."""
+        if self._conn is None:
+            conn = sqlite3.connect(str(self.path), timeout=15, check_same_thread=False)
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.Error:  # (a file system that can't do WAL keeps the default journal)
+                pass
+            self._conn = conn
+        return self._conn
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
     @contextlib.contextmanager
     def _db(self):
         with self._lock:
-            db = sqlite3.connect(str(self.path), timeout=15)
+            db = self._connect()
+            before = db.total_changes
             try:
                 yield db
-                if db.total_changes:
+                if db.total_changes != before:
                     self.revision += 1
                 db.commit()
-            finally:
-                db.close()
+            except BaseException:
+                db.rollback()
+                raise
 
     # ---- filling it from a scan ---------------------------------------------------------------------------
     def sync(self, entries: Iterable, root: str, fallback_system: str = "") -> tuple[int, int]:
@@ -242,7 +268,7 @@ class GameStore:
         return len(seen - before), len(gone)
 
     def sync_remote(self, entries: Iterable, root: str, source: str = "romm") -> tuple[int, int]:
-        """Make the games from one server (`root`, such as 'romm:host:port') match what it listed (romm.RemoteEntry objects). Returns (new games,
+        """Make the games from one source (`root`, such as 'romm:host:port'; `source` is its id) match what it listed (romm.RemoteEntry objects). Returns (new games,
         games that are gone). Like `sync`, what the player did to a game stays. The year, genre and developer the server knows are filled in
         only where the player hasn't written their own. Local games are never touched, and a server that lists nothing removes nothing."""
         now = time.time()
@@ -277,6 +303,13 @@ class GameStore:
             gone = before - seen
             db.executemany("DELETE FROM games WHERE id = ?", [(g,) for g in gone])
         return len(seen - before), len(gone)
+
+    def forget_root(self, root: str) -> int:
+        """Take every game that came from one source out of the library (the source was removed). Returns how many went."""
+        with self._db() as db:
+            gone = [r[0] for r in db.execute("SELECT id FROM games WHERE root = ? AND COALESCE(source, '') != ''", (root,))]
+            db.executemany("DELETE FROM games WHERE id = ?", [(g,) for g in gone])
+        return len(gone)
 
     @staticmethod
     def _inherit(db, gid: str, old: list[str]) -> None:
@@ -427,10 +460,10 @@ class GameStore:
     def totals(self) -> tuple[int, int, int]:
         """(all games, favourites, ones played)."""
         with self._db() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM games g LEFT JOIN user u ON u.id = g.id WHERE {_VISIBLE}").fetchone()[0]
-            fav = db.execute(f"SELECT COUNT(*) FROM games g JOIN user u ON u.id = g.id WHERE u.favorite = 1 AND {_VISIBLE}").fetchone()[0]
-            played = db.execute(f"SELECT COUNT(*) FROM games g JOIN user u ON u.id = g.id WHERE u.last_played > 0 AND {_VISIBLE}").fetchone()[0]
-        return total, fav, played
+            total, fav, played = db.execute(
+                f"SELECT COUNT(*), COALESCE(SUM(u.favorite = 1), 0), COALESCE(SUM(u.last_played > 0), 0) "
+                f"FROM games g LEFT JOIN user u ON u.id = g.id WHERE {_VISIBLE}").fetchone()
+        return int(total), int(fav), int(played)
 
     def installed_count(self) -> int:
         """How many games can be started from this computer now: every game from the library scan, and the RomM games whose file has been downloaded."""
@@ -594,6 +627,73 @@ class GameStore:
             db.execute("UPDATE user SET play_seconds = ?, play_count = ?, last_played = ? WHERE id = ?", (*want, gid))
             return True
 
+    # ---- dump status (is the file a known good dump; see dumpstatus.py) ----------------------------------------
+    def dump_statuses(self, ids: Iterable[str] | None = None) -> dict[str, tuple]:
+        """{game id: (status, dat, dat_game, canonical, sig, note, checked)} for the games that were checked (all of them when ids is None).
+        status is '' for a game that was looked at and has nothing to say (a format no DAT can vouch for)."""
+        out: dict[str, tuple] = {}
+        cols = "id, COALESCE(status, ''), COALESCE(dat, ''), COALESCE(dat_game, ''), COALESCE(canonical, ''), COALESCE(sig, ''), COALESCE(note, ''), COALESCE(checked, 0)"
+        with self._db() as db:
+            if ids is None:
+                rows = db.execute(f"SELECT {cols} FROM dump_status").fetchall()
+            else:
+                wanted, rows = list(ids), []
+                for i in range(0, len(wanted), 500):  # (SQLite takes a limited number of ? in one statement)
+                    part = wanted[i:i + 500]
+                    rows += db.execute(f"SELECT {cols} FROM dump_status WHERE id IN ({','.join('?' * len(part))})", part).fetchall()
+        for r in rows:
+            out[r[0]] = tuple(r[1:])
+        return out
+
+    def set_dump_statuses(self, rows: Iterable[tuple]) -> None:
+        """Keep checked games' answers. Each row: (id, status, dat, dat_game, canonical, sig, note)."""
+        now = time.time()
+        with self._db() as db:
+            db.executemany("INSERT INTO dump_status (id, status, dat, dat_game, canonical, sig, note, checked) VALUES (?,?,?,?,?,?,?,?) "
+                           "ON CONFLICT(id) DO UPDATE SET status=excluded.status, dat=excluded.dat, dat_game=excluded.dat_game, canonical=excluded.canonical, "
+                           "sig=excluded.sig, note=excluded.note, checked=excluded.checked", [(*r, now) for r in rows])
+
+    def clear_dump_statuses(self, ids: Iterable[str] | None = None) -> None:
+        with self._db() as db:
+            if ids is None:
+                db.execute("DELETE FROM dump_status")
+            else:
+                wanted = list(ids)
+                for i in range(0, len(wanted), 500):
+                    part = wanted[i:i + 500]
+                    db.execute(f"DELETE FROM dump_status WHERE id IN ({','.join('?' * len(part))})", part)
+
+    # ---- a game's file was renamed -------------------------------------------------------------------------
+    def rekey(self, old_id: str, new_path: str) -> str:
+        """The game's file now lives at `new_path` (it was renamed): give the game its new id and keep everything the player has done with it
+        (favourite, rating, play time, notes, tags, LaunchBox match, collections, launch profile, dump status). Returns the new id. A GameError when
+        the game isn't in the library or something else already is at that path. The files kept under the old id (pictures, saves) are moved by
+        gamerename.rekey_files."""
+        new_id = game_id(new_path)
+        if new_id == old_id:
+            return old_id
+        try:
+            st = os.stat(new_path)
+            size, mtime = st.st_size, st.st_mtime
+        except OSError:
+            size = mtime = None
+        with self._db() as db:
+            if db.execute("SELECT 1 FROM games WHERE id = ?", (old_id,)).fetchone() is None:
+                raise GameError("That game isn't in the library any more.")
+            if db.execute("SELECT 1 FROM games WHERE id = ?", (new_id,)).fetchone() is not None:
+                raise GameError("A game is already in the library at that path.")
+            db.execute("UPDATE games SET id = ?, path = ?, title = ?, size = COALESCE(?, size), modified = COALESCE(?, modified) WHERE id = ?",
+                       (new_id, new_path, clean_title(Path(new_path).name), size, mtime, old_id))
+            db.execute("DELETE FROM user WHERE id = ? AND EXISTS (SELECT 1 FROM user WHERE id = ?)", (new_id, old_id))  # (a leftover of an older game at that path)
+            db.execute("UPDATE user SET id = ? WHERE id = ?", (new_id, old_id))
+            db.execute("UPDATE OR IGNORE collection_games SET gid = ? WHERE gid = ?", (new_id, old_id))
+            db.execute("DELETE FROM collection_games WHERE gid = ?", (old_id,))  # (already in that collection under the new id)
+            db.execute("DELETE FROM settings WHERE key = ?", (f"profile:{new_id}",))
+            db.execute("UPDATE settings SET key = ? WHERE key = ?", (f"profile:{new_id}", f"profile:{old_id}"))
+            db.execute("DELETE FROM dump_status WHERE id = ?", (new_id,))
+            db.execute("UPDATE dump_status SET id = ? WHERE id = ?", (new_id, old_id))
+        return new_id
+
     # ---- library folders ------------------------------------------------------------------------------------
     def library_roots(self) -> list[str]:
         """The folders that hold the player's games, in the order they were added (an older single-folder setting counts as the first)."""
@@ -645,7 +745,12 @@ SORTS = {"name": "Name (A-Z)", "name_desc": "Name (Z-A)", "year_new": "Year (new
          "rating": "Rating (highest first)", "status": "Status"}  # key -> what the sort box says
 STATUSES = {"plan": "Plan to play", "playing": "Playing", "completed": "Completed", "dropped": "Dropped"}  # key -> what the player sees, in the order they are listed
 MAX_RATING = 5
-SOURCES = {"romm": "RomM"}  # a game's source -> what the player sees ('' = this computer; no label)
+SOURCES = {"romm": "RomM"}  # kept for older callers; source_label() is what to use
+
+
+def source_label(source: str) -> str:
+    """What a game's chip and list cell say for where it came from ('' = this computer; no label)."""
+    return sources.label(source)
 RECENT_ADD_DAYS = 30  # a game counts as recently added for this long after a scan first found it
 
 
@@ -713,9 +818,12 @@ def matches_filters(g: Game, f: dict) -> bool:
         return False
     if str(f.get("rating", "")).isdigit() and g.rating < int(f["rating"]):  # '4' = four stars or more
         return False
-    if f.get("source") == "romm" and g.source != "romm":
+    want = f.get("source")  # 'local' = on this computer, 'remote' = from any source, or one source's id ('romm' = the RomM server)
+    if want == "local" and g.source:
         return False
-    if f.get("source") == "local" and g.source:
+    if want == "remote" and not g.source:
+        return False
+    if want and want not in ("local", "remote") and g.source != want:
         return False
     if f.get("installed") == "yes" and not g.installed:
         return False
@@ -793,7 +901,7 @@ def column_text(g: Game, column: str, now: float | None = None) -> str:
     if column == "system":
         return g.system
     if column == "source":
-        return SOURCES.get(g.source, "")
+        return source_label(g.source)
     if column == "year":
         return g.year
     if column == "genre":
@@ -1624,19 +1732,71 @@ def fetch_cover(game: Game, sgdb_key: str = "", retry: bool = False) -> Path | N
     found = rc.fetch_cover(target, sgdb_key="", retry=retry)  # type: ignore[arg-type]
     if found is None and sgdb_key:
         found = rc.fetch_cover(target, sgdb_key=sgdb_key, retry=True)  # type: ignore[arg-type]
-    return found
+    return found if found is not None else _fallback_cover(game, retry)
+
+
+LB_TO_SYSTEM = {lb: name for name, lb in LB_PLATFORM_NAMES.items()}  # the other way: a LaunchBox platform name -> Distill's console name
+
+
+def art_query(game: Game) -> artsources.Query:
+    """What the extra art sources (artsources.py) are told about a game: its name, console, region and the file's own name (for a No-Intro or
+    Redump named file that is exactly what libretro's pictures are called)."""
+    stem = "" if game.source or not game.path else Path(game.path).stem
+    return artsources.Query(game.name, game.system, game.region, stem)
+
+
+def _fallback_cover(game: Game, retry: bool = False) -> Path | None:
+    """After LaunchBox and SteamGridDB found nothing: box art from the other sources the player has switched on (libretro thumbnails, GameTDB,
+    IGDB, Wikipedia), kept as the game's poster. Never over a cover the player chose or removed. 'Nothing found' is remembered for a week for
+    this name, but not when a site was only busy."""
+    target = shim(game)
+    if rc.cover_source(target) in (rc.CUSTOM_SRC, rc.REMOVED_SRC) or rc.cached_cover(target) is not None:  # type: ignore[arg-type]
+        return rc.cached_cover(target) if rc.cover_source(target) != rc.REMOVED_SRC else None  # type: ignore[arg-type]
+    miss = rc.art_dir() / f"{game.id}.fbmiss"
+    if not retry and miss.exists() and time.time() - miss.stat().st_mtime < rc.ART_RETRY:
+        try:
+            if miss.read_text(encoding="utf-8").strip() == game.name:  # looked for this name lately; a different one is worth a new look
+                return None
+        except OSError:
+            return None
+    state = artsources.State()
+    for source, url in artsources.cover_urls(art_query(game), state):
+        if (data := rc._image(url)) is None:
+            continue
+        try:
+            return rc.set_cover(game.id, data, source)
+        except rc.RecompError:
+            continue
+    if state.tried and not state.busy:
+        with contextlib.suppress(OSError):
+            miss.write_text(game.name, encoding="utf-8")
+    return None
+
+
+def fallback_cover_urls(title: str, system: str = "", limit: int = 12) -> list[str]:
+    """Box art addresses from the extra sources for the cover picker's list. `system` is a Distill console or a LaunchBox platform name."""
+    state = artsources.State()
+    urls: list[str] = []
+    for _source, url in artsources.cover_urls(artsources.Query(title, LB_TO_SYSTEM.get(system, system)), state):
+        if url not in urls:
+            urls.append(url)
+        if len(urls) >= limit:
+            break
+    return urls
 
 
 ROMM_COVER_SRC = "romm"  # the cached poster came from the player's RomM server
 
 
 def _server_cover(game: Game) -> Path | None:
-    """Download the cover a RomM server has for the game and keep it as the game's poster; None when it has none or can't be reached."""
-    from . import apikeys, romm  # noqa: PLC0415
+    """Download the cover the game's source has for it and keep it as the game's poster; None when it has none or can't be reached."""
+    source = sources.find(game.source)
+    if source is None:
+        return None
     try:
-        data = romm.Client(apikeys.get("romm_url"), apikeys.get("romm")).cover(game.cover_url)
+        data = sources.cover(source, game.cover_url)
         return rc.set_cover(game.id, data, ROMM_COVER_SRC) if data else None
-    except (romm.RommError, rc.RecompError):
+    except (sources.SourceError, rc.RecompError):
         return None
 
 
@@ -1650,6 +1810,7 @@ def forget_cover(game: Game) -> bool:
     for f in rc.art_dir().glob(f"{game.id}.*"):
         f.unlink(missing_ok=True)
         gone = True
+    rc.invalidate_art_index()
     return gone
 
 
@@ -1715,6 +1876,18 @@ def parse_launchbox_details(page: str) -> Details:
     return out
 
 
+def _fallback_details(game: Game) -> Details | None:
+    """A description (and what IGDB knows: developer, publisher, genres, year) from the extra sources; None when they have nothing."""
+    try:
+        facts = artsources.info(art_query(game))
+    except Exception:  # noqa: BLE001 - a source must never take the page down
+        return None
+    if facts is None:
+        return None
+    got = Details(facts.summary, facts.developer, facts.publisher, facts.genres, facts.year)
+    return None if got.empty() else got
+
+
 def launchbox_details(game: Game, store: rc.Store | None = None, force: bool = False) -> Details:
     """The LaunchBox Games Database entry for a game: found by searching its title and console, read from its page. Cached for a week,
     a miss too when the site answered. Best effort: when the page layout changes this comes back empty, and the page shows what the scan knows."""
@@ -1752,6 +1925,8 @@ def launchbox_details(game: Game, store: rc.Store | None = None, force: bool = F
             break  # one query that found games is enough
         if not result.empty():
             break
+    if result.empty():  # LaunchBox has nothing: IGDB's facts or Wikipedia's description, when those sources are switched on
+        result = _fallback_details(game) or result
     if store and (not result.empty() or reached):
         store.cache_put(key, result.as_dict())
     if result.empty() and store and isinstance(stale := store.cache_stale(key), dict):

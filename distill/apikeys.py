@@ -1,6 +1,7 @@
 """Every key and login the person has given Distill, kept in ONE encrypted file: distill_keys.json. No Qt in here.
 
-    keys    SteamGridDB, GitHub, RetroAchievements and RomM (Settings > API keys > Games and Updates)
+    keys    SteamGridDB, GitHub and RetroAchievements (Settings > API keys > Games and Updates). RomM and the other Games sources keep their
+            sign-ins here too, as 'src_<id>', but they are set up in Games > Libraries > Add source
     logins  archive.org, 1fichier, TorBox and other debrid services, Prowlarr and any other file host
             (Settings > API keys > Downloads). Only written while "Remember" is ticked there.
 
@@ -25,7 +26,7 @@ from .constants import APP_DIR, APP_NAME
 FILE = APP_DIR / "distill_keys.json"
 LEGACY_KEYS_FILE = APP_DIR / "distill_apikeys.json"  # before the one file: the four keys below
 LEGACY_LOGINS_FILE = APP_DIR / "distill_logins.json"  # before the one file: the Accounts page's sign-ins
-NAMES = ("sgdb", "github", "ra_user", "ra", "romm_url", "romm")  # what can be saved as a key: SteamGridDB (posters, icons), GitHub (rate limit for updates and downloads), RetroAchievements (user name, Web API key), RomM (server address, API token)
+NAMES = ("sgdb", "github", "ra_user", "ra", "romm_url", "romm", "igdb_id", "igdb_secret")  # what can be saved as a key: SteamGridDB (posters, icons), GitHub (rate limit for updates and downloads), RetroAchievements (user name, Web API key), IGDB (a Twitch client ID and secret, for covers and descriptions), RomM's old address and token (no longer set in Settings: sources.bind moves them into a Games source once, then clears them)
 
 _lock = threading.RLock()
 _cache: dict | None = None  # {"keys": {name: value}, "logins": {...}} as last read or written
@@ -47,8 +48,13 @@ def _open(path) -> tuple[dict | None, str]:
     return (raw if isinstance(raw, dict) else None), ""
 
 
+def _known(name: str) -> bool:
+    """A key Distill keeps: one of NAMES, or the sign-in of a Games source the player added ('src_<id>', see sources.py)."""
+    return name in NAMES or (name.startswith("src_") and len(name) > 4)
+
+
 def _tidy(keys: object, logins: object) -> dict:
-    return {"keys": {k: str(v).strip() for k, v in keys.items() if k in NAMES and str(v).strip()} if isinstance(keys, dict) else {},
+    return {"keys": {k: str(v).strip() for k, v in keys.items() if _known(k) and str(v).strip()} if isinstance(keys, dict) else {},
             "logins": dict(logins) if isinstance(logins, dict) else {}}
 
 
@@ -130,7 +136,7 @@ def get(name: str) -> str:
 
 def set(name: str, value: str) -> None:  # noqa: A001
     """Save a key ('' forgets it). The file goes when no key or login is left."""
-    if name not in NAMES:
+    if not _known(name):
         raise KeyError(name)
     with _lock:
         doc = {"keys": dict(_state()["keys"]), "logins": _state()["logins"]}

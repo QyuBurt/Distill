@@ -172,7 +172,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
                 self.assertIsNotNone(inst)
                 self.assertEqual(inst.linked, "folder")
                 win._rc_show_detail("ship-of-harkinian")
-                self.assertEqual(win.rcd_remove.text(), "Remove")  # a linked copy is only forgotten
+                self.assertEqual(win.rcd_remove.accessibleName(), "Remove")  # a linked copy is only forgotten (the button is an icon: its words are the accessible name)
                 self.assertTrue(win.rcd_locate.menu() is not None)
                 self.assertTrue((lib / "Ship of Harkinian" / "soh.exe").exists())
 
@@ -3904,7 +3904,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         gone = []
         win = self.make_window()
         self.addCleanup(win.close)
-        dlg = InstalledRommDialog(win, [game], root, lambda g: None, gone.extend)
+        dlg = InstalledRommDialog(win, [game], lambda g: root, "RomM", lambda g: None, gone.extend)
         self.addCleanup(dlg.close)
         self.assertEqual([(e.id, e.size) for e in dlg.items], [("g1", 64)])
         self.assertFalse(dlg.go.isEnabled())  # nothing ticked yet
@@ -3916,9 +3916,89 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             dlg._uninstall(list(dlg.rows))
         self.assertFalse(rom.exists())
         self.assertEqual(gone, ["g1"])
-        empty = InstalledRommDialog(win, [], root, lambda g: None, lambda ids: None)
+        empty = InstalledRommDialog(win, [], lambda g: root, "RomM", lambda g: None, lambda ids: None)
         self.addCleanup(empty.close)
         self.assertEqual(empty.items, [])
+
+    def test_sources_are_added_changed_and_removed_in_the_libraries_window(self):
+        import tempfile
+        from pathlib import Path
+
+        from distill import games as gm
+        from distill import sources as src
+        from distill.ui import msgbox
+        from distill.ui.games_dialog import LibrariesDialog, SourceDialog
+
+        td = tempfile.TemporaryDirectory(prefix="distill_sources_")
+        self.addCleanup(td.cleanup)
+        kept = {}
+        keys = mock.patch.object(src, "_keys", lambda: mock.Mock(get=lambda n: kept.get(n, ""), set=lambda n, v: kept.__setitem__(n, v)))
+        keys.start()
+        self.addCleanup(keys.stop)
+        store = gm.GameStore(Path(td.name) / "games.db")
+        win = self.make_window()
+        self.addCleanup(win.close)
+
+        dlg = SourceDialog(win)
+        self.addCleanup(dlg.close)
+        self.assertEqual(dlg._kind(), "links")  # web links come first
+        self.assertTrue(dlg.links_box.isVisibleTo(dlg))
+        self.assertFalse(dlg.address_box.isVisibleTo(dlg) or dlg.token_box.isVisibleTo(dlg))
+        dlg._save()  # nothing typed: it says so and keeps nothing
+        self.assertTrue(dlg.problem.isVisibleTo(dlg))
+        self.assertIsNone(dlg.saved)
+        dlg.name.setText("Garage")
+        dlg.links.setPlainText("https://h/games/PS1/")
+        dlg._save()
+        self.assertEqual((dlg.saved.kind, dlg.saved.name, dlg.saved.url), ("links", "Garage", "https://h/games/PS1/"))
+        links = dlg.saved
+        dlg._on_tested(dlg._serial, "", "Found 3 games in a quick look.")  # what the Test button's worker reports
+        self.assertTrue(dlg.test_button.isEnabled())
+        self.assertIn("That works. Found 3 games", dlg.problem.text())
+        dlg._on_tested(dlg._serial, "That page has no links to read.", "")
+        self.assertIn("no links to read", dlg.problem.text())
+
+        romm_dlg = SourceDialog(win)
+        self.addCleanup(romm_dlg.close)
+        romm_dlg.kind.setCurrentIndex(romm_dlg.kind.findData("romm"))
+        self.assertTrue(romm_dlg.address_box.isVisibleTo(romm_dlg) and romm_dlg.token_box.isVisibleTo(romm_dlg))
+        self.assertFalse(romm_dlg.links_box.isVisibleTo(romm_dlg))
+        romm_dlg.address.setText("romm.local:8080")
+        romm_dlg._save()  # no token yet
+        self.assertIsNone(romm_dlg.saved)
+        romm_dlg.token.setText("tok")
+        romm_dlg._save()
+        self.assertEqual((romm_dlg.saved.kind, romm_dlg.saved.url, kept[f"src_{romm_dlg.saved.id}"]), ("romm", "http://romm.local:8080", "tok"))
+
+        edit = SourceDialog(win, links)
+        self.addCleanup(edit.close)
+        self.assertEqual((edit.name.text(), edit.links.toPlainText(), edit.kind.isEnabled()), ("Garage", "https://h/games/PS1/", False))
+        edit.name.setText("Shed")
+        edit._save()
+        self.assertEqual(src.find(links.id).name, "Shed")
+
+        libs = LibrariesDialog(win, store)
+        self.addCleanup(libs.close)
+        self.assertEqual(sorted(s.name for s in src.all_sources()), ["RomM", "Shed"])
+        with mock.patch.object(msgbox, "question", return_value=msgbox.SB.Yes):
+            libs._remove_source(links, 0)
+        self.assertEqual([s.name for s in src.all_sources()], ["RomM"])
+        self.assertTrue(libs.changed)
+
+        # a source is read the moment it is saved, and its row says how that went; its refresh button reads it again
+        read, listeners = [], []
+        scan = LibrariesDialog(win, store, None, read.append, listeners.append)
+        self.addCleanup(scan.close)
+        (romm_source,) = [s for s in src.all_sources() if s.kind == "romm"]
+        scan._read(romm_source)
+        self.assertEqual([s.id for s in read], [romm_source.id])
+        self.assertEqual(scan._reading[romm_source.id], "Reading...")
+        scan._on_read(romm_source.id, "RomM", 12, 0, "", True)
+        self.assertEqual(scan._reading[romm_source.id], "Read just now: 12 new")
+        scan._on_read(romm_source.id, "RomM", 0, 0, "Couldn't reach RomM.", True)
+        self.assertEqual((scan._reading[romm_source.id], romm_source.id in scan._failed), ("Couldn't reach RomM.", True))
+        scan.done(0)
+        self.assertEqual(listeners[-1], None)  # the page stops telling a closed window
 
     def test_stack_pins_compact_pages_to_their_content(self):
         from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget

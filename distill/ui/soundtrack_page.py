@@ -27,6 +27,7 @@ except ImportError:  # pragma: no cover - depends on the install
 from .. import organize as org
 from .. import soundtrack_tags as tags
 from .. import soundtracks as st
+from .perf import debounce_text
 from ..covercache import CoverCache
 from ..downloads import DownloadRunner, http_open, LinkError, RemoteFile
 from ..models import fmt_size, plural
@@ -412,7 +413,7 @@ class SoundtrackMixin:
         self.lib_filter.setPlaceholderText("Filter your library...")
         self.lib_filter.setClearButtonEnabled(True)
         self._search_field(self.lib_filter, 36)
-        self.lib_filter.textChanged.connect(lambda *_: self._lib_refresh())
+        debounce_text(self.lib_filter, self._lib_refresh, 200)
         rescan = QPushButton("Rescan")
         rescan.setToolTip("Look again for soundtracks saved on this computer")
         rescan.clicked.connect(lambda _c=False: self._st_scan_local())
@@ -547,11 +548,12 @@ class SoundtrackMixin:
             tile.opened.connect(lambda a=album: self._st_open_album(a))
             tile.played.connect(lambda a=album: self._st_open_album(a, play=True))
             tile.moreClicked.connect(lambda w, a=album, rs=[x.album() for x in remotes]: self._lib_menu(w, a, rs))
-            self.lib_grid.add_tile(tile)
+            self.lib_grid.add_tile(tile, flow=False)
             self._lib_widgets.append((e.art, tile))
             if e.art:
                 self._st_want_art(e.art)
                 tile.set_cover(self._st_art_cache.get(e.art))
+        self.lib_grid.reflow()
 
     def _lib_menu(self, anchor, album: st.Album, remotes: list[st.Album]) -> None:
         """A library tile's menu: play it, open it, take it out of the library."""
@@ -1369,11 +1371,12 @@ class SoundtrackMixin:
             tile.opened.connect(lambda a=album: self._st_open_album(a))
             tile.played.connect(lambda a=album: self._st_open_album(a, play=True))
             tile.moreClicked.connect(lambda w, a=album: self._lib_menu(w, a, []))
-            self.br_grid.add_tile(tile)
+            self.br_grid.add_tile(tile, flow=False)
             self._br_tiles.append((album.art, tile))
             if album.art:
                 self._st_want_art(album.art)
                 tile.set_cover(self._st_art_cache.get(album.art))
+        self.br_grid.reflow()
         self._br_shown += len(albums)
         self.br_empty.setVisible(not self._br_albums)
         self.br_more.setVisible(self._br_shown < len(self._br_albums))
@@ -2655,9 +2658,7 @@ class SoundtrackMixin:
         if data and pix.loadFromData(data):
             if max(pix.width(), pix.height()) > ART_PIXELS:
                 pix = pix.scaled(ART_PIXELS, ART_PIXELS, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            if len(self._st_art_cache) >= ART_CACHE_MAX:
-                self._st_art_cache.pop(next(iter(self._st_art_cache)))
-            self._st_art_cache[url] = pix
+            self._st_art_cache.put(url, pix, ART_CACHE_MAX)
             for row in self._st_rows:
                 if row.album is not None and row.album.art == url:
                     self._st_row_cover(row)
