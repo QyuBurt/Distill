@@ -2213,8 +2213,7 @@ class GamesMixin:
         self.gm_views.setCurrentIndex(0)
         if self.gm_store.revision != self._gm_rev_at_open:  # a favourite, a play or a new title changes the grid and the rail's counts
             self._gm_reload()
-            self._gm_scroll_list(self._gm_list_scroll)  # back to where the grid was
-        # (nothing was saved while the card was up: the grid underneath is exactly as it was left, scroll position and all)
+        self._gm_scroll_list(self._gm_list_scroll)
         if leaving is not None:
             self._gm_fly_to_poster(gid, *leaving)
 
@@ -2223,10 +2222,10 @@ class GamesMixin:
         return False  # the detail is a card over the blurred list: no cover flight
 
     def _gm_scroll_list(self, value: int) -> None:
-        """Move the grid's scroll bar, now and once more after it has been laid out (a rebuilt list starts at the top)."""
-        bar = (self.gm_table if self._gm_view == "list" else self.gm_list).verticalScrollBar()
-        bar.setValue(value)
-        QTimer.singleShot(0, lambda: bar.setValue(value))
+        """Restore the library's scroll position once pending item layout has updated the scrollbar range."""
+        view = self.gm_table if self._gm_view == "list" else self.gm_list
+        view.executeDelayedItemsLayout()
+        view.verticalScrollBar().setValue(value)
 
     def _gm_poster_box(self, gid: str) -> QRect | None:
         """Where this game's cover is in the grid, in the coordinates of the scroll area's viewport (where the flying picture lives); None when
@@ -2288,7 +2287,9 @@ class GamesMixin:
         self._gm_cancel_flight()
         leaving = None  # where this game's cover is in the grid, for it to glide up from
         if self.gm_views.currentIndex() == 0:
-            self._gm_list_scroll = (self.gm_table if self._gm_view == "list" else self.gm_list).verticalScrollBar().value()
+            view = self.gm_table if self._gm_view == "list" else self.gm_list
+            smooth_scroll(view).target = None  # stop the wheel glide from carrying on behind the card
+            self._gm_list_scroll = view.verticalScrollBar().value()
             self._gm_rev_at_open = self.gm_store.revision
             if self._gm_can_fly():
                 leaving = self._gm_poster_box(gid)
