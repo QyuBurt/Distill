@@ -20,7 +20,7 @@ from .emu_cards import SourceChip, clear_layout
 from .recomp_page import CELL_W, ID_ROLE, POSTER_H, POSTER_W, art_rect, rounded_pixmap, star_polygon
 from .assets import asset
 from .theme import AlignC, T
-from .widgets import accent_button, BackdropView, symbolize  # noqa: F401  (BackdropView lives in widgets.py now; the Recomp page uses it too)
+from .widgets import accent_button, BackdropView, SegmentedStrip, symbolize  # noqa: F401  (BackdropView lives in widgets.py now; the Recomp page uses it too)
 
 CELL_H = 322  # a poster, then the title and the system under it
 DOT = 20  # the select dot in a poster's top-left corner
@@ -1404,8 +1404,9 @@ class SelectionBar(QFrame):
         self.set_all_favourite(False)
         lay.addWidget(self.count)
         lay.addStretch(1)
-        for b in (self.all_btn, self.platform_btn, self.match_btn, self.fav_btn, self.remove_btn, self.close_btn):
-            lay.addWidget(b)
+        lay.addWidget(SegmentedStrip().add_all(self.all_btn, self.platform_btn, self.match_btn, self.fav_btn))
+        lay.addWidget(self.remove_btn)  # (apart: the destructive one stays quiet until it is pointed at)
+        lay.addWidget(self.close_btn)
         self._open = False
         self._page_on = False
         self._follow: Follow | None = None

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import sys
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .. import ripplemath
+from .. import ripplemath, segments
 from ..constants import APP_DIR
 from ..system import resolve_tool_path
 from . import fillmath, framemath, icons, motion
@@ -656,6 +657,82 @@ def symbolize(button: QPushButton, name: str, tip: str = "", width: int = 46, da
 
     T.bind(button, paint)
     return button
+
+
+SEGMENT_CSS = ("QPushButton[seg=\"first\"] { border-top-right-radius: 0px; border-bottom-right-radius: 0px; }"
+               "QPushButton[seg=\"middle\"] { border-radius: 0px; }"
+               "QPushButton[seg=\"last\"] { border-top-left-radius: 0px; border-bottom-left-radius: 0px; }")
+
+
+class SegmentedStrip(QWidget):
+    """Buttons that touch, as one control: only the two outer ends of the whole strip are rounded, the joins between buttons are square.
+
+    It manages itself. Buttons may come and go: `strip.set_shown(button, False)` (or `motion.set_visible(button, False, axis="width")`) folds a
+    button away over a moment and it fades, and whichever buttons are left, the first and the last are the ends. The new end gets its rounded
+    corner the moment its neighbour starts to fold, not when it has gone, and a button that is folding away keeps its own shape until it is
+    gone. Plain `setVisible` works too (the ends are found again, just without the fold). A strip with nothing left hides itself.
+
+    The look is one static style sheet on the strip keyed by a `seg` property, so the buttons' own style sheets and their theme-bound icons are
+    not touched. Give it buttons of one height; it overlaps their borders by a pixel so a join is a single line."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(-1)
+        self._lay = lay
+        self._items: list[QPushButton] = []
+        self._pending = False
+        self._seen: tuple | None = None  # what the last look found: asked again with nothing changed (a page refresh does), it does nothing
+        self.setStyleSheet(SEGMENT_CSS)
+
+    def add(self, button: QPushButton) -> QPushButton:
+        self._items.append(button)
+        self._lay.addWidget(button)
+        button.installEventFilter(self)
+        button._on_presence = self.restyle  # motion.set_visible calls this right after each request: the ends move as a fold starts
+        self._queue()
+        return button
+
+    def add_all(self, *buttons: QPushButton) -> "SegmentedStrip":
+        for b in buttons:
+            self.add(b)
+        return self
+
+    def set_shown(self, button: QPushButton, shown: bool, animate: bool = True) -> None:
+        """Show or hide one of the strip's buttons: it folds open or shut (see motion.set_visible) and the strip's ends follow."""
+        if shown and not self.isVisibleTo(self.window()) and button in self._items:
+            self.setVisible(True)  # (a strip with nothing in it is hidden: it has to be there for the button to open into)
+        motion.set_visible(button, shown, axis="width", animate=animate)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
+            self._queue()
+        return False
+
+    def _queue(self) -> None:
+        if not self._pending:  # (several buttons change in one redraw: look once, after all of them)
+            self._pending = True
+            QTimer.singleShot(0, self.restyle)
+
+    def restyle(self) -> None:
+        self._pending = False
+        goal = [motion.goal(b, self) for b in self._items]
+        showing = [b.isVisibleTo(self) for b in self._items]
+        if (seen := (tuple(goal), tuple(showing))) == self._seen:
+            return
+        self._seen = seen
+        for button, role in zip(self._items, segments.roles(goal, showing)):
+            if role == segments.KEEP:  # folding away: it keeps the shape it has until it is gone
+                continue
+            seg = "" if role in (segments.ONLY, segments.HIDDEN) else role
+            if (button.property("seg") or "") != seg:
+                button.setProperty("seg", seg)
+                style = button.style()
+                style.unpolish(button)
+                style.polish(button)
+                button.update()
+        self.setVisible(segments.strip_shown(goal, showing))
 
 
 class Card(QFrame):
@@ -2463,7 +2540,7 @@ class _ModalOverlay(QWidget):
     closeRequested = Signal()
     stepRequested = Signal(int)  # -1: the previous card, +1: the next
     SLIDE_MS = 280
-    suppresses_tooltips = True  # read by TooltipWrapper: no hover tooltips on the card or its chevrons
+    suppresses_tooltips = True  # read by TooltipWrapper: no hover tooltips on the dim area or the chevrons; the card inside keeps its own (see keeps_tooltips)
 
     def __init__(self, parent: QWidget, detail: QWidget):
         super().__init__(parent)
@@ -2471,6 +2548,9 @@ class _ModalOverlay(QWidget):
         self._k = 1.0
         self.card = QFrame(self)
         self.card.setObjectName("modalCard")
+        self._quiet_until = 0.0
+        self.card.keeps_tooltips = True  # the card's icon buttons have no words: their tooltip is their label, so it must show
+        self.card.tooltips_paused = lambda: time.monotonic() < self._quiet_until  # ...except for a moment after stepping (tooltips.tooltips_blocked)
         T.bind_css(self.card, lambda: f"QFrame#modalCard {{ background: {T.bg.name()}; border: 1px solid {T.card_border.name()}; border-radius: 16px; }}")
         lay = QVBoxLayout(self.card)
         lay.setContentsMargins(1, 1, 1, 1)  # just the card's border: the page's art runs right to the edge
@@ -2503,8 +2583,14 @@ class _ModalOverlay(QWidget):
             button.setVisible(on and self.isVisible())
         self._place()
 
+    def _quiet(self) -> None:
+        """No hover tooltips inside the card until the swipe has finished and a moment more: a new game slides in under a resting pointer."""
+        self._quiet_until = time.monotonic() + (self.SLIDE_MS + 400) / 1000
+        QToolTip.hideText()
+
     def _step(self, direction: int) -> None:
         if self._stepping:
+            self._quiet()
             self.stepRequested.emit(direction)
 
     def _finish_swipe(self) -> None:
@@ -2519,7 +2605,7 @@ class _ModalOverlay(QWidget):
         """Run `change` (which fills the card with the other game) as a swipe: the card as it was slides away to the left (direction +1, the
         next card) or right (-1) while the new one comes in from the opposite side."""
         self._finish_swipe()
-        QToolTip.hideText()
+        self._quiet()
         w, h = self.card.width(), self.card.height()
         if not (motion.on() and self.isVisible() and w > 40 and h > 40):
             change()

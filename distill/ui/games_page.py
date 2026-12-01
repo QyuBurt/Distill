@@ -33,13 +33,13 @@ from ..models import fmt_size
 from ..organize import find_library
 from . import flight, icons, motion, msgbox, shimmermath
 from .games_dialog import ClickLabel, EditGameDialog, ImagePreview, LibrariesDialog, PlatformSetupDialog, RetroAchievementsDialog, StatsDialog
-from .emu_cards import LAUNCHBOX_COLOUR, FactList, SourceChip, chip_css, clear_layout, pill_css, section_header, tint, TwoColumn
+from .emu_cards import LAUNCHBOX_COLOUR, FactList, SourceChip, chip_css, clear_layout, pill_css, section_header, TwoColumn
 from .motion import smooth_scroll
 from .nav import PAGE_INFO
 from ..artqueue import ArtQueue
 from .recomp_page import ART_CACHE_MAX, DETAIL_H, DETAIL_W, ID_ROLE, CoverFrame, cover_pixmap, rounded_pixmap
 from .theme import T
-from .widgets import accent_button, Card, detail_shell, ModalStack, hint, symbolize
+from .widgets import accent_button, Card, detail_shell, ModalStack, SegmentedStrip, hint, symbolize
 from .games_health_dialog import LibraryHealthDialog
 from .games_rename_dialog import RenameFromDatDialog
 from .games_manual_dialog import ManualPickerDialog
@@ -248,8 +248,7 @@ class GamesMixin:
         self.gm_folder_btn.setToolTip("The folders that hold your games: add more, or take one off the list.")
         self.gm_folder_btn.clicked.connect(self._gm_libraries)
         symbolize(self.gm_folder_btn, "folder-open", "Libraries: " + self.gm_folder_btn.toolTip())
-        actions.addWidget(self.gm_folder_btn)
-        actions.addWidget(self.gm_scan_btn)
+        actions.addWidget(SegmentedStrip().add_all(self.gm_folder_btn, self.gm_scan_btn))
         tools.addLayout(actions)
         lay.addWidget(self.gm_tools)
         self.gm_status = hint("", live=True)
@@ -481,25 +480,14 @@ class GamesMixin:
         for w in (self.gmd_play, self.gmd_continue):
             row.addWidget(w)
         row.addStretch(1)
-        extras = QHBoxLayout()  # soundtrack and manual side by side, then favourite and edit, then the folder
-        extras.setSpacing(4)
-        extras.addWidget(self.gmd_sound)
-        extras.addWidget(self.gmd_manual)
-        extras.addWidget(self.gmd_saves)
-        row.addLayout(extras)
+        row.addWidget(SegmentedStrip().add_all(self.gmd_sound, self.gmd_manual, self.gmd_saves))  # soundtrack, manual and saves: one joined control
         row.addSpacing(6)
         divider = QFrame()
         divider.setFixedSize(1, 24)
         T.bind_css(divider, lambda: f"background: {T.card_border.name()}; border: none;")
         row.addWidget(divider, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addSpacing(6)
-        marks = QHBoxLayout()
-        marks.setSpacing(4)
-        marks.addWidget(self.gmd_fav)
-        marks.addWidget(self.gmd_edit)
-        row.addLayout(marks)
-        row.addSpacing(4)
-        row.addWidget(self.gmd_folder)
+        row.addWidget(SegmentedStrip().add_all(self.gmd_fav, self.gmd_edit, self.gmd_folder))  # favourite, edit and the folder: another
         hero.add(row)
         self.gmd_warn = QLabel()
         self.gmd_warn.setWordWrap(True)

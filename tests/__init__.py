@@ -64,3 +64,61 @@ def isolate_app_folder() -> Path:
 
 
 SANDBOX = isolate_app_folder()
+
+
+# --- open library databases ----------------------------------------------------------------------------------------
+# A GameStore keeps one connection open (WAL mode). Linux lets a test delete the folder under it; Windows refuses
+# ("being used by another process"), which turned every test that makes a throw-away store into an error. So every
+# store made during the run is remembered, and closed just before its folder is removed or the test's cleanups run.
+# (A closed store opens itself again if it is used afterwards, so this never changes what a test sees.)
+import threading  # noqa: E402
+import unittest  # noqa: E402
+import weakref  # noqa: E402
+
+_open_stores: "weakref.WeakSet" = weakref.WeakSet()
+_open_stores_lock = threading.Lock()
+
+
+def close_stores(under: Path | str | None = None) -> None:
+    """Close the open game stores - only those whose file is inside `under`, or all of them."""
+    with _open_stores_lock:
+        stores = list(_open_stores)
+    base = Path(under).resolve() if under is not None else None
+    for store in stores:
+        try:
+            if base is None or base in Path(store.path).resolve().parents:
+                store.close()
+        except Exception:  # (a store that can't be closed must not hide the test's own result)
+            pass
+
+
+def _install_store_closing() -> None:
+    from distill import games
+
+    original_init = games.GameStore.__init__
+
+    def __init__(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        with _open_stores_lock:
+            _open_stores.add(self)
+
+    games.GameStore.__init__ = __init__
+
+    original_cleanup = tempfile.TemporaryDirectory.cleanup
+
+    def cleanup(self):
+        close_stores(self.name)
+        original_cleanup(self)
+
+    tempfile.TemporaryDirectory.cleanup = cleanup
+
+    original_do_cleanups = unittest.TestCase.doCleanups
+
+    def doCleanups(self):
+        close_stores()
+        return original_do_cleanups(self)
+
+    unittest.TestCase.doCleanups = doCleanups
+
+
+_install_store_closing()

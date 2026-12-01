@@ -27,7 +27,7 @@ from .fork_dialog import AddForkDialog
 from .retroarch_cores import CoresMixin
 from .ryujinx_ldn import LdnMixin
 from .theme import T
-from .widgets import accent_button, Card, detail_shell, ModalStack, hint, symbolize
+from .widgets import accent_button, Card, detail_shell, ModalStack, SegmentedStrip, hint, symbolize
 
 FILTERS = ("All emulators", "Installed", "Updates available", "Not installed", "For my library")
 TILES = (("installed", "installed", 1), ("updates", "updates available", 2), ("library", "match your library", 4))  # key, caption, filter it applies
@@ -144,8 +144,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         symbolize(self.em_scan_btn, "search", "Find installed: " + self.em_scan_btn.toolTip())
         folder.addWidget(label)
         folder.addWidget(self.em_root_edit, 1)
-        folder.addWidget(self.em_root_btn)
-        folder.addWidget(self.em_scan_btn)
+        folder.addWidget(SegmentedStrip().add_all(self.em_root_btn, self.em_scan_btn))
         folder_card.add(folder)
         lay.addWidget(folder_card)
         top = QHBoxLayout()
@@ -280,8 +279,8 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         symbolize(self.emd_folder, "folder-open", "Open folder")
         for w in (self.emd_remove, self.emd_unfork):
             w.setStyleSheet(danger)  # only the hover is red: the destructive buttons sit apart and stay quiet until pointed at
-        for w in (self.emd_main, self.emd_launch, self.emd_folder, self.emd_locate):
-            row.addWidget(w)
+        row.addWidget(self.emd_main)
+        row.addWidget(SegmentedStrip().add_all(self.emd_launch, self.emd_folder, self.emd_locate))  # one joined control; the ends round themselves
         row.addStretch(1)
         row.addWidget(self.emd_remove)
         row.addWidget(self.emd_unfork)

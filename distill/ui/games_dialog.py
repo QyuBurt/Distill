@@ -869,7 +869,7 @@ class LibrariesDialog(FramelessDialog):
         """The small heading over a group of cards: 'FOLDERS  ·  2', 'SOURCES  ·  1'."""
         label = QLabel(f"{title.upper()}  ·  {count}")
         label.setContentsMargins(4, 8, 0, 0)
-        T.bind_css(label, lambda: f"color: {T.fg3.name()}; background: transparent; font-size: 8.5pt; font-weight: 700;")
+        T.bind_css(label, lambda: f"color: {T.fg3.name()}; background: transparent; font-size: 9pt; font-weight: 700;")
         return label
 
     def _source_state(self, source: src.Source, count: int) -> tuple[str, str, str]:
@@ -946,7 +946,7 @@ class LibrariesDialog(FramelessDialog):
         T.bind_css(number, lambda: f"color: {T.title.name()}; font-weight: 700; font-size: 15pt; background: transparent;")
         caption = QLabel("game" if count == 1 else "games" if read else "not read")
         caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        T.bind_css(caption, lambda: f"color: {T.fg3.name()}; font-size: 8.5pt; background: transparent;")
+        T.bind_css(caption, lambda: f"color: {T.fg3.name()}; font-size: 9pt; background: transparent;")
         stat.addWidget(number)
         stat.addWidget(caption)
         holder = QWidget()

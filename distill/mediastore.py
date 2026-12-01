@@ -20,6 +20,19 @@ from pathlib import Path
 from .constants import APP_DIR
 from .soundtracks import Album, LOCAL_SOURCE, split_detail, Track  # noqa: F401  (split_detail is re-exported)
 
+
+_last_tick = [0.0]
+_tick_lock = threading.Lock()
+
+
+def _use_time() -> float:
+    """time.time(), but never the same twice: Windows' clock ticks about every 15 ms, and least-recently-used ordering needs every use to differ."""
+    with _tick_lock:
+        now = max(time.time(), _last_tick[0] + 1e-6)
+        _last_tick[0] = now
+        return now
+
+
 DB_FILE = APP_DIR / "distill_media.db"
 SCHEMA_VERSION = 1
 
@@ -260,7 +273,7 @@ class MediaStore:
         if size > limit:
             return False
         album_id = self.upsert_album(album, len(tracks))
-        now = time.time()
+        now = _use_time()
         with self._lock:
             self.db.execute("INSERT INTO snapshots (album, body, size, saved_at, used_at) VALUES (?, ?, ?, ?, ?) "
                             "ON CONFLICT(album) DO UPDATE SET body = excluded.body, size = excluded.size, "
@@ -278,7 +291,7 @@ class MediaStore:
             row = self.db.execute("SELECT body, saved_at FROM snapshots WHERE album = ?", (album_id,)).fetchone()
             if row is None or (max_age_days is not None and time.time() - row["saved_at"] > max_age_days * 86400):
                 return None
-            self.db.execute("UPDATE snapshots SET used_at = ? WHERE album = ?", (time.time(), album_id))
+            self.db.execute("UPDATE snapshots SET used_at = ? WHERE album = ?", (_use_time(), album_id))
             self.db.commit()
         try:
             return [Track(**d) for d in json.loads(row["body"])]
@@ -526,7 +539,7 @@ class MediaStore:
                 self.db.execute("DELETE FROM audio_cache WHERE key = ?", (key,))
                 self.db.commit()
                 return None
-            self.db.execute("UPDATE audio_cache SET used_at = ? WHERE key = ?", (time.time(), key))
+            self.db.execute("UPDATE audio_cache SET used_at = ? WHERE key = ?", (_use_time(), key))
             self.db.commit()
         return path
 
@@ -543,7 +556,7 @@ class MediaStore:
         with self._lock:
             self.db.execute("INSERT INTO audio_cache (key, file, size, used_at) VALUES (?, ?, ?, ?) "
                             "ON CONFLICT(key) DO UPDATE SET file = excluded.file, size = excluded.size, used_at = excluded.used_at",
-                            (key, name, len(data), time.time()))
+                            (key, name, len(data), _use_time()))
             self.db.commit()
         self.trim_audio_cache(keep=key)
         return path

@@ -1034,6 +1034,9 @@ _RESOLVE_LOCK = threading.Lock()
 def resolve_url(url: str, prefer: str = "best") -> str:
     """The address a track really streams or downloads from. Anything that is not a khinsider track page is
     already one. Raises LinkError when the page has no file on it."""
+    if url.startswith("ytstream:"):  # a YouTube track: yt-dlp finds its audio address
+        from . import ytmusic
+        return ytmusic.stream_url(url)
     if not is_khinsider_page(url):
         return url
     key = (url, prefer)
@@ -1570,11 +1573,47 @@ def files_for(game: str, album: Album, providers=DEFAULT_PROVIDERS, prefer: str 
         provider: Provider = LinkProvider()
     elif album.provider == LOCAL_SOURCE:
         provider = LocalProvider()  # type: ignore[assignment]
+    elif album.provider == "youtube":
+        from . import ytmusic
+        provider = ytmusic.YouTubeProvider()  # type: ignore[assignment]
     else:
         provider = next((p for p in providers if p.name == album.provider), None)  # type: ignore[assignment]
         if provider is None:
             raise LinkError(f"No source called {album.provider}")
     return layout(game, provider.tracks(album, prefer), folder)
+
+
+def search_providers() -> tuple[Provider, ...]:
+    """What the Media page's search asks: the download sources, plus YouTube (fast to search, for streaming) when
+    yt-dlp is installed. YouTube albums are saved from the download sources, never from YouTube."""
+    from . import ytmusic
+    return (ytmusic.YouTubeProvider(), *DEFAULT_PROVIDERS) if ytmusic.available() else DEFAULT_PROVIDERS
+
+
+def _title_key(text: str) -> str:
+    return " ".join(_words(tidy_title(text)[1]))
+
+
+def download_fallback(game: str, album_title: str, prefer: str = "best",
+                      only: list[str] | None = None) -> tuple[Album, list[RemoteFile]] | None:
+    """A YouTube album cannot be saved from YouTube: the best khinsider (then archive.org) match for the same title,
+    laid out for `game`. `only` keeps just the tracks with those titles (None: all). None when nothing matches."""
+    for provider in (KHInsiderProvider(), ArchiveOrgProvider()):
+        try:
+            hits = [a for a in provider.search(album_title) if a.score >= MATCH_MIN]
+        except LinkError:
+            continue
+        for album in hits[:VERIFY_TOP]:
+            try:
+                tracks = provider.tracks(album, prefer)
+            except LinkError:
+                continue
+            if only is not None:
+                wanted = {_title_key(t) for t in only}
+                tracks = [t for t in tracks if _title_key(t.title) in wanted]
+            if tracks:
+                return album, layout(game, tracks)
+    return None
 
 
 def archive_fallback(game: str, album_title: str, prefer: str = "best") -> tuple[Album, list[RemoteFile]] | None:

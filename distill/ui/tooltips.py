@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import QAbstractItemView, QToolTip, QWidget
 
-from ..tooltips import looks_like_html, tooltip_html
+from ..tooltips import looks_like_html, tooltip_html, tooltips_blocked
 
 
 class TooltipWrapper(QObject):
@@ -14,12 +14,9 @@ class TooltipWrapper(QObject):
     def eventFilter(self, obj, event) -> bool:
         if event.type() != QEvent.Type.ToolTip or not isinstance(obj, QWidget):
             return False
-        w = obj
-        while w is not None:  # no hover tooltips inside a modal card: they pop up under the pointer while it steps between games
-            if getattr(w, "suppresses_tooltips", False):
-                QToolTip.hideText()
-                return True
-            w = w.parentWidget()
+        if tooltips_blocked(obj):  # not on the overlay's dim area and chevrons, nor inside the card for a moment after stepping to another game
+            QToolTip.hideText()
+            return True
         view = obj.parentWidget()
         if isinstance(view, QAbstractItemView) and obj is view.viewport():
             index = view.indexAt(event.pos())

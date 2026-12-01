@@ -23,7 +23,7 @@ from .. import recompcard as cc
 from . import icons, motion
 from .emu_cards import clear_layout, pill_css
 from .theme import T
-from .widgets import accent_button, symbolize
+from .widgets import accent_button, SegmentedStrip, symbolize
 
 POSTER = QSize(92, 130)  # the game's cover, 7:10 like the grid's posters
 
@@ -109,8 +109,7 @@ class GameCard(QFrame):
         self.show_file.setMinimumHeight(34)
         self.show_file.clicked.connect(self.showRequested)
         symbolize(self.show_file, "folder-open", "Show the game's file in its folder", width=36)
-        head.addWidget(self.swap)
-        head.addWidget(self.show_file)
+        head.addWidget(SegmentedStrip().add_all(self.swap, self.show_file))  # (Show game file folds in and out; the strip follows)
         col.addLayout(head)
 
         self.title = QLabel()

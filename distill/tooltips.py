@@ -19,6 +19,23 @@ def wrap_tooltip(text: str, width: int = TOOLTIP_WIDTH) -> str:
     return "\n".join(lines)
 
 
+def tooltips_blocked(widget) -> bool:
+    """Is a hover tooltip not to be shown for this widget? Walks up through parentWidget(). A widget that sets `suppresses_tooltips` blocks
+    everything inside it (the dimmed area and the chevrons of the detail overlay), except what is inside a widget that sets
+    `keeps_tooltips` (the detail card itself: its icon buttons have no words, their tooltip is their only label). A keeper can say
+    `tooltips_paused()` for a moment, which blocks again (just after stepping to another card, so a tooltip does not pop up under a pointer
+    that never moved)."""
+    w = widget
+    while w is not None:
+        if getattr(w, "keeps_tooltips", False):
+            paused = getattr(w, "tooltips_paused", None)
+            return bool(paused()) if callable(paused) else False
+        if getattr(w, "suppresses_tooltips", False):
+            return True
+        w = w.parentWidget()
+    return False
+
+
 def looks_like_html(text: str) -> bool:
     """A tooltip that is deliberately rich text (Qt wraps those itself)."""
     return text.lstrip().lower().startswith(("<html", "<p>", "<p ", "<b>", "<i>", "<br", "<div", "<table", "<qt"))

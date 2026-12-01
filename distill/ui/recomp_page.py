@@ -41,7 +41,7 @@ from .posterart import paint_placeholder, placeholder_pixmap
 from .recomp_group import GroupPicker
 from .source_dialog import SourceDialog
 from .uninstall_dialog import Entry, RemoveError, UninstallDialog
-from .widgets import accent_button, AnimRadio, BackdropView, Card, detail_shell, ModalStack, hint, symbolize
+from .widgets import accent_button, AnimRadio, BackdropView, Card, detail_shell, ModalStack, SegmentedStrip, hint, symbolize
 
 POSTER_W, POSTER_H = 176, 250  # the cover, 7:10
 CELL_W, CELL_H = 196, 346
@@ -50,8 +50,6 @@ POSTER_CARD = QSize(92, 130)  # the cover on the Game card
 ID_ROLE, STATE_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
 ART_CACHE_MAX = 400
 PIN_BOX = 26  # the round pin badge on a poster
-PAIR_LEFT = "QPushButton { padding: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }"  # the pin and the branch button are one joined pair
-PAIR_RIGHT = "QPushButton { padding: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }"
 ART_WORKERS = 6  # posters fetched at once, only for what is on screen; a rate-limit answer from SteamGridDB is waited out, never taken for a miss
 
 
@@ -426,10 +424,6 @@ class RecompMixin:
         self._rc_art_q = ArtQueue(lambda r, key, token: rc.fetch_cover(r, token, False, key),
                                   lambda r, found: self.ui_q.put(("recomp_art", r.id, found)),
                                   workers=ART_WORKERS, busy=rc.SgdbBusy, on_busy=lambda r: self._rc_art_tried.discard(r.id))  # rate-limited: ask again next time it is drawn
-        self._rc_card_tried: set[str] = set()  # library games whose front cover the Game card has asked for this session
-        self._rc_card_q = ArtQueue(lambda g, key: library_games.fetch_cover(g, key),  # the Games library's own cover lookup, so the poster is kept for both pages
-                                   self._rc_card_cover_found, workers=2, busy=rc.SgdbBusy,
-                                   on_busy=lambda g: self._rc_card_tried.discard(g.id))  # rate-limited: ask again next time the card is drawn
         self._rc_busy: dict[str, threading.Event] = {}  # installs in progress (the Event cancels)
         self._rc_inspected: dict[str, tuple[float, list, list, list]] = {}  # rid -> (when, READMEs, their game lines, game files in its folder)
         self._rc_copying: dict[str, threading.Event] = {}  # "Make copy" / "Add update" runs in progress (the Event stops them)
@@ -732,7 +726,7 @@ class RecompMixin:
         self.rcd_bookmark.setAccessibleName("Bookmark")
         self.rcd_bookmark.setFixedSize(46, 40)
         self.rcd_bookmark.setIconSize(QSize(32, 32))  # (room for the pin to rise and for the ripple while it moves)
-        self.rcd_bookmark.setStyleSheet(PAIR_LEFT)
+        self.rcd_bookmark.setStyleSheet("padding: 0;")  # (the strip below squares its joins and rounds its ends)
         self.rcd_bookmark.setProperty("bookmarked", False)
         T.bind(self.rcd_bookmark, self._rc_paint_bookmark)
         self.rcd_bookmark.clicked.connect(lambda: self._rc_toggle_bookmark(self._rc_current))
@@ -773,18 +767,15 @@ class RecompMixin:
         symbolize(self.rcd_edit, "edit", "Edit this project: its name, game, which download to pick, or its repository.")
         symbolize(self.rcd_unlist, "close", "Take this project off your own list. An installed copy has to be uninstalled first.")
         symbolize(self.rcd_remove, "trash", "Delete this install.")
-        self.rcd_source.setStyleSheet(PAIR_RIGHT)  # (symbolize set its own; the pin and the branch are one joined pair)
         self.rcd_locate.setStyleSheet("QPushButton { padding: 0; } QPushButton::menu-indicator { image: none; width: 0px; }")
         T.bind_css(self.rcd_setup, lambda: f"QPushButton {{ padding: 0; }} QPushButton:checked {{ background: {tint(T.ok, 40)}; border-color: {T.ok.name()}; }}")
         T.bind_css(self.rcd_remove, lambda: f"QPushButton {{ padding: 0; }} QPushButton:hover {{ background: {T.btn_danger[0].name()}; border-color: {T.btn_danger[1].name()}; }}")  # only the hover is red: it sits apart and stays quiet until pointed at
-        pair = QWidget()  # the pin and the branch side by side, one joined button
-        pair_lay = QHBoxLayout(pair)
-        pair_lay.setContentsMargins(0, 0, 0, 0)
-        pair_lay.setSpacing(-1)  # (their edges overlap by a pixel, so the join is one line)
-        pair_lay.addWidget(self.rcd_bookmark)
-        pair_lay.addWidget(self.rcd_source)
-        for w in (self.rcd_main, self.rcd_play, pair, self.rcd_locate, self.rcd_more, self.rcd_rollback, self.rcd_setup, self.rcd_readme, self.rcd_edit):
-            row.addWidget(w)
+        self.rcd_strip = SegmentedStrip()  # the icon buttons as one joined control: only its two ends are rounded, whichever of them are showing
+        for w in (self.rcd_play, self.rcd_bookmark, self.rcd_source, self.rcd_locate, self.rcd_more, self.rcd_rollback, self.rcd_setup, self.rcd_readme,
+                  self.rcd_edit):
+            self.rcd_strip.add(w)
+        row.addWidget(self.rcd_main)
+        row.addWidget(self.rcd_strip)
         row.addStretch(1)
         row.addWidget(self.rcd_unlist)
         row.addWidget(self.rcd_remove)
@@ -2059,26 +2050,8 @@ class RecompMixin:
                     path = None
             shown = cover_pixmap(path, POSTER_CARD.width(), POSTER_CARD.height(), dpr)
             pix = rounded_pixmap(shown if shown is not None else placeholder_pixmap(title, POSTER_CARD.width(), POSTER_CARD.height(), dpr), 10)
-            self._rc_card_art[key] = pix  # (the letters stand in until a cover arrives; then this entry is dropped and drawn again)
-            if shown is None and game is not None:
-                self._rc_card_look_up(game)
+            self._rc_card_art[key] = pix
         return pix
-
-    def _rc_card_look_up(self, game) -> None:
-        """The matched game has no front cover yet: look for one in the background with the Games library's own lookup (LaunchBox, SteamGridDB
-        with the player's key, then the other art sources). It is kept as the game's poster, so the Games page shows it too. A cover the player
-        removed is never looked for, and each game is asked about once a session."""
-        key = self.rc_store.sgdb_key()
-        if game.id in self._rc_card_tried or rc.cover_settled(library_games.shim(game), key):
-            return
-        self._rc_card_tried.add(game.id)
-        self._rc_card_q.add(game, key)
-
-    def _rc_card_cover_found(self, game, found) -> None:
-        """(Worker thread.) Hand the answer to the window. The Games grid is told as well, so it shows the same poster."""
-        self.ui_q.put(("recomp_cardart", game.id, found))
-        if found is not None:
-            self.ui_q.put(("games_art", game.id, found))
 
     def _rc_paint_card(self, r: rc.Recomp, inst, own, held: list, addon_game, addons: list, addon_notes: list, animate: bool = False) -> None:
         """Fill in the Game card from what the library check found, what is downloading or copying, and what is in the project's folder."""
@@ -2531,13 +2504,6 @@ class RecompMixin:
             self._rc_banner_busy.discard(key)
             if path and key == self._rc_banner_key and self._rc_current:  # only for the game whose page is open
                 self._rc_set_banner(QPixmap(path), True)
-            return
-        if name == "recomp_cardart":
-            if ev[2] is not None:  # the card's cover arrived: draw the card again with it
-                self._rc_card_art.pop(ev[1], None)
-                own = self._rc_owned.get(self._rc_current)
-                if self._rc_current and own is not None and own.game_id == ev[1]:
-                    self._rc_refresh_detail()
             return
         if name == "recomp_art":
             self._rc_set_art(ev[1], ev[2])

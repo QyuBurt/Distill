@@ -501,6 +501,16 @@ def _on_screen(widget: QWidget) -> bool:
     return on() and parent is not None and parent.isVisible() and widget.window().isVisible()
 
 
+def goal(widget: QWidget, ancestor: QWidget | None = None) -> bool:
+    """Is `widget` shown, or - while it is folding open or closed - on its way to being? (`isVisibleTo` still says yes for a button that has just
+    started to fold away, and yes already for one that has only just started to open: this says where it is heading.) `ancestor` is what it is
+    judged against (default: its window)."""
+    presence = getattr(widget, "_presence", None)
+    if presence is not None and presence.anim.state() == QVariantAnimation.State.Running:
+        return presence.goal
+    return widget.isVisibleTo(ancestor if ancestor is not None else widget.window())
+
+
 def set_visible(widget: QWidget, shown: bool, *, axis: str = "height", animate: bool = True, duration: int = 200,
                 fade: bool = True) -> None:
     """Show or hide `widget` so the space opens or closes and it fades, rather than popping in and out.
@@ -510,7 +520,16 @@ def set_visible(widget: QWidget, shown: bool, *, axis: str = "height", animate: 
     when motion is reduced, when the widget's page is not on screen, or with animate=False - pass that when the
     thing being shown has just been swapped for another, so the change isn't mistaken for an event. fade=False folds
     without the opacity effect (for many widgets at once, where an effect on each would cost more than it gives).
-    (`slide` folds without fading and `fade` fades without moving the layout; this does both.)"""
+    (`slide` folds without fading and `fade` fades without moving the layout; this does both.)
+
+    A widget can carry `_on_presence`, a function called right after every request (a joined button strip uses it to give the new end its
+    rounded corner the moment a neighbour starts to fold, instead of when it has finished)."""
+    _set_visible(widget, shown, axis, animate, duration, fade)
+    if (notify := getattr(widget, "_on_presence", None)) is not None:
+        notify()
+
+
+def _set_visible(widget: QWidget, shown: bool, axis: str, animate: bool, duration: int, fade: bool) -> None:
     presence = getattr(widget, "_presence", None)
     if presence is None:
         if widget.isVisibleTo(widget.window()) == shown:

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QSize, QTimer, Qt, QUrl
-from PySide6.QtGui import QBrush, QDesktopServices, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QPushButton,
@@ -33,7 +33,7 @@ from ..downloads import DownloadRunner, http_open, LinkError, RemoteFile
 from ..models import fmt_size, plural
 from ..mediaqueue import QueueItem, REPEAT_ALL, REPEAT_OFF, REPEAT_ONE
 from ..mediastore import MB
-from .albumview import AlbumGrid, AlbumTile, AlbumView, clock, EmptyState, FIRST_SHOWN, HomeStrip, QueueBody, QueueRow, TrackInfo
+from .albumview import AlbumGrid, AlbumTile, AlbumView, clock, EmptyState, HomeStrip, QueueBody, QueueRow, TrackInfo
 from .assets import asset
 from .sourcechips import has_chip, source_chip
 from .tabs import MediaTabs
@@ -41,7 +41,7 @@ from .emu_cards import hairline
 from .state import LABEL_W
 from .theme import T
 from . import flight, icons, motion, msgbox, scratchmath
-from .widgets import accent_button, AnimCheckBox, Card, hint, PathRow, StageSwitch, SwitchToggle, symbolize
+from .widgets import accent_button, AnimCheckBox, Card, hint, PathRow, SegmentedStrip, StageSwitch, SwitchToggle, symbolize
 
 ART_CACHE_MAX = 64  # covers kept in memory
 ART_MAX_BYTES = st.COVER_MAX_BYTES
@@ -62,7 +62,7 @@ CACHE_MAX_FILE = 200 * MB  # one streamed track bigger than this is never cached
 LIBRARY_SORTS = (("Date added", "added"), ("Title", "title"), ("Last played", "played"), ("Platform", "platform"),
                  ("Year", "year"), ("Most played", "plays"))
 
-PROVIDER_NAMES = {"khinsider": "KHInsider", "archive.org": "archive.org", st.LOCAL_SOURCE: "On this computer"}  # as a person reads them
+PROVIDER_NAMES = {"youtube": "YouTube", "khinsider": "KHInsider", "archive.org": "archive.org", st.LOCAL_SOURCE: "On this computer"}  # as a person reads them
 
 
 def provider_name(provider: str) -> str:
@@ -1020,8 +1020,8 @@ class SoundtrackMixin:
         self.pl_export.setToolTip("Save this list as an .m3u8 playlist other players can open")
         self.pl_export.clicked.connect(self._pl_export)
         symbolize(self.pl_export, "save", "Export this list as an .m3u8 playlist other players can open")
-        for w in (self.pl_pick, self.pl_new, self.pl_rename, self.pl_delete, self.pl_export):
-            bar.addWidget(w)
+        bar.addWidget(self.pl_pick)
+        bar.addWidget(SegmentedStrip().add_all(self.pl_new, self.pl_rename, self.pl_delete, self.pl_export))  # one joined control
         bar.addStretch(1)
         bar.addWidget(self.pl_shuffle)
         bar.addWidget(self.pl_play)
@@ -1717,7 +1717,7 @@ class SoundtrackMixin:
             threading.Thread(target=self._st_list_worker, args=(token, 0, res.albums[:SHOWN_ALBUMS], query, prefer),
                              daemon=True).start()
         try:
-            st.find_albums([st.GameRequest(query)], on_result=found, should_stop=lambda: token != self._st_token,
+            st.find_albums([st.GameRequest(query)], providers=st.search_providers(), on_result=found, should_stop=lambda: token != self._st_token,
                            use_cache=not fresh)
         finally:
             self.ui_q.put(("st_searched", token))
@@ -2082,7 +2082,7 @@ class SoundtrackMixin:
             self.st_status.setText("Already saved on this computer." if on_disk else
                                    "Nothing to save: those albums have no tracks listed yet.")
             return
-        if not resolved and any(st.is_khinsider_page(f.url) for _r, fs in entries for f in fs):
+        if not resolved and any(st.is_khinsider_page(f.url) or f.url.startswith("ytstream:") for _r, fs in entries for f in fs):
             self._st_resolve_token += 1
             token = self._st_resolve_token
             self._st_pending[token] = (entries, batch, other_folder)
@@ -2202,6 +2202,11 @@ class SoundtrackMixin:
     def _st_resolve_worker(self, token: int, jobs: list, prefer: str) -> None:  # worker thread
         out = []
         for i, game, album, files, whole in jobs:
+            if album.provider == "youtube":  # streamed from YouTube, saved from khinsider / archive.org
+                fb = st.download_fallback(game, album.title, prefer, None if whole else [f.name.rsplit("/", 1)[-1].rsplit(".", 1)[0] for f in files])
+                out.append((i, fb[1] if fb else [], f"Saved from {provider_name(fb[0].provider)} instead" if fb
+                            else "no matching khinsider or archive.org album to save from"))
+                continue
             new, problems = st.resolve_files(files, prefer)
             note = ""
             if len(new) < len(files):
@@ -2561,7 +2566,7 @@ class SoundtrackMixin:
         if (cached := self.media_store.cache_path(self._st_cache_key)) is not None:  # streamed before: play from disk
             self._st_start_stream(str(cached), local=True)
             return
-        if st.is_khinsider_page(url):  # the file address is on the track's page: look it up, then stream
+        if st.is_khinsider_page(url) or url.startswith("ytstream:"):  # the file address is looked up first, then streamed
             threading.Thread(target=self._st_stream_worker, args=(token, index, url, prefer), daemon=True).start()
         else:
             self._st_start_stream(url)
@@ -2572,7 +2577,7 @@ class SoundtrackMixin:
         if nxt < 0:
             return
         url = self.pq.items[nxt].url
-        if st.is_khinsider_page(url):
+        if st.is_khinsider_page(url) or url.startswith("ytstream:"):
             prefer = self.st_quality.currentData()
             threading.Thread(target=lambda: self._st_safe_resolve(url, prefer), daemon=True).start()
 
