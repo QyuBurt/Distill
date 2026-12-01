@@ -1,11 +1,12 @@
 """motion.set_visible: the space opens and closes and the widget fades, and every limit comes back exactly.
 
-Skipped when PySide6 isn't installed. Animations are stepped by hand (setCurrentTime) so nothing waits on a clock."""
+Skipped when PySide6 isn't installed. Animations are stepped by hand so tests do not wait on a clock."""
 from __future__ import annotations
 
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 
 try:
     import PySide6  # noqa: F401
@@ -217,6 +218,77 @@ class SlideTests(unittest.TestCase):
         self.motion.slide(self.card, False)
         self.assertFalse(self.card.isVisible())
         self.assertTrue(self.card.layout().isEnabled())
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed (or DISTILL_SKIP_UI_TESTS is set)")
+class SmoothWheelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from PySide6.QtWidgets import QListWidget
+
+        from distill.ui import motion
+
+        class ListOnScreen(QListWidget):
+            refresh_hz = None
+
+            def screen(self):
+                if self.refresh_hz is None:
+                    return None
+                return SimpleNamespace(refreshRate=lambda: self.refresh_hz)
+
+        self.motion = motion
+        self.view = ListOnScreen()
+
+        def delete_view():
+            self.view.close()
+            self.view.deleteLater()
+            QCoreApplication.sendPostedEvents(self.view, QEvent.Type.DeferredDelete)
+
+        self.addCleanup(delete_view)
+        self.wheel = motion.smooth_scroll(self.view)
+        self.addCleanup(self.wheel._anim.stop)
+        self.wheel.bar.setRange(0, 1000)
+
+    def test_timer_uses_the_current_screen_when_starting_a_glide(self):
+        for hz, expected in ((None, 8), (60, 8), (120, 8), (144, 6), (240, 4), (280, 4)):
+            with self.subTest(hz=hz):
+                self.view.refresh_hz = hz
+                self.assertTrue(self.wheel.nudge(-1))
+                self.assertEqual(self.wheel._anim.interval(), expected)
+                self.wheel._anim.stop()
+
+    def test_fast_timer_advances_and_stops_at_the_accumulated_target(self):
+        from unittest.mock import patch
+
+        self.view.refresh_hz = 280
+        positions = []
+        self.wheel.bar.valueChanged.connect(positions.append)
+        now = 0.0
+        # Drive the timer callback without draining Qt events queued by other tests.
+        with patch.object(self.motion, "time", SimpleNamespace(monotonic=lambda: now)):
+            self.assertFalse(self.wheel._anim.isActive())
+            self.assertTrue(self.wheel.nudge(-1))
+            self.view.refresh_hz = 60
+            self.assertTrue(self.wheel.nudge(-2))
+            self.assertEqual(self.wheel._anim.interval(), 4)
+            self.assertTrue(self.wheel._anim.isActive())
+            for _ in range(200):
+                if not self.wheel._anim.isActive():
+                    break
+                now += self.wheel._anim.interval() / 1000
+                self.wheel._anim.timeout.emit()
+
+        self.assertGreater(len(positions), 1)
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(self.wheel.bar.value(), 3 * self.wheel.STEP)
+        self.assertIsNone(self.wheel.target)
+        self.assertFalse(self.wheel._anim.isActive())
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 not installed (or DISTILL_SKIP_UI_TESTS is set)")
