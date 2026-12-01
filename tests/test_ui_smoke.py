@@ -2280,6 +2280,63 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             win.gm_pills["all"].click()
             self.assertEqual(win.gm_list.count(), 3)
 
+    def test_games_detail_back_restores_library_scroll(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from PySide6.QtTest import QTest
+
+        from distill import games as gm
+        from distill.ui.motion import smooth_scroll
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        store = gm.GameStore(root / "games.db")
+        roms = [SimpleNamespace(name=f"Game {i:03}.sfc", system="SNES", kind="SFC", region="", size=1,
+                                modified=1.0, folder="", path=str(root / f"Game {i:03}.sfc")) for i in range(100)]
+        store.sync(roms, str(root))
+        win = self.make_window()
+        self.addCleanup(win.deleteLater)
+        self.addCleanup(win.hide)
+        win._gm_store = store
+        win.resize(1100, 720)
+        with mock.patch("threading.Thread.start"):
+            win._nav_click("games")
+            win.show()
+            self.app.processEvents()
+            original_size = win.size()
+            for mode, view in (("grid", win.gm_list), ("list", win.gm_table)):
+                win._gm_set_view(mode)
+                self.app.processEvents()
+                bar = view.verticalScrollBar()
+                for changed in (False, True):
+                    with self.subTest(view=mode, revision_changed=changed):
+                        view.scrollTo(view.model().index(90, 0))
+                        before = bar.value()
+                        self.assertGreater(before, 0)
+                        if mode == "list":
+                            self.assertTrue(smooth_scroll(view).nudge(5))
+                        win._gm_show_detail(win._gm_shown_ids()[90])
+                        win._gm_step(1)
+                        if mode == "grid":
+                            win.resize(1700, 1000)
+                            self.app.processEvents()
+                            self.assertLess(bar.maximum(), before)
+                            win.resize(original_size)
+                        else:
+                            QTest.qWait(80)
+                        if changed:
+                            win._gm_toggle_favorite()
+                        with mock.patch.object(win, "_gm_reload", wraps=win._gm_reload) as reload, \
+                                mock.patch.object(win, "_gm_fill", wraps=win._gm_fill) as fill:
+                            win._gm_back()
+                            QTest.qWait(80)
+                        self.assertEqual(reload.call_count, int(changed))
+                        self.assertEqual(fill.call_count, int(changed))
+                        self.assertEqual(bar.value(), before)
+
     def test_game_cover_stage_makes_room_for_a_disc_behind_and_a_cartridge_above(self):
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor, QImage, QPixmap
