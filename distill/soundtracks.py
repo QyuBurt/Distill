@@ -1242,7 +1242,7 @@ _DISC_FOLDER = re.compile(r"(?:cd|dis[ck])\s*0*(\d+)", re.IGNORECASE)
 
 def is_local_path(url: str) -> bool:
     """A file on this computer rather than an address on the net."""
-    return bool(url) and not url.lower().startswith(("http://", "https://", "ytstream:"))  # ytstream: is YouTube's, not a file
+    return bool(url) and not (url.lower().startswith(("http://", "https://")) or re.fullmatch(r"ytstream:[A-Za-z0-9_-]+", url))
 
 
 def _audio_files(folder: Path, depth: int = 2) -> list[Path]:
