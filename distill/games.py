@@ -26,6 +26,7 @@ from typing import Callable, Iterable
 
 from . import artsources
 from . import knownmerges
+from . import lbdump
 from . import regionorder
 from . import launchprofile as lp
 from . import libretro_cores as lc
@@ -1924,6 +1925,12 @@ def launchbox_details(game: Game, store: rc.Store | None = None, force: bool = F
     key = f"lbg1:{game.id}"
     if store and not force and (hit := store.cache_get(key, rc.OVERVIEW_TTL)) is not None and isinstance(hit, dict):
         return Details(**{k: str(hit.get(k, "")) for k in Details.__slots__})
+    if game.lb_id and (e := lbdump.entry(game.lb_id)) is not None:  # the local LaunchBox database knows it: no page to read
+        local = Details(e["overview"], e["developer"], e["publisher"], e["genres"], e["released"] or e["year"])
+        if not local.empty():
+            if store:
+                store.cache_put(key, local.as_dict())
+            return local
     if game.lb_id:  # matched: read that entry's page itself, no search
         try:
             detail = rc._get(rc._LB_DETAIL + game.lb_id, timeout=15).decode("utf-8", "replace")

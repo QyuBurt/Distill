@@ -29,6 +29,7 @@ from .. import coverdrop as cdrop
 from .. import games as gm
 from .. import launcher
 from .. import lbmatch as lbm
+from .. import lbdump
 from .. import sources as src
 from .. import recomps as rc
 from ..droproute import DropTarget, route_drop
@@ -988,6 +989,7 @@ class GamesMixin:
         if self._gm_sources_configured() or any(g.source for g in self.gm_store.games()):
             menu.addAction(f"Installed {self._gm_sources_noun()} games...", lambda: self._gm_uninstall_window())
         menu.addAction("Fetch pictures...", lambda: self._gm_fetch_pictures())
+        menu.addAction("Update LaunchBox database..." if lbdump.available() else "Download LaunchBox database...", self._gm_lb_database)
         menu.addAction("Library health...", self._gm_library_health)
         menu.addAction("Merged games...", self._gm_merged_games)
         menu.addAction("Stop checking dumps" if self._gm_dump_stop is not None else "Check dumps against my DATs", lambda: self._gm_check_dumps())
@@ -2033,6 +2035,31 @@ class GamesMixin:
         self._gm_selected.difference_update(ids)
         self._gm_reload()
 
+    def _gm_lb_database(self) -> None:
+        """Download LaunchBox's Metadata.zip and index it, in the background: from then on matching, details and the picture lists are read
+        from that file and not from web pages. A new download of one already there is only made when it is old, or the player says so."""
+        if getattr(self, "_gm_lbdb_busy", False):
+            return
+        if lbdump.available() and not lbdump.stale():
+            ask = QMessageBox.question(self, "LaunchBox database", f"The LaunchBox database ({lbdump.count():,} games) is up to date. Download it again?")
+            if ask != QMessageBox.StandardButton.Yes:
+                return
+        elif not lbdump.available():
+            ask = QMessageBox.question(self, "LaunchBox database", "Download the LaunchBox Games Database (Metadata.zip, about 100 MB; "
+                                       "it takes a few minutes to index)? Matching, details and pictures then need no web pages.")
+            if ask != QMessageBox.StandardButton.Yes:
+                return
+        self._gm_lbdb_busy = True
+
+        def work() -> None:
+            try:
+                n = lbdump.update(force=True, progress=lambda text: self.ui_q.put(("games_lbdb", text, False)))
+                self.ui_q.put(("games_lbdb", f"LaunchBox database ready: {n:,} games.", True))
+            except Exception as exc:  # (a failed download or a bad file: the old index, if any, is kept)
+                self.ui_q.put(("games_lbdb", f"Couldn't update the LaunchBox database: {exc}", True))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _gm_bulk_match(self, ids: list[str] | None = None) -> None:
         """Look games up in the LaunchBox Games Database, one after the other in the background, and fill in what they are missing."""
         ids = self._gm_expand(ids)
@@ -2217,6 +2244,10 @@ class GamesMixin:
                     self._gm_show_detail(self._gm_current)
             else:
                 self.gm_status.setText(f"Getting info... {done} of {total}")
+        elif name == "games_lbdb":
+            self.gm_status.setText(ev[1])
+            if ev[2]:
+                self._gm_lbdb_busy = False
         elif name == "games_art":
             self._gm_art_pending.discard(ev[1])
             if ev[2] is not None and motion.on() and self.gm_list.isVisible():
