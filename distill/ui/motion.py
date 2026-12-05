@@ -609,7 +609,8 @@ class SmoothWheel(QObject):
     resistance, and when the wheel stops it springs back and settles into place."""
     STEP = 70
     TAU = 80.0  # ms: the time constant of the chase - about 95% of the way after three of these; a lone notch lands in ~0.3 s
-    TICK_MS = 8  # how often it moves (a precise timer; each move is sized by the time really elapsed, so the pace never depends on it)
+    TICK_MS = 8  # default interval; shorter at high refresh rates so more frames get a new position
+    MAX_TICK_HZ = 250.0  # bound the repaint cost of a glide (a 4 ms timer)
 
     def __init__(self, view: QAbstractScrollArea, bounce: bool = False):
         super().__init__(view)
@@ -649,7 +650,9 @@ class SmoothWheel(QObject):
             self._last = time.monotonic()
         self.target = new
         if not self._anim.isActive():
-            self._anim.start()
+            screen = self.view.screen()
+            hz = screen.refreshRate() if screen is not None else 0.0
+            self._anim.start(min(self.TICK_MS, framemath.refresh_interval_ms(hz, cap=self.MAX_TICK_HZ)))
         return True
 
     def _step(self) -> None:
