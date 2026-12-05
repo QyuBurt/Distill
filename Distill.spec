@@ -39,6 +39,7 @@ for package in ("curl_cffi", "cffi", "certifi"):
     bundle(package, required=False)
 for package in ("py7zr", "libtorrent", "mutagen"):  # the app degrades without these when run from source, but a release must have them
     bundle(package, required=True)
+bundle("ytmusicapi", required=True)  # the client reads its translation catalogs at runtime
 
 datas += [("distill/assets", "distill/assets")]  # the Inter, Outfit and JetBrains Mono font files and the Distill icons
 
