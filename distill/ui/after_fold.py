@@ -44,7 +44,7 @@ class AfterFold(QWidget):
         lay.addWidget(self.body)
 
     def _icon(self) -> None:
-        self.head.setIcon(QIcon(icons.pixmap("chevron-down" if self.head.isChecked() else "chevron-right", T.fg2, 14)))
+        self.head.setIcon(QIcon(icons.pixmap("chevron-down" if self.head.isChecked() else "chevron-right", T.fg2, icons.CHEVRON_PX)))
 
     def _toggled(self, open_: bool) -> None:
         self._icon()

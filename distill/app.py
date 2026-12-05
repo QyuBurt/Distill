@@ -13,12 +13,13 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from .constants import APP_NAME, APP_VERSION
+from .constants import APP_NAME
 from . import crashlog, magnet, selftest
 from .selftest import Report
 from .ui import motion
 from .ui.assets import DISPLAY_FONT, MONO_FONT, TEXT_FONT, load_fonts
 from .ui.popup import install_soft_popups
+from .ui.icon import make_app_icon
 from .ui.main_window import DistillWindow
 from .ui.theme import T
 
@@ -51,6 +52,7 @@ def prepare(app: QApplication) -> tuple[str, str, str]:
     motion.install_dialog_fade(app)  # dialogs fade in instead of blinking into view
     motion.install_smooth_scroll(app)  # every list, table and page glides under the wheel and gives a little at its ends
     T.refresh()
+    app.setWindowIcon(make_app_icon())  # every window and dialog, not just the main one, so none falls back to a blank or Python icon
     return T.text_font, T.display_font, T.mono_font
 
 
@@ -109,7 +111,7 @@ def main() -> int:
     crashlog.install(_tell_about_crash)
     if sys.platform == "win32":
         with contextlib.suppress(Exception):  # a taskbar identity of its own, not "python"
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"{APP_NAME}.{APP_VERSION}")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_NAME)  # (no version in it: a taskbar pin must still belong to the program after an update)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     links = magnet.links_from_args(sys.argv[1:])  # a magnet: link opened from a browser or another program

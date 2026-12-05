@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import serverorder, splitfetch
 from . import systems as sysmod
 from .romm import RemoteEntry, safe_name
 from .sources import SourceError, safe_folder
@@ -366,6 +367,7 @@ class _File:
     ext: str  # the last extension ('.7z')
     disc: str
     base: str
+    mirrors: list = field(default_factory=list)  # the same file linked on other servers
 
 
 def build_entries(files: list[tuple[str, str]], folder: Path) -> list[RemoteEntry]:
@@ -389,9 +391,11 @@ def build_entries(files: list[tuple[str, str]], folder: Path) -> list[RemoteEntr
         region = sysmod.region_of(base) or next((r for seg in reversed(folders) if (r := sysmod.region_of(f"({seg})"))), "")
         key = (system, re.sub(r"[^a-z0-9]", "", title.lower().replace("&", "and")), "|".join(vtags))
         meta.setdefault(key, (title, system, region))
-        mirror = any(f.name.lower() == name.lower() and f.disc == disc for f in groups.get(key, ()))
-        if not mirror:
+        same = next((f for f in groups.get(key, ()) if f.name.lower() == name.lower() and f.disc == disc), None)
+        if same is None:
             groups.setdefault(key, []).append(_File(url, name, ext, disc, base))
+        elif url != same.url and url not in same.mirrors:
+            same.mirrors.append(url)  # (the same file on another server: kept, for the server order, a failing server and split downloads)
     out: list[RemoteEntry] = []
     for key, items in groups.items():
         title, system, region = meta[key]
@@ -403,14 +407,14 @@ def build_entries(files: list[tuple[str, str]], folder: Path) -> list[RemoteEntr
         else:
             dest = platform / safe_name(main.name)
         discs = len({f.disc for f in items if f.disc})
-        out.append(RemoteEntry("\n".join(f.url for f in items), title, system, str(dest), main.ext.lstrip(".").upper(), region, 0, str(dest.parent),
+        out.append(RemoteEntry("\n".join("\t".join([f.url, *f.mirrors]) for f in items), title, system, str(dest), main.ext.lstrip(".").upper(), region, 0, str(dest.parent),
                                discs if discs > 1 else 0, "", "", "", "", main.name, len(items)))
     return out
 
 
 def fetch_library(address: str, credential: str, folder: Path, note: Callable[[str], None] | None = None,
                   stop: threading.Event | None = None) -> list[RemoteEntry]:
-    """Every game the source's links and folders lead to. (`credential` is unused: logins live with the site, in Settings > API keys.)"""
+    """Every game the source's links and folders lead to. (`credential` is unused: logins live with the site, in Settings > API Keys.)"""
     files: list[tuple[str, str]] = []
     seen: set[str] = set()
     report = CrawlReport()
@@ -472,11 +476,23 @@ def check(address: str) -> str:
 
 
 # ---- installing -------------------------------------------------------------------------------------------------------
-def download(remote_id: str, dest: Path, progress: Callable[[int, int], None], stop: threading.Event) -> Path:
-    """Fetch every file of a game (the links in `remote_id`, one per line) next to `dest` and return `dest`. Each file is written under a
+def file_servers(remote_id: str) -> list[list[str]]:
+    """The files of a game, each as the addresses it can be fetched from ('\\n' between files, a tab between a file's servers)."""
+    return [[u for u in line.split("\t") if u.strip()] for line in remote_id.split("\n") if line.strip()]
+
+
+def servers_of(remote_id: str) -> list[str]:
+    """Every server a game's files are on, the player's order first (what the server picker offers)."""
+    return serverorder.hosts([u for urls in file_servers(remote_id) for u in urls])
+
+
+def download(remote_id: str, dest: Path, progress: Callable[[int, int], None], stop: threading.Event, prefer: str = "") -> Path:
+    """Fetch every file of a game (the links in `remote_id`, one file per line, its servers split by a tab) next to `dest` and return `dest`.
+    A file goes to the server picked for the game (`prefer`), else the player's server order, and moves on to the next server when one fails;
+    with split downloads on, a big file on two or more servers comes from all of them at once (splitfetch.py). Each file is written under a
     temporary name and moved into place when whole, and a partly fetched file is carried on from where it stopped, so a failed or cancelled
     install never leaves half a game that looks installed."""
-    urls = [u for u in remote_id.split("\n") if u.strip()]
+    urls = file_servers(remote_id)
     if not urls:
         raise SourceError("This game has no links to fetch.")
     folder = dest.parent
@@ -485,16 +501,55 @@ def download(remote_id: str, dest: Path, progress: Callable[[int, int], None], s
     except OSError as exc:
         raise SourceError(f"Couldn't make the folder {folder}: {exc}") from exc
     n = len(urls)
-    for i, url in enumerate(urls):
+    for i, servers in enumerate(urls):
+        url = servers[0]
         name = safe_name(urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]))
         target = dest if n == 1 or name == dest.name else folder / name
         if target.is_file() and target.stat().st_size > 0:  # only a finished file has its real name
             progress((i + 1) * 1000, n * 1000)
             continue
-        _fetch_one(url, target, lambda frac, i=i: progress(int((i + frac) * 1000), n * 1000), stop)
+        _fetch_from(servers, target, lambda frac, i=i: progress(int((i + frac) * 1000), n * 1000), stop, prefer)
     if not dest.is_file():
         raise SourceError("The download finished but the game's main file isn't there.")
     return dest
+
+
+def _fetch_from(servers: list[str], target: Path, fraction: Callable[[float], None], stop: threading.Event, prefer: str = "") -> None:
+    """One file from its servers: all at once when splitting applies, else the best server first and the next when one fails."""
+    ordered = serverorder.ranked(servers, prefer)
+    part = target.with_name(target.name + ".part")
+    owner = part.with_name(part.name + ".from")  # which server the single-stream part came from (a part is only carried on from the same one)
+    split_side = part.with_name(part.name + ".split")
+    if len(ordered) > 1 and serverorder.split_enabled():
+        found = splitfetch.plan(ordered, _open)
+        if found:
+            size, hosts = found
+            owner.unlink(missing_ok=True)
+            splitfetch.fetch(hosts, size, part, _open, fraction, stop)
+            part.replace(target)
+            return
+    if split_side.exists():  # a part left by a split download has holes: it is no use to a single stream
+        split_side.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+    last: SourceError | None = None
+    for url in ordered:
+        host = serverorder.host_of(url)
+        try:
+            if part.is_file() and owner.is_file() and owner.read_text(encoding="utf-8").strip() != host:
+                part.unlink(missing_ok=True)
+            owner.write_text(host, encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            _fetch_one(url, target, fraction, stop)
+        except SourceError as exc:
+            if stop.is_set():
+                raise
+            last = exc
+            continue
+        owner.unlink(missing_ok=True)
+        return
+    raise last or SourceError("This game has no links to fetch.")
 
 
 def _fetch_one(url: str, target: Path, fraction: Callable[[float], None], stop: threading.Event) -> None:

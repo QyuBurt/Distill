@@ -113,7 +113,7 @@ class CoresMixin:
         self.emd_cores_cancel.setVisible(False)
         buttons.addWidget(self.emd_cores_cancel)
         buttons.addStretch(1)
-        self.emd_cores_refresh = QPushButton("Refresh list")
+        self.emd_cores_refresh = QPushButton("Refresh")
         self.emd_cores_refresh.clicked.connect(lambda: self._cores_load(force=True))
         buttons.addWidget(self.emd_cores_refresh)
         self.emd_cores_open = QPushButton("Open cores folder")

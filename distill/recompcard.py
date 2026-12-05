@@ -5,7 +5,7 @@ downloaded / needs your own copy / maybe your library has it). Now the game has 
 only the few warnings that matter. This file decides both:
 
     phase(own, downloading)      where the game is: none / remote / downloading / likely / ready / mismatch
-    status_text(phase, own)      one short line for it
+    status_text(phase, own)      one short line for it (an automatic match says so)
     need_chips(game)             short chips for what the project wants (kind, region, serial, update, DLC)
     warnings(items, limit)       the notes worth showing: worst first, no repeats, at most `limit`
     gone_lines(r)                the one line for a taken-down / unlisted / archived project
@@ -35,6 +35,8 @@ def phase(own, downloading: bool = False) -> str:
 
 def status_text(ph: str, own=None) -> str:
     source = getattr(own, "source", "") or "a source"
+    if ph == LIKELY and getattr(own, "auto", False):
+        return "Matched automatically, on this PC"
     return {
         NONE: "No game linked yet",
         REMOTE: f"On {source}, not downloaded yet",

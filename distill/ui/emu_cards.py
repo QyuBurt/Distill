@@ -497,7 +497,7 @@ class SourceChip(QLabel):
         c = QColor(colour)
         T.bind_css(self, lambda: f"QLabel#sourceChip {{ {pill_css(c)} }} "
                                  f"QToolTip {{ background: {T.card.name()}; color: {T.fg.name()}; border: 1px solid {T.border.name()}; "
-                                 "padding: 6px 8px; }")
+                                 "border-radius: 10px; padding: 6px 8px; }")
 
 
 class Callout(QFrame):

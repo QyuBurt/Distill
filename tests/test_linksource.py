@@ -265,7 +265,8 @@ class BuildTests(unittest.TestCase):
     def test_the_same_file_on_two_servers_is_one_game(self):
         (e,) = self.build("https://a/psx/Game (USA).iso", "https://b/psx/Game (USA).iso")
         self.assertEqual(e.remote_files, 1)
-        self.assertEqual(e.remote_id, "https://a/psx/Game (USA).iso")
+        self.assertEqual(e.remote_id, "https://a/psx/Game (USA).iso\thttps://b/psx/Game (USA).iso")  # (both servers are kept)
+        self.assertEqual(ls.servers_of(e.remote_id), ["a", "b"])
 
     def test_platform_from_folder_then_header_then_extension(self):
         self.assertEqual(self.build("https://h/Dreamcast/Game.cdi")[0].system, "Dreamcast")

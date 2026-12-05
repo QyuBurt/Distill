@@ -104,6 +104,17 @@ def _install_store_closing() -> None:
 
     games.GameStore.__init__ = __init__
 
+    from distill import mediastore
+
+    media_init = mediastore.MediaStore.__init__
+
+    def media_init_tracked(self, *args, **kwargs):
+        media_init(self, *args, **kwargs)
+        with _open_stores_lock:
+            _open_stores.add(self)
+
+    mediastore.MediaStore.__init__ = media_init_tracked
+
     original_cleanup = tempfile.TemporaryDirectory.cleanup
 
     def cleanup(self):

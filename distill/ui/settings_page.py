@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .. import magnet, recomps as rc, ytdlp
+from .. import knownmerges, magnet, recomps as rc, regionorder, serverorder, ytdlp
 from ..constants import (
     PKG_LAYOUTS, PKG_MISSING_HINT,
     PKG_TOOLS, PS3_OUTPUTS, RVZ_DEFAULT_LEVEL,
@@ -30,7 +30,7 @@ from ..system import portable_path, resolve_dolphintool, resolve_tool_path
 from ..toolinfo import ToolInfos, managers, version_text
 from ..toolstate import describe, overview, tool_state
 from . import motion
-from .state import LABEL_W, TOOL_GROUPS, TOOLS
+from .state import DOWNLOAD_TOOLS, LABEL_W, TOOL_GROUPS, TOOLS
 from .apikeys_card import ApiKeysPanel, KeyFolder
 from .dialogs import LoginsDialog, TorrentDialog
 from .frameless import FramelessDialog
@@ -106,6 +106,27 @@ class SettingsMixin:
             box.currentTextChanged.connect(lambda _t: self._cover_regions_apply())
             setattr(self, f"cover_region_{n + 1}", box)
             self.cover_region_boxes.append(box)
+        self.language_order = QLineEdit()  # the languages a game's version is picked in (Settings > General > Cover art), e.g. "En, Fr, De"
+        self.language_order.setPlaceholderText("En, Fr, De  (empty: no preference)")
+        self.language_order.setToolTip("Language codes in order, as file names write them: " + ", ".join(regionorder.LANGUAGES)
+                                       + ". A version in an earlier language is shown first; the region order above breaks ties.")
+        self.language_order.textChanged.connect(lambda t: regionorder.set_languages(t.replace(";", ",").split(",")))
+        self.known_merges_box = AnimCheckBox("Treat regional and alternative titles of a game as one game")
+        self.known_merges_box.setChecked(True)
+        self.known_merges_box.setToolTip("Uses a list of games sold under different names (\"Another World\" / \"Out of This World\"). "
+                                         "Games > Merged games... lists what it joined and lets you split one off.")
+        self.known_merges_box.toggled.connect(lambda on: knownmerges.set_enabled(on))
+        self.server_order = QLineEdit()  # Games > servers: which server of a game's several is asked first (Settings > Game servers)
+        self.server_order.setPlaceholderText("fast.example, mirror.example:8080  (empty: as listed)")
+        self.server_order.setToolTip("Servers a game is linked on, best first. A name without a port stands for any port.")
+        self.server_order.textChanged.connect(lambda t: serverorder.configure(order=t))
+        self.split_downloads = AnimCheckBox("Split a big file across the servers that have it")
+        self.split_downloads.setToolTip("A file of 32 MB or more that two or more servers hold is fetched from all of them at once, in blocks, "
+                                        "each block checked for length. Off: one server at a time, the next when one fails.")
+        self.split_downloads.toggled.connect(lambda on: serverorder.configure(split=on))
+        self.split_skip = QLineEdit()
+        self.split_skip.setPlaceholderText("servers never to split with, separated by commas")
+        self.split_skip.textChanged.connect(lambda t: serverorder.configure(skip=t))
         self.thread_budget = StageSwitch(describe="below")
         for count, name in sorted(steps.items()):
             self.thread_budget.addItem(name, count, f"{count} of {self.sys_threads} system threads - dynamically "
@@ -160,7 +181,7 @@ class SettingsMixin:
         self.settings_dlg.activateWindow()
 
     def _api_key_changed(self, name: str) -> None:
-        """A key was saved in Settings > API keys: SteamGridDB posters that were looked for without it are looked for again."""
+        """A key was saved in Settings > API Keys: SteamGridDB posters that were looked for without it are looked for again."""
         if name == "sgdb" and hasattr(self, "_rc_art_tried"):
             self._rc_art_tried.clear()
             self._rc_fill()
@@ -246,7 +267,7 @@ class SettingsMixin:
 
     def _tool_missing(self, text: str) -> None:
         """A needed tool isn't set up: say so, then open Settings on the Tools page."""
-        self._error("Executable Not Found", text + "\n\nTool paths are in Settings (the gear at the bottom left).")
+        self._error("Executable Not Found", text + "\n\nTool paths are in Settings (the gear beside the sidebar search).")
         self._open_settings(0)
 
     def _build_settings_dialog(self) -> None:
@@ -258,7 +279,7 @@ class SettingsMixin:
         nav = self.settings_list = QListWidget()
         nav.setFrameShape(QFrame.Shape.NoFrame)
         nav.setSpacing(2)
-        nav.addItems(["Tools", "Downloads", "API keys", "General", "Sidebar"])
+        nav.addItems(["Tools", "Downloads", "API Keys", "General", "Games", "Sidebar"])  # the order the pages are built in below
         stack = self.settings_stack = QStackedWidget()
         nav.currentRowChanged.connect(stack.setCurrentIndex)
         left = QWidget()
@@ -314,7 +335,7 @@ class SettingsMixin:
                 card.add(row)
             lay.addWidget(card)
         self._refresh_tool_chips()
-        keys = Card("Switch keys")
+        keys = Card("Switch Keys")
         keys.add(hint("Needed to open Switch 1 files (nscb_rust) and to decrypt them for NUP (hactoolnet). Dump them from your own "
                       "console with Lockpick_RCM. Distill only remembers where the files are; it never copies or uploads them.",
                       tip="prod.keys: required for NSZ / XCZ / merge and for decrypting NSP / XCI. title.keys: optional, for games "
@@ -356,9 +377,8 @@ class SettingsMixin:
         self._dl_clip_last = ""
         QApplication.clipboard().dataChanged.connect(self._dl_clipboard_changed)
         self.dl_watch = AnimCheckBox("Watch a folder for link files")
-        self.dl_watch.setToolTip(f"Drop a .txt, .torrent, .magnet or .url file into {WATCH_FOLDER} and its links are listed on the "
-                                 "Download page by themselves. A file that has been taken moves into a 'queued' folder inside it. "
-                                 "A .txt can hold any number of links, including scan:<page address> to read a web page for links.")
+        self.dl_watch.setToolTip(f"Files dropped into {WATCH_FOLDER} (.txt, .torrent, .magnet, .url) have their links listed on the Download page.\n"
+                                 "Taken files move to a 'queued' folder. A .txt can hold many links, or scan:<page address>.")
         self._dl_watcher = None
         self._dl_watch_timer = QTimer(self)
         self._dl_watch_timer.setInterval(3000)
@@ -398,7 +418,7 @@ class SettingsMixin:
         lay.addStretch(1)
 
         # -- API keys: every key and login, in folders by what they are for (one encrypted file behind them: apikeys.py)
-        lay, _ = page("API keys")
+        lay, _ = page("API Keys")
         lay.addWidget(hint("Optional. Every key and login is kept in one encrypted file on this computer. Open only the folders you use."))
         self.logins_panel = LoginsDialog(self, [], self.dl_remember, embedded=True)  # one card per site, drawn by the panel
         self.logins_panel.saved.connect(self._logins_saved)
@@ -409,22 +429,35 @@ class SettingsMixin:
 
         # -- General: app-wide behaviour
         lay, _ = page("General")
-        lay.addWidget(hint("App-wide behaviour: animations and notifications."))
-        card = Card("Run Feedback")
-        self.reduce_motion = AnimCheckBox("Reduce motion (turn off all animations)")
+        lay.addWidget(hint("App-wide behaviour: appearance, animations and notifications."))
+        card = Card("Appearance")
+        self.theme_box = AnimCheckBox("Dark theme")
+        self.theme_box.setChecked(T.dark)
+        self.theme_box.setToolTip("Switch between the dark and light look (also the sun / moon button at the top of the sidebar)")
+        self.theme_box.toggled.connect(lambda on: self._toggle_theme() if on != T.dark else None)
+        card.add(self.theme_box)
+        lay.addWidget(card)
+        card = Card("Motion & Notifications")
+        self.reduce_motion = AnimCheckBox("Reduce motion")
         self.reduce_motion.setToolTip("Stops the Start button's drifting gradient, folding and sliding, checkbox bounces, "
                                       "blinking status dots and the seek bar's wave. The Start button still glows while "
                                       "a batch runs.")
         self.reduce_motion.toggled.connect(self._set_reduce_motion)
         card.add(self.reduce_motion)
-        self.notify_check = AnimCheckBox("Notify me when a long run ends while this window is in the background")
+        card.add(hint("Turns off all animations."))
+        self.notify_check = AnimCheckBox("Notify when a long run ends in the background")
         self.notify_check.setChecked(True)
         self.notify_check.setToolTip("Flashes the taskbar button and shows a Windows notification. Runs under "
                                      "20 seconds never notify.")
         card.add(self.notify_check)
         lay.addWidget(card)
 
-        card = Card("Cover art")  # which region's box art wins when a game has several (LaunchBox): keeps a library looking alike
+        lay.addStretch(1)
+
+        # -- Games: how the library looks and where its downloads come from
+        lay, _ = page("Games")
+        lay.addWidget(hint("How your game library looks and where its downloads come from: cover art, languages and servers."))
+        card = Card("Cover Art")  # which region's box art wins when a game has several (LaunchBox): keeps a library looking alike
         card.add(hint("Order of preference for box art. The front box is used first (whatever its shape), then a rebuilt front box scan, and a poster or flyer only if there is neither; within those, "
                       "the region at the top wins. Covers already fetched are not changed."))
         for n, box in enumerate(self.cover_region_boxes):
@@ -432,6 +465,25 @@ class SettingsMixin:
             label.setObjectName("pathLabel")
             card.add(label)
             card.add(box)
+        label = QLabel("Languages")
+        label.setObjectName("pathLabel")
+        card.add(label)
+        card.add(self.language_order)
+        card.add(hint("The same order decides which version of a game a poster shows. Languages come first, then the regions above."))
+        card.add(self.known_merges_box)
+        lay.addWidget(card)
+        card = Card("Game Servers")  # games linked on several servers (a web-links source lists every server a file is on)
+        card.add(hint("Which server of a game's several is asked first, and whether one file may come from several at once. "
+                      "Right-click a game > Server picks one for that game."))
+        order_label = QLabel("Server order")
+        order_label.setObjectName("pathLabel")
+        card.add(order_label)
+        card.add(self.server_order)
+        card.add(self.split_downloads)
+        skip_label = QLabel("Never split with")
+        skip_label.setObjectName("pathLabel")
+        card.add(skip_label)
+        card.add(self.split_skip)
         lay.addWidget(card)
 
         lay.addStretch(1)
@@ -441,15 +493,16 @@ class SettingsMixin:
         lay.addWidget(hint("How the sidebar behaves and which tools it lists. A tool you unpin is hidden from the sidebar but never "
                            "removed: Ctrl+K still opens it."))
         card = Card("Layout")
-        self.compact_box = AnimCheckBox("Compact sidebar (tucked away until the mouse touches the left edge of the window)")
+        self.compact_box = AnimCheckBox("Compact sidebar")
         self.compact_box.setToolTip("The page uses the whole window. Move the mouse to the left edge and the sidebar eases out over it; "
                                     "move away and it eases back. Ctrl+B switches this on and off.")
         self.compact_box.toggled.connect(self._set_compact)
         card.add(self.compact_box)
+        card.add(hint("Tucks the sidebar away until the mouse touches the left edge of the window (Ctrl+B)."))
         lay.addWidget(card)
         self._pin_boxes: dict[str, AnimCheckBox] = {}
-        card = Card("Pinned tools")
-        card.add(hint("Select the tools you want in the sidebar."))
+        card = Card("Pinned Tools")
+        card.add(hint("Tick the tools you want listed."))
         all_row = QHBoxLayout()
         all_row.setSpacing(8)
         pin_all, unpin_all = QPushButton("Pin all"), QPushButton("Unpin all")
@@ -494,13 +547,14 @@ class SettingsMixin:
 
     def _register_tool_row(self, key: str, row: ToolRow) -> None:
         row.path.setText(self._auto[key])
+        row.keysRequested.connect(lambda: self._open_settings(2))
         row.status.setText(f"Checking for {TOOLS[key][0]}...")
         if existing := self._tool_rows[key]:  # a second page showing the same tool starts in step with the first
             row.path.setText(existing[0].path.text())
             row.status.setText(existing[0].status.text())
         self._tool_rows[key].append(row)
         row.path.edit.textEdited.connect(lambda text, k=key: self._set_tool_text(k, text, user=True))
-        row.path.edit.textChanged.connect(lambda *_: self._refresh_nav_dots())
+        row.path.edit.textChanged.connect(lambda *_: self._refresh_nav_dots_soon())
         row.path.edit.textChanged.connect(lambda *_: self._refresh_tool_chips())
         if key == "ytdlp":
             row.path.edit.textChanged.connect(self._ytdlp_path_changed)
@@ -521,6 +575,7 @@ class SettingsMixin:
     def _set_tool_status(self, key: str, text: str) -> None:
         for row in self._tool_rows[key]:
             row.status.setText(text)
+            row.keys_btn.setVisible("rate-limiting" in text)  # a way out, not just a sentence about one
         self._refresh_tool_chips()
 
     def _tool_state(self, key: str) -> str:
@@ -579,6 +634,45 @@ class SettingsMixin:
         self._refresh_tool_info()
         threading.Thread(target=cls(self.ui_q.put).run, daemon=True, name=f"update-{key}").start()
 
+    def _tool_present(self, key: str) -> bool:
+        """Is there a runnable copy of the tool on disk or on PATH now (the rule the sidebar dots and footer markers use)?"""
+        path = self._tool_text(key)
+        return bool(path) and (Path(resolve_tool_path(path)).is_file() or bool(shutil.which(path)))
+
+    def _ensure_tools_online(self, *keys: str) -> list[str]:
+        """The check for a newer release (and the download, if the tool is missing) that start-up leaves out, made now, once per tool
+        per session. Returns the keys it started. A tool that is already on disk stays usable meanwhile; one that is missing is
+        marked as being checked so its dot and chip say so."""
+        done = self._tools_online
+        started: list[str] = []
+        for key in keys:
+            cls = managers().get(key)
+            if cls is None or key in done:
+                continue
+            done.add(key)
+            started.append(key)
+            self._ready_memo.pop(key, None)
+            if not self._tool_present(key):
+                (self._pending_dl if key in DOWNLOAD_TOOLS else self._pending_tools).add(key)
+            threading.Thread(target=cls(self.ui_q.put).run, daemon=True, name=f"check-{key}").start()
+        if started:
+            self._refresh_tool_chips()
+            self._refresh_nav_dots()
+            self._refresh_markers()
+        return started
+
+    def _tools_wait(self, needed: tuple[str, ...], also: tuple[str, ...] = ()) -> bool:
+        """Before a job: start the online check for the tools it uses (`needed` plus `also`). True, after telling the person, when one
+        of `needed` is missing and is being downloaded right now, so the job should not start yet: they press Start again."""
+        started = self._ensure_tools_online(*needed, *also)
+        waiting = [k for k in needed if not self._tool_present(k) and (k in started or k in self._installing)]
+        if not waiting:
+            return False
+        names = ", ".join(TOOLS[k][0] for k in waiting)
+        self._toast(f"{names} {'is' if len(waiting) == 1 else 'are'} being downloaded. Press Start again when Settings > Tools "
+                    "shows it as ready.", "warn", 8000)
+        return True
+
     def _tool_path_found(self, key: str, path: str) -> None:
         if self._tool_text(key) in ("", self._auto[key]):  # never overwrite a manual choice
             self._set_tool_text(key, path)
@@ -590,6 +684,7 @@ class SettingsMixin:
                 self.ps3_keys.setText(self._auto_ps3_keys)
 
     def _tool_ready(self, key: str) -> None:
+        self._ready_memo.pop(key, None)  # (a new copy may just have landed)
         self._pending_tools.discard(key)
         self._pending_dl.discard(key)
         getattr(self, "_updating", set()).discard(key)
@@ -615,6 +710,15 @@ class SettingsMixin:
     def _tools_ok(self, mode: str, engine_mode: str, tools: dict[str, str], *, pkg_tool: str, relink: bool,
                   packs_zar: bool, ps3_keys: str) -> bool:
         """Check that the tools this page needs exist; on a miss, say so and open Settings."""
+        needed = [{"chd": "chdman", "rvz": "dolphin", "cso": "maxcso", "xbox": "xdvdfs", "ps3": "ps3qdd"}.get(mode, "")]
+        if engine_mode == "pkg":
+            needed.append(pkg_tool)
+        if relink:
+            needed.append("relinker")
+        if packs_zar:
+            needed.append("zarchive")
+        if self._tools_wait(tuple(k for k in needed if k)):  # (start-up does not go online: the first Start does, and fetches what is missing)
+            return False
         if mode == "rvz":
             if not tools["dolphin"]:
                 self._tool_missing(TOOL_MISSING_TEXT["rvz"])

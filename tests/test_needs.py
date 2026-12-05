@@ -44,6 +44,24 @@ class NeedsTests(unittest.TestCase):
         self.assertEqual(n.games[0].dlc, "optional")
         self.assertEqual(n.console, "Xbox 360")
 
+    def test_new_fields_are_read_and_described(self):
+        data = {"needs": {"o/p": [{"project": "P", "platform": "switch2", "verified": True, "games": [
+            {"title": "Donkey Kong Bananza", "versions": ["1.0.0"], "update": {"mode": "beside", "optional": True, "named": ["3.2.0"]}},
+            {"title": "Other", "platform": "ps3", "update": {"only": "01.00"}, "xiso_patched": True}]}]}}
+        self.tmp_path = Path(self.tmp.name) / "n2.json"
+        self.tmp_path.write_text(json.dumps(data), encoding="utf-8")
+        with mock.patch.object(needs, "PATH", self.tmp_path):
+            needs.reset()
+            n = needs.for_recomp(SimpleNamespace(repo="o/p", name=""))
+        a, b = n.games
+        self.assertTrue(a.update_optional)
+        self.assertEqual((a.update_named, a.versions, b.update_only, b.platform, b.xiso_patched), (("3.2.0",), ("1.0.0",), "01.00", "ps3", True))
+        text = " ".join(needs.describe(n))
+        self.assertIn("optional update beside the game (3.2.0)", text)
+        self.assertIn("Console: PlayStation 3", text)
+        self.assertIn("01.00 only, no update", text)
+        self.assertIn("media patch", text)
+
     def test_name_words_skip_one_word_titles(self):
 
         self.assertIn(("halo", "3"), needs.name_words(SimpleNamespace(repo="owner/halo-port", name="")))

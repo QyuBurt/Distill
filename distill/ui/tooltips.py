@@ -11,7 +11,20 @@ class TooltipWrapper(QObject):
     """An application-wide event filter: a hover tooltip longer than a line is shown wrapped. Item views (the lists)
     are handled too, using the tooltip of the item under the pointer."""
 
+    @staticmethod
+    def _round_corners(tip: QWidget) -> None:
+        """Qt draws a tooltip as a plain rectangle in a square window. Frameless, shadowless and see-through, it shows the style
+        sheet's rounded corners instead (the radius is on `QToolTip` in the theme). Done as the tip is polished, before it is
+        shown, because changing a window's flags after it is on screen would hide it."""
+        if not tip.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
+            tip.setWindowFlags(tip.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+            tip.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
     def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Polish and isinstance(obj, QWidget) and obj.isWindow() \
+                and obj.metaObject().className() == "QTipLabel":
+            self._round_corners(obj)
+            return False
         if event.type() != QEvent.Type.ToolTip or not isinstance(obj, QWidget):
             return False
         if tooltips_blocked(obj):  # not on the overlay's dim area and chevrons, nor inside the card for a moment after stepping to another game

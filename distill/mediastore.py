@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE INDEX IF NOT EXISTS history_time ON history (played_at);
 CREATE TABLE IF NOT EXISTS game_albums (
     game TEXT PRIMARY KEY, album INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE, chosen_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS artists (
+    source TEXT NOT NULL, ident TEXT NOT NULL, name TEXT NOT NULL, detail TEXT DEFAULT '', art TEXT DEFAULT '',
+    added_at REAL NOT NULL, PRIMARY KEY (source, ident));
 CREATE TABLE IF NOT EXISTS web_cache (
     key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audio_cache (
@@ -231,6 +234,31 @@ class MediaStore:
                             "(SELECT 1 FROM playlist_items WHERE album = ?)", (album_id, album_id))
             self._prune_album(album_id)
             self.db.commit()
+
+    # ---- followed artists -----------------------------------------------------------------------
+    def follow_artist(self, artist: Album) -> None:
+        with self._lock:
+            self.db.execute("INSERT INTO artists (source, ident, name, detail, art, added_at) VALUES (?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(source, ident) DO UPDATE SET name = excluded.name, detail = excluded.detail, "
+                            "art = excluded.art", (artist.provider, artist.ident, artist.title, artist.detail, artist.art,
+                                                   _use_time()))
+            self.db.commit()
+
+    def unfollow_artist(self, artist: Album) -> None:
+        with self._lock:
+            self.db.execute("DELETE FROM artists WHERE source = ? AND ident = ?", (artist.provider, artist.ident))
+            self.db.commit()
+
+    def is_following(self, artist: Album) -> bool:
+        with self._lock:
+            return self.db.execute("SELECT 1 FROM artists WHERE source = ? AND ident = ?",
+                                   (artist.provider, artist.ident)).fetchone() is not None
+
+    def followed_artists(self) -> list[Album]:
+        """The artists followed, most recently followed first."""
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM artists ORDER BY added_at DESC").fetchall()
+        return [Album(r["source"], r["ident"], r["name"], r["detail"], 1.0, r["art"]) for r in rows]
 
     def in_library(self, album: Album) -> bool:
         with self._lock:

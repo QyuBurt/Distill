@@ -1,4 +1,4 @@
-"""Settings > API keys: every key and login in one place, sorted into folders by what they are for, so someone who only plays
+"""Settings > API Keys: every key and login in one place, sorted into folders by what they are for, so someone who only plays
 games never has to look at the download sites (and the other way round).
 
     Games & artwork        SteamGridDB, IGDB, RetroAchievements, and a switch for each extra art source (RomM and other game sources are added in Games > Libraries)

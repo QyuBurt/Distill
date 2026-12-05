@@ -257,10 +257,10 @@ def describe_error(exc: BaseException) -> str:
     if isinstance(exc, urllib.error.HTTPError):
         url = getattr(exc, "url", "") or ""
         name, have = _site_name(url), login_for(url) is not None
-        hint = {401: f"login rejected - check your {name} login (Settings > API keys > Downloads)" if have else
-                f"needs a login - add one for {name} under Settings > API keys > Downloads",
+        hint = {401: f"login rejected - check your {name} login (Settings > API Keys > Downloads)" if have else
+                f"needs a login - add one for {name} under Settings > API Keys > Downloads",
                 403: "access denied - this account may not have access to it" if have else
-                f"access denied - it may need a {name} login (Settings > API keys > Downloads)",
+                f"access denied - it may need a {name} login (Settings > API Keys > Downloads)",
                 404: "not found", 410: "gone",
                 429: "rate limited - try fewer parallel downloads"}.get(exc.code, "")
         return f"HTTP {exc.code}" + (f" - {hint}" if hint else "")
@@ -369,7 +369,7 @@ def list_archive_item(identifier: str, subpath: str = "") -> list[RemoteFile]:
         if str((data.get("metadata") or {}).get("access-restricted-item", "")).lower() == "true":
             raise LinkError(f"{identifier} is access-restricted. " + (
                 "Your account doesn't appear to have access to its files." if login_for(ARCHIVE_URL) else
-                "Add your archive.org keys under Settings > API keys > Downloads and fetch again."))
+                "Add your archive.org keys under Settings > API Keys > Downloads and fetch again."))
         raise LinkError(f"{identifier}: no downloadable files found (item missing, empty or not public)")
     meta: dict[str, dict] = {f["name"]: f for f in data["files"] if f.get("name")}
 
@@ -448,7 +448,7 @@ FICHIER_API = "https://api.1fichier.com/v1"
 def _fichier_call(endpoint: str, payload: dict) -> dict:
     key = (LOGINS.get("1fichier") or {}).get("apikey", "")
     if not key:
-        raise LinkError("1fichier links need your API key - add it under Settings > API keys > Downloads.")
+        raise LinkError("1fichier links need your API key - add it under Settings > API Keys > Downloads.")
     req = urllib.request.Request(
         f"{FICHIER_API}/{endpoint}", data=json.dumps(payload).encode("utf-8"), method="POST",
         headers={"User-Agent": USER_AGENT, "Content-Type": "application/json", "Authorization": f"Bearer {key}"})

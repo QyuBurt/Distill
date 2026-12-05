@@ -29,13 +29,13 @@ class CopyError(RuntimeError):
 class Plan:
     src: Path
     want: str  # the kind it ends up as ("iso", "z64", "folder", "same")
-    how: str  # "copy" | "chd" | "dolphin" | "cso" | "swap" | "unzip" | "xdvdfs"
+    how: str  # "copy" | "chd" | "mkchd" | "dolphin" | "cso" | "swap" | "unzip" | "xdvdfs"
     tool: str = ""  # the program for how, when it needs one
     name: str = ""  # the file or folder name it is given
 
     @property
     def label(self) -> str:
-        return {"copy": "Copy", "chd": "Extract from CHD", "dolphin": "Convert with DolphinTool", "cso": "Unpack with maxcso",
+        return {"copy": "Copy", "chd": "Extract from CHD", "mkchd": "Compress to CHD", "dolphin": "Convert with DolphinTool", "cso": "Unpack with maxcso",
                 "swap": "Swap bytes to .z64", "unzip": "Unpack the zip", "xdvdfs": "Extract files with xdvdfs"}[self.how]
 
 
@@ -71,8 +71,10 @@ def plan(src: Path, want: str, tools: dict[str, str]) -> Plan:
             raise CopyError(f"Making {want.upper()} from {have.upper()} needs {label}. Set it under Settings > Tools.")
         return tools[key]
 
-    if have == "chd" and want in ("iso", "cue"):
-        return Plan(src, want, "chd", need("chdman", "chdman"), src.stem + (".iso" if want == "iso" else ".cue"))
+    if have == "chd" and want in ("iso", "cue", "gdi"):  # (a Dreamcast CHD back to the GDI sheet and track files a recomp opens)
+        return Plan(src, want, "chd", need("chdman", "chdman"), src.stem + "." + want)
+    if have in ("gdi", "cue") and want == "chd":  # (CD-style discs only: a DVD image is another command, so ISO is not offered)
+        return Plan(src, want, "mkchd", need("chdman", "chdman"), src.stem + ".chd")
     if have in ("rvz", "wia", "gcz", "wbfs") and want == "iso":
         return Plan(src, want, "dolphin", need("dolphin", "DolphinTool"), src.stem + ".iso")
     if have in ("cso", "zso") and want == "iso":
@@ -156,17 +158,37 @@ def _tool(cmd: list[str], stop: threading.Event | None, say: Callable[[str], Non
         raise CopyError(f"{Path(cmd[0]).name} could not be started: {exc}") from exc
     tail: list[str] = []
     assert proc.stdout is not None
-    for line in proc.stdout:
-        line = line.strip()
-        if line:
-            tail = (tail + [line])[-6:]
-            say(line[:120])
-        if stop is not None and stop.is_set():
-            proc.kill()
-            proc.wait()
-            raise CopyError("Stopped.")
+    with proc.stdout:
+        for line in proc.stdout:
+            line = line.strip()
+            if line:
+                tail = (tail + [line])[-6:]
+                say(line[:120])
+            if stop is not None and stop.is_set():
+                proc.kill()
+                proc.wait()
+                raise CopyError("Stopped.")
     if proc.wait() != 0:
         raise CopyError(f"{Path(cmd[0]).name} failed: {' '.join(tail[-2:]) or 'no message'}")
+
+
+def _move_set(parts: list[Path], dest_dir: Path, main: str, progress: Callable[[float], None]) -> Path:
+    """Move a sheet and its track files out of the work folder into `dest_dir`. Nothing already there is replaced, and if a move fails the
+    ones already moved are taken back out again."""
+    for part in parts:
+        _free(dest_dir / part.name)
+    moved: list[Path] = []
+    try:
+        for part in parts:
+            target = dest_dir / part.name
+            part.replace(target)
+            moved.append(target)
+    except OSError:
+        for target in moved:
+            target.unlink(missing_ok=True)
+        raise
+    progress(1.0)
+    return dest_dir / main
 
 
 def run(p: Plan, dest_dir: Path, stop: threading.Event | None = None, progress: Callable[[float], None] = lambda _f: None,
@@ -196,6 +218,14 @@ def run(p: Plan, dest_dir: Path, stop: threading.Event | None = None, progress: 
                 out.rmdir()
                 out, final = single, dest_dir / kids[0].name
                 _free(final)
+        elif p.how == "chd" and p.want in ("cue", "gdi"):
+            # A sheet and its track files (name01.bin, name02.raw ...): all of them go into the folder, or none do.
+            _tool([p.tool, "extractcd", "-i", str(p.src), "-o", str(out)], stop, say)
+            if not out.is_file():
+                raise CopyError(f"chdman made no {p.want.upper()} file. The CHD may not be a {'Dreamcast GD-ROM' if p.want == 'gdi' else 'CD'} image.")
+            return _move_set(sorted(tmp.iterdir()), dest_dir, p.name, progress)
+        elif p.how == "mkchd":
+            _tool([p.tool, "createcd", "-i", str(p.src), "-o", str(out)], stop, say)
         elif p.how == "chd":
             sub = "extractdvd" if p.want == "iso" else "extractcd"
             args = [p.tool, sub, "-i", str(p.src), "-o", str(out)]

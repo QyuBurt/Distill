@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import artsources
+from . import lbdump
 from . import recomps as rc
 from .constants import APP_DIR
 
@@ -253,6 +254,9 @@ def lb_game_id(title: str, system: str) -> str:
     memo = _dir() / f"lbid2_{hashlib.md5(f'{title}|{system}'.encode()).hexdigest()[:16]}.txt"
     if memo.is_file() and (_fresh(memo, 30 * 86400) or memo.read_text(encoding="utf-8").strip()):
         return memo.read_text(encoding="utf-8").strip()
+    if local := lbdump.best(title, system):
+        memo.write_text(local, encoding="utf-8")
+        return local
     ids = lb_candidates(title, system)
     found = _best_entry(ids[:4], title, system) if ids else ""
     if found:
@@ -264,6 +268,8 @@ def launchbox_images(lb_id: str) -> dict[str, list[str]]:
     """The pictures of a LaunchBox entry. Its page lists them all under Media; the separate images page is only asked when that has none."""
     if not lb_id:
         return {"screenshots": [], "fanart": []}
+    if (local := lbdump.images(lb_id)) is not None and any(local.values()):  # the local database lists them: no page to read
+        return local
     got = parse_launchbox_images(_lb_page(rc._LB_DETAIL + lb_id, 20))
     if not any(got.values()):
         got = parse_launchbox_images(_lb_page(rc._LB_DETAIL.replace("/details/", "/images/") + lb_id, 20))
@@ -833,7 +839,7 @@ def ra_console_id(system: str) -> int:
 
 def _ra(endpoint: str, user: str, key: str, **params) -> object:
     if not user or not key:
-        raise MediaError("Add your RetroAchievements user name and Web API key in Settings > API keys > Games & artwork.")
+        raise MediaError("Add your RetroAchievements user name and Web API key in Settings > API Keys > Games & artwork.")
     query = urllib.parse.urlencode({"z": user, "y": key, **params})
     try:
         return json.loads(rc._get(f"{RA_API}{endpoint}?{query}", timeout=25))

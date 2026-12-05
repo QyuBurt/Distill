@@ -254,7 +254,7 @@ class Theme:
         return f"""
 QMainWindow, QDialog {{ background: {c(self.bg)}; }}
 QDialog#embeddedPanel {{ background: transparent; }}
-QToolTip {{ background: {c(self.card)}; color: {c(self.fg)}; border: 1px solid {c(self.border)}; padding: 6px 8px; }}
+QToolTip {{ background: {c(self.card)}; color: {c(self.fg)}; border: 1px solid {c(self.border)}; border-radius: 10px; padding: 6px 8px; }}
 QFrame#card {{ background: {c(self.card)}; border: 1px solid {c(self.card_border)}; border-radius: 14px; }}
 QLabel#cardTitle {{ font-size: 10.5pt; font-weight: 600; color: {c(self.title)}; }}
 QLabel#hint {{ color: {c(self.fg3)}; }}

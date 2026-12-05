@@ -3,12 +3,13 @@
     suggest(recomp, games, dismissed)     games of the project's console whose name is close to the game's, best first
     confirm / dismiss / forget (store)    what the player said ("Use this game", "Not this", undo)
     apply_confirmed(found, store, games)  lays the confirmed matches over what the library check found
+    auto_picks(...) / apply_auto(...)     the game Distill is certain a project needs, matched without being asked
 """
 from __future__ import annotations
 
 from typing import Callable, Iterable
 
-from . import fuzzy, needs
+from . import fuzzy, needs, regionorder
 from . import recomps as rc
 
 CUTOFF = 0.62
@@ -108,4 +109,79 @@ def apply_confirmed(found: dict, picks: dict[str, str], games: Iterable, label: 
         remote = not getattr(g, "installed", True)
         out[rid] = rc.RomMatch("likely", g.path, "Not downloaded yet." if remote else "You chose this game.", g.id, remote,
                                label(getattr(g, "source", "")) if remote else "")
+    return out
+
+
+# ---- matched without being asked --------------------------------------------------------------------------------
+# RomShelf's region codes -> the places of the region order (regionorder.region_group)
+_NEED_REGION = {"US": "North America", "EU": "Europe", "UK": "Europe", "AU": "Europe", "JP": "Japan", "Asia": "Asia", "World": "World"}
+
+
+def _region_fits(game_region: str, wanted: tuple[str, ...]) -> bool:
+    """A library game's region is one the project takes (or says nothing, or is a World release)."""
+    if not wanted:
+        return True
+    have = regionorder.region_group(game_region)
+    if have in ("", "World"):
+        return True
+    return have in {_NEED_REGION.get(w, w) for w in wanted} or "World" in wanted
+
+
+def name_index(games: Iterable) -> dict[str, list]:
+    """Library games with a file (or a place for one), by their folded name: one pass for a whole catalog's worth of questions."""
+    out: dict[str, list] = {}
+    for g in games:
+        if getattr(g, "path", ""):
+            out.setdefault(fuzzy.fold(g.name), []).append(g)
+    return out
+
+
+def certain_game(r, index: dict[str, list], dismissed: set[str] = frozenset()):
+    """The one library game this project plays, when Distill can be sure, else None. Sure means: the project's list names a single game, a
+    library game on the project's console has exactly that name (or one of its other names), its region is one the project takes, and all
+    such games are versions of one game (a USA and a Europe file; two different games with the same name are never guessed between).
+    Of the versions the one on this PC comes first, then the player's region and language order."""
+    from . import games as gm  # (late: games imports recomps, which this file also imports)
+
+    wants = needs.for_recomp(r)
+    if wants is None or len(wants.games) != 1:
+        return None
+    want = wants.games[0]
+    found = []
+    for title in dict.fromkeys(t for t in (want.title, *want.alt) if t):
+        for g in index.get(fuzzy.fold(title), ()):
+            if g.id in dismissed or not rc._same_system(g.system, r.system) or not _region_fits(g.region, want.regions):
+                continue
+            if g not in found:
+                found.append(g)
+    if not found or len({gm.version_key(g) for g in found}) != 1:
+        return None
+    return min(found, key=lambda g: (not getattr(g, "installed", True), regionorder.rank(g.region, g.path), g.id))
+
+
+def auto_picks(catalog: Iterable, games: Iterable, found: dict, picks: dict[str, str], dismissed_of: Callable[[str], set[str]]) -> dict[str, str]:
+    """{project id: library game id} for each project nothing was found for and the player has not chosen a game for, where Distill is
+    certain which game it plays."""
+    index = name_index(games)
+    out: dict[str, str] = {}
+    for r in catalog:
+        if r.id in found or r.id in picks:
+            continue
+        g = certain_game(r, index, dismissed_of(r.id))
+        if g is not None:
+            out[r.id] = g.id
+    return out
+
+
+def apply_auto(found: dict, auto: dict[str, str], games: Iterable, label: Callable[[str], str] = lambda sid: "") -> dict:
+    """`found` with each automatic match added (never over something the check or the player already said)."""
+    by_id = {g.id: g for g in games}
+    out = dict(found)
+    for rid, gid in auto.items():
+        g = by_id.get(gid)
+        if g is None or rid in out:
+            continue
+        remote = not getattr(g, "installed", True)
+        out[rid] = rc.RomMatch("likely", g.path, "Not downloaded yet." if remote else "Matched automatically.", g.id, remote,
+                               label(getattr(g, "source", "")) if remote else "", True)
     return out

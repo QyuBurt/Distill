@@ -8,7 +8,7 @@ used to know about exactly one, RomM; it now asks this module for a list of sour
     all_sources() every source the player added (Games > Libraries > Add source)
     fetch / download / cover / test    do the work for whichever kind a source is
 
-RomM used to be set up under Settings > API keys. That server now lives here like any other source, and keeps the id "romm" for good: the
+RomM used to be set up under Settings > API Keys. That server now lives here like any other source, and keeps the id "romm" for good: the
 games already in a library were made from it (their ids, play time and favourites hang on that), so it is never renumbered (`bind` moves
 the old Settings entry over once). Sources added later get an id like "src-1a2b3c"; their address is kept in the Games database (setting
 "sources") and their sign-in in the sealed keys file under "src_<id>".
@@ -25,9 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-LEGACY_ID = "romm"  # the id of the RomM server that used to be set up under Settings > API keys
+LEGACY_ID = "romm"  # the id of the RomM server that used to be set up under Settings > API Keys
 SETTING = "sources"  # the Games database setting that holds the sources added here (a JSON list)
-KINDS = {"romm": "RomM", "links": "Web links"}  # kind -> the name the player sees; a new kind is added here and in `_backend`
+KINDS = {"romm": "RomM", "links": "Web links", "torrent": "Torrent"}  # kind -> the name the player sees; a new kind is added here and in `_backend`
 DEFAULT_LABEL = "Remote"  # a game's chip when the source it came from has been taken away
 
 
@@ -63,7 +63,7 @@ def bind(get: Callable[[str, str], str], put: Callable[[str, str], None]) -> Non
 
 
 def _migrate_settings_romm() -> None:
-    """Move the RomM server that was set up under Settings > API keys into the list of sources (once): same id, so its games, play time and
+    """Move the RomM server that was set up under Settings > API Keys into the list of sources (once): same id, so its games, play time and
     favourites stay. The old two keys are cleared afterwards, so a source taken off the list does not come back."""
     keys = _keys()
     url, token = keys.get("romm_url"), keys.get("romm")
@@ -243,7 +243,8 @@ class _Links:
     @staticmethod
     def download(source, cred, game, dest, progress, stop):
         from . import linksource  # noqa: PLC0415
-        return linksource.download(game.remote_id, dest, progress, stop)
+        prefer = (_get_setting(f"server_{game.id}", "") if _get_setting else "") or ""  # the server the player picked for this game
+        return linksource.download(game.remote_id, dest, progress, stop, prefer)
 
     @staticmethod
     def cover(source, cred, cover_url):
@@ -255,9 +256,33 @@ class _Links:
         return linksource.probe(source.url)
 
 
+class _Torrent:
+    @staticmethod
+    def fetch(source, cred, folder, note, stop):
+        from . import torrentsource  # noqa: PLC0415
+        try:
+            return torrentsource.fetch_library(source.url, cred, folder, note, stop)
+        except SourceError as exc:
+            raise SourceError(f"{source.name}: {exc}") from exc
+
+    @staticmethod
+    def download(source, cred, game, dest, progress, stop):
+        from . import torrentsource  # noqa: PLC0415
+        return torrentsource.download(game.remote_id, dest, progress, stop)
+
+    @staticmethod
+    def cover(source, cred, cover_url):
+        return None  # a torrent has no pictures: the library finds the cover as it does for a game on this computer
+
+    @staticmethod
+    def probe(source, cred):
+        from . import torrentsource  # noqa: PLC0415
+        return torrentsource.probe(source.url)
+
+
 def _backend(source: Source):
     try:
-        return {"romm": _Romm, "links": _Links}[source.kind]
+        return {"romm": _Romm, "links": _Links, "torrent": _Torrent}[source.kind]
     except KeyError:
         raise SourceError(f"Distill doesn't know a source of kind '{source.kind}'.") from None
 

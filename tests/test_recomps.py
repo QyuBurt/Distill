@@ -1350,6 +1350,17 @@ class MatchTests(Isolated):
         p.write_bytes(data)
         return p
 
+    def test_a_folder_game_matches_by_name_and_says_so_when_the_project_wants_a_dump(self):
+        xex = self.rom("default.xex", b"x" * 10)
+        entry = lib("Halo Wars", "Xbox 360", xex, kind="FOLDER")
+        entry.size = 10 ** 9  # (a whole folder: far over what is hashed)
+        folder_ok = recomp(system="Xbox 360", rom=rc.RomSpec(names=(("halo", "wars"),), exts=(".xex", ".folder")))
+        self.assertEqual(rc.match_library([folder_ok], [entry])["g"].note, "")
+        wants_dump = recomp(system="Xbox 360", rom=rc.RomSpec(names=(("halo", "wars"),), exts=(".iso",)))
+        m = rc.match_library([wants_dump], [entry])["g"]
+        self.assertEqual(m.status, "likely")
+        self.assertIn("folder of extracted files", m.note)
+
     def test_name_match_is_likely_and_other_systems_ignored(self):
         r = recomp(rom=rc.RomSpec(names=(("ocarina", "time"),), exts=(".z64",)))
         p = self.rom("Legend of Zelda, The - Ocarina of Time (USA).z64", b"x" * 100)

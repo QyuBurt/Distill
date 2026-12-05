@@ -103,16 +103,20 @@ class ToolManager:
         """A copy of the tool the user placed in the tool folder themselves (chdman has none)."""
         return None
 
-    def run(self) -> None:
-        """Background thread entry point. Always ends with a <key>_ready event."""
+    def run(self, online: bool = True) -> None:
+        """Background thread entry point. Always ends with a <key>_ready event.
+
+        online=False (what start-up uses) only reports what is already on disk: no request to GitHub, no download. The check and any
+        update then happen the first time the tool is needed (MainWindow._ensure_tools_online), so launching never waits on, or
+        spends the hourly request allowance of, fourteen tools nobody has asked for yet."""
         try:
-            self._run()
+            self._run(online)
         except Exception as exc:
             self._status(f"{self.NAME} update failed: {exc}")
         finally:
             self._emit((f"{self.KEY}_ready",))
 
-    def _run(self) -> None:
+    def _run(self, online: bool = True) -> None:
         if local := self._local_copy():
             self._emit((f"{self.KEY}_path", self._shown(local)))
             try:
@@ -126,11 +130,15 @@ class ToolManager:
         cached = self.cached()
         if cached:
             self._emit((f"{self.KEY}_path", self._shown(cached[1])))
-            self._status(f"{self.NAME} from {self.SOURCE} {self._label(cached[0])} - checking for updates...")
+            self._status(f"{self.NAME} from {self.SOURCE} {self._label(cached[0])}" + (" - checking for updates..." if online else ""))
         if self.WINDOWS_ONLY and sys.platform != "win32":
             if not cached:
                 self._status(f"Auto-download is Windows-only: install {self.NAME} with your package manager "
                              "(or select it manually).")
+            return
+        if not online:
+            if not cached:
+                self._status(f"{self.NAME} is downloaded the first time it is needed.")
             return
         try:
             release = self._latest_release()
@@ -140,7 +148,7 @@ class ToolManager:
         except Exception as exc:
             limited = isinstance(exc, urllib.error.HTTPError) and exc.code in (403, 429)
             why = ("GitHub is rate-limiting this PC (60 checks an hour without a key): add a GitHub token under "
-                   "Settings > API keys > Updates, or try again later") if limited else "Couldn't reach the download server"
+                   "Settings > API Keys > Updates, or try again later") if limited else "Couldn't reach the download server"
             self._status(f"{why} - using the downloaded {self.NAME}." if cached else f"{why} - select {self.NAME} manually.")
             return
         if cached and cached[0] == release.tag:
@@ -961,14 +969,18 @@ class FlatToolManager(ToolManager):
             shutil.rmtree(tmp, ignore_errors=True)
             self._emit((f"{self.KEY}_busy", False))
 
-    def _run(self) -> None:
+    def _run(self, online: bool = True) -> None:
         cached = self.cached()
         if cached:
             self._emit((f"{self.KEY}_path", self._shown(cached[1])))
-            self._status(f"{self.NAME} {self._label(cached[0])} - checking for updates...")
+            self._status(f"{self.NAME} {self._label(cached[0])}" + (" - checking for updates..." if online else ""))
         if self.WINDOWS_ONLY and sys.platform != "win32":
             if not cached:
                 self._status(f"Auto-download is Windows-only: install {self.NAME} with your package manager.")
+            return
+        if not online:
+            if not cached:
+                self._status(f"{self.NAME} is downloaded the first time it is needed.")
             return
         try:
             release = self._latest_release()

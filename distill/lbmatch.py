@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import gamemedia as mm
+from . import lbdump
 from . import games as gm
 from . import recomps as rc
 
@@ -119,6 +120,19 @@ def _read_entry(lb_id: str, slug: str) -> gm.Match | None:
     return gm.parse_launchbox_match(page, lb_id, slug)
 
 
+def _search_any(title: str, system: str):
+    """The candidates from the local LaunchBox database when it is there, else from the website."""
+    found = lbdump.search(title, gm.LB_PLATFORM_NAMES.get(system, system))
+    return found if found is not None else gm.lb_candidates(title, system)
+
+
+def _read_any(lb_id: str, slug: str) -> gm.Match | None:
+    """One entry as a Match, from the local database when it knows it, else from its web page."""
+    if (e := lbdump.entry(lb_id)) is not None:
+        return gm.Match(e["name"], gm.system_from_launchbox(e["platform"]), e["developer"], e["publisher"], e["year"], e["genres"], e["overview"], lb_id)
+    return _read_entry(lb_id, slug)
+
+
 def ensure_match(game: gm.Game, store: gm.GameStore, *, force: bool = False, strict: bool = False, search: Callable | None = None,
                  read: Callable | None = None, now: Callable[[], float] = time.time) -> bool:
     """Look the game up if that has not been done, and save the answer. Called off the UI thread. True when something about the game
@@ -127,7 +141,7 @@ def ensure_match(game: gm.Game, store: gm.GameStore, *, force: bool = False, str
     for a caller that wants to stop, where otherwise it is just not an answer."""
     if game.lb_match == CONFIRMED or (not force and not needs_match(game, now())):
         return False
-    search, read = search or gm.lb_candidates, read or _read_entry
+    search, read = search or _search_any, read or _read_any
     title = game.name.strip()
     system = "" if game.system == gm.UNKNOWN else game.system
     with _gate:

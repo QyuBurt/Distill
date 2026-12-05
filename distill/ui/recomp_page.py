@@ -55,7 +55,7 @@ ART_WORKERS = 6  # posters fetched at once, only for what is on screen; a rate-l
 
 def cover_pixmap(path: Path | None, w: int, h: int, dpr: float = 1.0) -> QPixmap | None:
     """The whole picture scaled to fit inside w x h, or None when it can't be read. Box art comes in every shape (N64 boxes are wider
-    than tall), so it is never cropped - and never padded either: the picture keeps its own shape and whoever draws it sizes the
+    than tall), so this never crops (the grid's posters are cut to one shape afterwards: poster_fill) - and never padded either: the picture keeps its own shape and whoever draws it sizes the
     poster to match (`art_rect` in the grid, the cover label on the page), so there are no grey bars beside a narrow cover."""
     if path is None:
         return None
@@ -65,6 +65,30 @@ def cover_pixmap(path: Path | None, w: int, h: int, dpr: float = 1.0) -> QPixmap
     pix = pix.scaled(int(w * dpr), int(h * dpr), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     pix.setDevicePixelRatio(dpr)
     return pix
+
+
+def poster_fill(pix: QPixmap, w: int, h: int) -> QPixmap:
+    """The cover as a poster of exactly w x h, so every poster in the grid is the same shape. A cover close to portrait is scaled to
+    fill it and trimmed at the edges (a box a few per cent off 7:10 loses next to nothing); one far from it (an N64 box, a wide
+    banner) is shown whole, centred on the card colour, rather than cut in half."""
+    dpr = pix.devicePixelRatio() or 1.0
+    tw, th = max(1, int(w * dpr)), max(1, int(h * dpr))
+    out = QPixmap(tw, th)
+    out.setDevicePixelRatio(dpr)
+    out.fill(T.card)
+    if pix.width() <= 0 or pix.height() <= 0:
+        return out
+    shape, want = pix.width() / pix.height(), w / h
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    if abs(shape - want) / want <= 0.3:
+        fit = pix.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        p.drawPixmap(0, 0, fit, (fit.width() - tw) // 2, (fit.height() - th) // 2, tw, th)
+    else:
+        fit = pix.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        p.drawPixmap((tw - fit.width()) // 2, (th - fit.height()) // 2, fit)
+    p.end()
+    return out
 
 
 def title_lines(fm, text: str, width: int) -> list[str]:
@@ -135,8 +159,9 @@ class CoverFrame(QLabel):
 
     editRequested = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, hover_edit: bool = True) -> None:
         super().__init__()
+        self.hover_edit = hover_edit  # False where the page already has an Edit button of its own (the game page)
         self.edit_btn = QToolButton(self)
         self.edit_btn.setFixedSize(34, 34)
         self.edit_btn.setIconSize(QSize(18, 18))
@@ -161,9 +186,10 @@ class CoverFrame(QLabel):
         self._place()
 
     def enterEvent(self, event) -> None:
-        self._place()
-        self.edit_btn.show()
-        self.edit_btn.raise_()
+        if self.hover_edit:
+            self._place()
+            self.edit_btn.show()
+            self.edit_btn.raise_()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -493,7 +519,7 @@ class RecompMixin:
         self.rc_root_edit.setPlaceholderText("Not set. New installs go into Distill's own folder; pick one to keep them all together.")
         self.rc_root_edit.setToolTip("Where recomps are installed, and the place Distill looks for ones you already have. "
                                      "Updates keep your saves and settings: only files the download replaces are touched.")
-        self.rc_root_btn = QPushButton("Choose...")
+        self.rc_root_btn = QPushButton("Browse...")
         self.rc_root_btn.clicked.connect(self._rc_choose_root)
         symbolize(self.rc_root_btn, "folder-open", "Choose the Recomps folder")
         self.rc_scan_btn = QPushButton("Find installed")
@@ -576,17 +602,25 @@ class RecompMixin:
         column = QVBoxLayout(panel)
         column.setContentsMargins(14, 10, 14, 10)
         column.setSpacing(8)
-        for box in self._rc_filter_options():
-            if box is self.rc_new:  # (the one option with a number to set beside it)
-                row = QHBoxLayout()
-                row.setSpacing(8)
-                row.addWidget(box)
-                row.addWidget(self.rc_new_days)
-                row.addStretch(1)
-                column.addLayout(row)
-            else:
-                column.addWidget(box)
-            box.toggled.connect(self._rc_filters_changed)
+        for title, boxes in self._rc_filter_groups():
+            heading = QLabel(title)
+            heading.setObjectName("pathLabel")
+            column.addWidget(heading)
+            for box in boxes:
+                if box is self.rc_new:  # (the one option with a number to set beside it)
+                    row = QHBoxLayout()
+                    row.setSpacing(8)
+                    row.addWidget(box)
+                    row.addWidget(self.rc_new_days)
+                    row.addStretch(1)
+                    column.addLayout(row)
+                else:
+                    column.addWidget(box)
+                box.toggled.connect(self._rc_filters_changed)
+        self.rc_filter_clear = QPushButton("Clear filters")
+        self.rc_filter_clear.setAutoDefault(False)
+        self.rc_filter_clear.clicked.connect(self._rc_clear_filters)
+        column.addWidget(self.rc_filter_clear)
         holder = QWidgetAction(self.rc_filter_menu)
         holder.setDefaultWidget(panel)
         self.rc_filter_menu.addAction(holder)
@@ -807,7 +841,7 @@ class RecompMixin:
         self.rcd_game_toggle.setCheckable(True)
         self.rcd_game_toggle.setFlat(True)
         self.rcd_game_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.rcd_game_toggle.setIconSize(QSize(14, 14))
+        self.rcd_game_toggle.setIconSize(QSize(icons.CHEVRON_PX, icons.CHEVRON_PX))
         self.rcd_game_toggle.setStyleSheet("text-align: left; padding: 2px 0;")
         self.rcd_game_toggle.toggled.connect(self._rc_toggle_game)
         self.rcd_game_toggle.setVisible(False)
@@ -835,7 +869,7 @@ class RecompMixin:
         self.rcd_notes_toggle.setCheckable(True)
         self.rcd_notes_toggle.setFlat(True)
         self.rcd_notes_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.rcd_notes_toggle.setIconSize(QSize(14, 14))
+        self.rcd_notes_toggle.setIconSize(QSize(icons.CHEVRON_PX, icons.CHEVRON_PX))
         self.rcd_notes_toggle.setStyleSheet("text-align: left; padding: 2px 0;")
         self.rcd_notes_toggle.toggled.connect(self._rc_toggle_notes)
         self.rcd_notes_card.add(self.rcd_notes_toggle)
@@ -892,7 +926,7 @@ class RecompMixin:
         self._rc_refresh_status()
 
     def _rc_apply_catalog(self, catalog: list, first: bool = False) -> None:
-        keep = self.rc_system.currentText() if self.rc_system.currentIndex() > 0 else ""
+        keep = self.rc_system.currentData() if self.rc_system.currentIndex() > 0 else ""
         self._rc_catalog_raw = catalog
         self._rc_raw = {r.id: r for r in catalog}
         catalog = [rc.with_chosen_source(r, self.rc_store) for r in catalog]  # (from the repository the person chose, or the recommended one)
@@ -904,18 +938,26 @@ class RecompMixin:
                 self._rc_by_id.setdefault(kid.id, rc.with_chosen_source(kid, self.rc_store))
         self.rc_system.blockSignals(True)
         self.rc_system.clear()
-        self.rc_system.addItem("All systems")
-        for system in sorted({r.system for r in catalog}, key=str.casefold):
-            self.rc_system.addItem(system)
-        if keep and (i := self.rc_system.findText(keep)) > 0:
+        self.rc_system.addItem("All systems", "")
+        per_system: dict[str, int] = {}
+        for r in catalog:
+            per_system[r.system] = per_system.get(r.system, 0) + 1
+        for system in sorted(per_system, key=str.casefold):  # (A-Z: a long list is found by name; the count says how many are there)
+            self.rc_system.addItem(f"{system} ({per_system[system]})", system)
+        if keep and (i := self.rc_system.findData(keep)) > 0:
             self.rc_system.setCurrentIndex(i)
         self.rc_system.blockSignals(False)
-        keep_kind = self.rc_kind.currentText() if self.rc_kind.currentIndex() > 0 else ""
+        keep_kind = self.rc_kind.currentData() if self.rc_kind.currentIndex() > 0 else ""
         self.rc_kind.blockSignals(True)
         self.rc_kind.clear()
-        self.rc_kind.addItem("All types")
-        self.rc_kind.addItems(rc.kinds_in(catalog))
-        if keep_kind and (i := self.rc_kind.findText(keep_kind)) > 0:
+        self.rc_kind.addItem("All types", "")
+        per_kind: dict[str, int] = {}
+        for r in catalog:
+            for k in rc.kinds_of(r):
+                per_kind[k] = per_kind.get(k, 0) + 1
+        for kind in rc.kinds_in(catalog):
+            self.rc_kind.addItem(f"{kind} ({per_kind.get(kind, 0)})", kind)
+        if keep_kind and (i := self.rc_kind.findData(keep_kind)) > 0:
             self.rc_kind.setCurrentIndex(i)
         self.rc_kind.blockSignals(False)
         self._rc_fill()
@@ -979,7 +1021,7 @@ class RecompMixin:
         if chosen is search:
             key = self.rc_store.sgdb_key()
             if not key:
-                msgbox.information(self, "Search SteamGridDB", "Searching SteamGridDB needs a free API key. Add yours under Settings > API keys > Games & artwork, then try again.")
+                msgbox.information(self, "Search SteamGridDB", "Searching SteamGridDB needs a free API key. Add yours under Settings > API Keys > Games & artwork, then try again.")
                 return
             dlg = CoverSearchDialog(self, key, r.game or r.name)
             if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:
@@ -1097,8 +1139,8 @@ class RecompMixin:
 
     def _rc_fill(self, *_a) -> None:
         text = self.rc_search.text().lower().split()
-        system = self.rc_system.currentText() if self.rc_system.currentIndex() > 0 else ""
-        kind = self.rc_kind.currentText() if self.rc_kind.currentIndex() > 0 else ""
+        system = self.rc_system.currentData() or ""
+        kind = self.rc_kind.currentData() or ""
         mine = self.rc_mine.isChecked()
         installed = self.rc_installed.isChecked()
         only_bookmarked = self.rc_bookmarked.isChecked()
@@ -1173,7 +1215,23 @@ class RecompMixin:
         """The poster for the grid. Called while painting, so only what is on screen is ever loaded or fetched."""
         if r.id not in self._rc_art:
             self._rc_ensure_art(r)
-        return self._rc_art.get(r.id)
+        return self._rc_poster(r.id)
+
+    def _rc_poster(self, rid: str) -> QPixmap | None:
+        """The grid's poster for a recomp: its cover cut to the one poster shape (see poster_fill), kept until the cover changes.
+        The page's own big cover keeps the picture's real shape (`_rc_art`)."""
+        art = self._rc_art.get(rid)
+        if art is None:
+            return None
+        cache = self.__dict__.setdefault("_rc_poster_cache", {})
+        hit = cache.get(rid)
+        if hit is not None and hit[0] == art.cacheKey():
+            return hit[1]
+        if len(cache) > ART_CACHE_MAX:
+            cache.clear()
+        poster = poster_fill(art, POSTER_W, POSTER_H)
+        cache[rid] = (art.cacheKey(), poster)
+        return poster
 
     def _rc_ensure_art(self, r: rc.Recomp) -> None:
         """Load the cached poster now, and queue a background fetch for a missing one (or a better one, once a SteamGridDB key is set)."""
@@ -1282,7 +1340,7 @@ class RecompMixin:
         if not grid.rect().intersects(cell):
             return None
         slot = QRectF(cell.x() + (cell.width() - POSTER_W) / 2, cell.y() + 6, POSTER_W, POSTER_H)  # the same slot the delegate paints into
-        poster = art_rect(slot, self._rc_art.get(rid)).toRect()
+        poster = art_rect(slot, self._rc_poster(rid)).toRect()
         return QRect(grid.mapTo(self.settings_scroll.viewport(), poster.topLeft()), poster.size())
 
     def _rc_cancel_flight(self) -> None:
@@ -1388,7 +1446,7 @@ class RecompMixin:
         self.rcd_notes_ver.setVisible(bool(version))
         on = self.rcd_notes_toggle.isChecked()
         self.rcd_notes_toggle.setText("Hide release notes" if on else "Show release notes")
-        self.rcd_notes_toggle.setIcon(icons.icon("chevron-down" if on else "chevron-right", T.fg3, 14))
+        self.rcd_notes_toggle.setIcon(icons.icon("chevron-down" if on else "chevron-right", T.fg3, icons.CHEVRON_PX))
 
     @staticmethod
     def _rc_needs_game(r: rc.Recomp) -> bool:
@@ -1596,7 +1654,7 @@ class RecompMixin:
         self.rcd_game_toggle.setVisible(over)
         on = self.rcd_game_toggle.isChecked()
         self.rcd_game_toggle.setText("Show less" if on else "Show more")
-        self.rcd_game_toggle.setIcon(icons.icon("chevron-up" if on else "chevron-down", T.fg3, 14))
+        self.rcd_game_toggle.setIcon(icons.icon("chevron-up" if on else "chevron-down", T.fg3, icons.CHEVRON_PX))
 
     def _rc_toggle_game(self, open_: bool) -> None:
         self.rcd_game.set_expanded(open_)
@@ -1749,8 +1807,19 @@ class RecompMixin:
             self._rc_refresh_detail()
         self._rc_refresh_status()
 
+    def _rc_filter_groups(self) -> list[tuple[str, list[AnimRadio]]]:
+        """The filter menu's options under short headings, in the order they are shown."""
+        return [("Yours", [self.rc_mine, self.rc_installed, self.rc_bookmarked, self.rc_set_up, self.rc_has_game]),
+                ("Compatibility", [self.rc_playable, self.rc_deck]),
+                ("Show", [self.rc_new, self.rc_hide_ai])]
+
     def _rc_filter_options(self) -> list[AnimRadio]:
-        return [self.rc_mine, self.rc_installed, self.rc_bookmarked, self.rc_new, self.rc_has_game, self.rc_set_up, self.rc_playable, self.rc_deck, self.rc_hide_ai]
+        return [box for _title, boxes in self._rc_filter_groups() for box in boxes]
+
+    def _rc_clear_filters(self) -> None:
+        for box in self._rc_filter_options():
+            if box.isChecked():
+                box.setChecked(False)
 
     def _rc_show_filters(self) -> None:
         self.rc_filter_menu.exec(self.rc_filter_btn.mapToGlobal(QPoint(0, self.rc_filter_btn.height() + 4)))
@@ -1759,6 +1828,11 @@ class RecompMixin:
         """The filter button says whether any option is on: it takes the accent colour, and its tooltip lists them."""
         names = [box.text() for box in self._rc_filter_options() if box.isChecked()]
         self.rc_filter_btn.setProperty("accent", bool(names))
+        self.rc_filter_btn.setText(str(len(names)) if names else "")  # how many are on, beside the icon
+        self.rc_filter_btn.setFixedWidth(62 if names else 46)
+        clear = getattr(self, "rc_filter_clear", None)
+        if clear is not None:
+            clear.setEnabled(bool(names))
         self.rc_filter_btn.style().unpolish(self.rc_filter_btn)
         self.rc_filter_btn.style().polish(self.rc_filter_btn)
         self.rc_filter_btn.setToolTip("Filters on: " + ", ".join(names) + ". Click to change them." if names else
@@ -2013,7 +2087,10 @@ class RecompMixin:
                 note = lambda t: self.ui_q.put(("recomp_note", t))  # noqa: E731
                 found = rc.merge_matches(rc.match_library(catalog, entries, stop, note) if entries else {},
                                          rc.match_games(catalog, games, stop, note, game_sources.label))
-                found = recompmatch.apply_confirmed(found, recompmatch.confirmed(self.rc_store), games, game_sources.label)  # (the player's word wins)
+                picks = recompmatch.confirmed(self.rc_store)
+                found = recompmatch.apply_confirmed(found, picks, games, game_sources.label)  # (the player's word wins)
+                auto = recompmatch.auto_picks(catalog, games, found, picks, lambda rid: recompmatch.dismissed(self.rc_store, rid))
+                found = recompmatch.apply_auto(found, auto, games, game_sources.label)  # (then the game Distill is certain of)
             except Exception as exc:
                 self.ui_q.put(("recomp_owned", None, "" if quiet else f"Check failed: {exc}"))
                 return
@@ -2049,6 +2126,7 @@ class RecompMixin:
                 except Exception:  # noqa: BLE001 - a picture that can't be found is a poster made from the letters
                     path = None
             shown = cover_pixmap(path, POSTER_CARD.width(), POSTER_CARD.height(), dpr)
+            shown = poster_fill(shown, POSTER_CARD.width(), POSTER_CARD.height()) if shown is not None else None  # the same shape as the grid's
             pix = rounded_pixmap(shown if shown is not None else placeholder_pixmap(title, POSTER_CARD.width(), POSTER_CARD.height(), dpr), 10)
             self._rc_card_art[key] = pix
         return pix
@@ -2069,6 +2147,9 @@ class RecompMixin:
         v = CardView(phase=ph, title=title, status=cc.status_text(ph, own), poster=self._rc_card_poster(game, title))
         v.chips, v.chips_tip = cc.need_chips(want), cc.need_tip(want)
         v.matched = bool(gid) and recompmatch.confirmed(self.rc_store).get(r.id) == gid
+        v.auto = bool(own is not None and getattr(own, "auto", False)) and not v.matched
+        if v.auto and game is not None and game.installed and library_games.cover_path(game) is None:
+            self._gm_ensure_art(game)  # matched by itself: find its cover too (the card redraws when it arrives)
         if own is not None and own.path:
             v.place = (own.source or "a source") if own.remote else str(Path(own.path).parent)
             v.place_tip = own.path
@@ -2101,7 +2182,7 @@ class RecompMixin:
             v.extras.insert(0, (kind, text))
         if addons and not copying:
             kinds = {a.kind for a in addons}
-            v.addons_text = "+ Update / DLC" if len(kinds) > 1 else "+ DLC" if kinds == {recompaddons.DLC} else "+ Update"
+            v.addons_text = "Update / DLC" if len(kinds) > 1 else "DLC" if kinds == {recompaddons.DLC} else "Update"
         self._rc_fill_addon_menu(inst, held, addon_game, addons)
         self.rcd_card.paint(v, animate)
 
@@ -2156,6 +2237,8 @@ class RecompMixin:
             try:
                 found = rc.merge_matches(rc.match_library([r], entries) if entries else {}, rc.match_games([r], games, None, lambda t: None, game_sources.label))
                 found = recompmatch.apply_confirmed(found, {rid: picks[rid]} if rid in picks else {}, games, game_sources.label)
+                auto = recompmatch.auto_picks([r], games, found, picks, lambda x: recompmatch.dismissed(self.rc_store, x))
+                found = recompmatch.apply_auto(found, auto, games, game_sources.label)
             except Exception:  # noqa: BLE001 - fall back to the full check
                 self.ui_q.put(("recomp_one", rid, None, True))
                 return
@@ -2354,7 +2437,7 @@ class RecompMixin:
         if old is None:  # not looked for yet: say nothing rather than "none found"
             return game, addons, notes
         if game.update and not updates:
-            notes.append(("muted", f"Update{f' {need}' if need else ''}: none found."))
+            notes.append(("muted", f"{'Optional update' if game.update_optional else 'Update'}{f' {need}' if need else ''}: none found."))
         elif game.update and need and not any(recompaddons.meets(a, game.update_need) is not False for a in updates):
             notes.append(("warn", f"Updates found are older than {need}."))
         if game.dlc == "needed" and not any(a.kind == recompaddons.DLC for a in addons):

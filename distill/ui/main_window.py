@@ -11,7 +11,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEasingCurve, QEvent, QRect, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QRect, QSize, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QLineEdit,
@@ -136,6 +136,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._dl_paused_total, self._dl_pause_t, self._dl_eta_tick = 0.0, None, 0.0
         self._dl_page, self._dl_label, self._dl_prog_text = "dl", "Downloading...", "Download Progress: 0 / 0"
         self._settings_visible = True
+        self._folded_pages: set[str] = set()  # pages whose options the person folded away: each page keeps its own choice (and it is remembered)
         self._theming = False
         self._qss = ""
         self.ui_q: queue.SimpleQueue = queue.SimpleQueue()
@@ -149,6 +150,9 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._pending_tools = set(TOOLS) - set(DOWNLOAD_TOOLS)  # the conversion tools the Start button waits for
         self._pending_dl = set(DOWNLOAD_TOOLS)  # yt-dlp / ffmpeg still being checked
         self._installing: set[str] = set()  # ... and those being downloaded right now
+        self._ready_memo: dict[str, tuple[str, bool, float]] = {}  # tool -> (path as typed, is there a runnable copy, when it was looked)
+        self._dots_soon_timer: QTimer | None = None
+        self._tools_online: set[str] = set()  # tools whose check for a newer release has been made this session (see _ensure_tools_online)
 
         self.current_page = "recomps"  # opens on PC Recomps; a saved page from the last run still wins
         self.tabs: dict[str, TabUI] = {}
@@ -205,10 +209,19 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._poll.timeout.connect(self._poll_events)
         self._poll.start(50)
         QApplication.styleHints().colorSchemeChanged.connect(lambda *_: QTimer.singleShot(60, self._apply_theme))
-        for manager in (ChdmanManager, DolphinToolManager, MaxCsoManager, PkgExtractorManager,
-                        PkgToAnyPs5Manager, ZArchiveManager, Ps3QddManager, XdvdfsManager, AnyPS5Manager,
-                        NscbManager, HactoolnetManager, NupManager, YtdlpManager, FfmpegManager):
-            threading.Thread(target=manager(self.ui_q.put).run, daemon=True).start()
+        # ONE thread reports what is already on disk and goes nowhere near the network: the check for newer releases (14 requests to
+        # GitHub, and the downloads) happens when a tool is first needed (_ensure_tools_online), not at launch
+        managers = (ChdmanManager, DolphinToolManager, MaxCsoManager, PkgExtractorManager,
+                    PkgToAnyPs5Manager, ZArchiveManager, Ps3QddManager, XdvdfsManager, AnyPS5Manager,
+                    NscbManager, HactoolnetManager, NupManager, YtdlpManager, FfmpegManager)
+        threading.Thread(target=self._tools_offline, args=(managers,), daemon=True, name="tools-offline").start()
+
+    def _tools_offline(self, managers) -> None:
+        for manager in managers:
+            try:
+                manager(self.ui_q.put).run(online=False)
+            except Exception:  # noqa: BLE001  (run() ends with its own ready event; one bad tool folder must not hold up the others)
+                pass
 
     def _apply_theme(self, palette: bool = True) -> None:
         if self._theming:
@@ -303,7 +316,18 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
                 pass
 
     def _sync_logo_tip(self) -> None:
-        self.logo.setToolTip("Switch to the light look" if T.dark else "Switch to the dark look")
+        tip = "Switch to light theme" if T.dark else "Switch to dark theme"
+        self.logo.setToolTip(tip)
+        btn = getattr(self, "theme_btn", None)
+        if btn is not None:  # the visible switch: shows what you get, not what you have
+            btn.name = "sun" if T.dark else "moon"
+            btn.setToolTip(tip)
+            btn.update()
+        box = getattr(self, "theme_box", None)
+        if box is not None and box.isChecked() != T.dark:  # the Settings checkbox follows a change made anywhere else
+            box.blockSignals(True)
+            box.setChecked(T.dark)
+            box.blockSignals(False)
 
     def _toggle_theme(self) -> None:
         """Dark <-> light. The window as it is now is photographed and laid over the new look, then wiped away from the top left
@@ -374,6 +398,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         if not getattr(self, "_title_tinted", False):
             self._title_tinted = True
             self._tint_title_bar()
+            QTimer.singleShot(0, lambda: self.setWindowIcon(make_app_icon()))  # again once the native window exists: the taskbar sometimes missed the first one
 
     def _tint_title_bar(self) -> None:
         """Windows 10/11: ask for a title bar to match the theme, and on Windows 11 colour it like the sidebar. Best effort: a
@@ -399,7 +424,8 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             pass
 
     def changeEvent(self, event) -> None:
-        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ThemeChange) and not self._theming:
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ThemeChange) and not self._theming \
+                and QApplication.instance().palette() != T.palette():  # (a palette that is already ours is the echo of our own change: nothing to redo)
             QTimer.singleShot(0, self._apply_theme)
         super().changeEvent(event)
 
@@ -498,7 +524,9 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         hl.addLayout(titles, 1)
         self.settings_btn = QPushButton("Hide options")
         self.settings_btn.setToolTip("Fold away this page's options to give the log more room")
-        self.settings_btn.clicked.connect(lambda: self._set_settings_visible(not self._settings_visible))
+        self.settings_btn.setIconSize(QSize(icons.CHEVRON_PX, icons.CHEVRON_PX))
+        T.bind(self.settings_btn, self._sync_options_btn)
+        self.settings_btn.clicked.connect(self._options_clicked)
         hl.addWidget(self.settings_btn, 0, Qt.AlignmentFlag.AlignTop)
         col.addWidget(header)
         self.page_header = header  # Distill Resonance has a header of its own (see _show_page)
@@ -596,8 +624,8 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         for n in range(1, 10):  # Ctrl+1 ... Ctrl+9 open the first nine pinned pages, in sidebar order
             QShortcut(QKeySequence(f"Ctrl+{n}"), self, activated=lambda n=n: self._nav_nth(n))
         QShortcut(QKeySequence("Ctrl+B"), self, activated=lambda: self.compact_box.toggle())  # compact sidebar on / off
-        self._explain(self.pause_btn, "Ctrl+P: finish active jobs, start no new ones", "Nothing is running.")
-        self._explain(self.stop_btn, "Ctrl+.: abort the run (finished items are kept)", "Nothing is running.")
+        self._explain(self.pause_btn, "Pause (Ctrl+P): finish active jobs, start no new ones", "Nothing is running.")
+        self._explain(self.stop_btn, "Stop (Ctrl+.): abort the run, finished items are kept", "Nothing is running.")
         self.start_btn.setToolTip("Ctrl+Enter")
 
         self._refresh_nav_dots()
@@ -606,12 +634,31 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._side_raise()
         self._show_page(self.current_page)
 
+    def _options_clicked(self) -> None:
+        """Hide / Show options pressed: the choice belongs to this page, so the others are left as they were."""
+        visible = not self._settings_visible
+        self._set_settings_visible(visible)
+        if self._settings_visible == visible:
+            (self._folded_pages.discard if visible else self._folded_pages.add)(self.current_page)
+            self._persist_soon()
+
+    def _restore_options_fold(self) -> None:
+        """On arriving at a conversion page: its options as the person last left them (a running job folds them itself)."""
+        if getattr(self, "_log_shown", False) and not getattr(self, "is_processing", False):
+            self._set_settings_visible(self.current_page not in self._folded_pages)
+
     def _set_settings_visible(self, visible: bool) -> None:
         if visible == self._settings_visible or (not visible and not self._log_shown):
             return  # pages without a log keep their options on screen
         self._settings_visible = visible
         self.settings_scroll.setVisible(visible)
-        self.settings_btn.setText("Hide options" if visible else "Show options")
+        self._sync_options_btn()
+
+    def _sync_options_btn(self) -> None:
+        shown = getattr(self, "_settings_visible", True)
+        self.settings_btn.setText("Hide options" if shown else "Show options")
+        self.settings_btn.setIcon(icons.icon("chevron-up" if shown else "chevron-down", T.fg2, icons.CHEVRON_PX))
+        self.settings_btn.setToolTip("Fold away this page's options to give the log more room" if shown else "Bring this page's options back")
 
     def _build_sidebar(self) -> QWidget:
         side = SideCard()
@@ -645,6 +692,10 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         names.addWidget(sub)
         brand.addLayout(names)
         brand.addStretch(1)
+        self.theme_btn = IconButton("sun" if T.dark else "moon")  # the same switch as the logo, where people look for it
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        self._sync_logo_tip()
+        brand.addWidget(self.theme_btn, 0, Qt.AlignmentFlag.AlignTop)
         self.side_toggle = IconButton("sidebar")  # compact mode on / off
         self.side_toggle.clicked.connect(lambda: self.compact_box.toggle())
         self._sync_compact_ui()
@@ -652,7 +703,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         lay.addLayout(brand)
 
         self.nav_search = QLineEdit()  # filters the tools below; Enter opens the first match
-        self.nav_search.setPlaceholderText("Quick search tools...")
+        self.nav_search.setPlaceholderText("Search pages (Ctrl+K)")
         self.nav_search.setClearButtonEnabled(True)
         search_action = self.nav_search.addAction(icons.icon("search", T.fg3, 16), QLineEdit.ActionPosition.LeadingPosition)
         T.bind(self.nav_search, lambda: search_action.setIcon(icons.icon("search", T.fg3, 16)))
@@ -915,7 +966,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         numbered = {k: n for n, k in enumerate(self._pinned_pages()[:9], 1)}
         for key, item in self.nav_items.items():
             n = numbered.get(key)
-            item.setToolTip(f"{PAGE_INFO[key][0]}  (Ctrl+{n}; Ctrl+K finds any page)" if n else "")
+            item.setToolTip(f"{PAGE_INFO[key][0]} (Ctrl+{n})" if n else "")
 
     def _nav_nth(self, n: int) -> None:
         """Ctrl+1 ... Ctrl+9: the nth pinned tool, in sidebar order."""
@@ -968,14 +1019,36 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self.nav_items[key].badge = str(count) if count else ""
         self.nav_items[key].update()
 
+    READY_MEMO_S = 8.0  # how long "is the tool there" is remembered: a stat and a PATH search, which the dots and markers asked for every second
+
+    def _tool_ready_cached(self, key: str) -> bool:
+        """Is there a runnable copy of the tool (the rule the sidebar dots and footer markers use)? Remembered for a few seconds for the
+        same path; forgotten at once when a tool reports in (`_tool_ready`) or a check starts, so a download shows the moment it lands."""
+        path = self._tool_text(key)
+        now = time.monotonic()
+        memo = self._ready_memo.get(key)
+        if memo is not None and memo[0] == path and now - memo[2] < self.READY_MEMO_S:
+            return memo[1]
+        ready = bool(path) and (Path(resolve_tool_path(path)).is_file() or bool(shutil.which(path)))
+        self._ready_memo[key] = (path, ready, now)
+        return ready
+
+    def _refresh_nav_dots_soon(self) -> None:
+        """A burst of path changes (settings being restored, a tool folder scanned) is one refresh, made after the burst."""
+        if self._dots_soon_timer is None:
+            self._dots_soon_timer = QTimer(self)
+            self._dots_soon_timer.setSingleShot(True)
+            self._dots_soon_timer.setInterval(0)
+            self._dots_soon_timer.timeout.connect(self._refresh_nav_dots)
+        self._dots_soon_timer.start()
+
     def _refresh_nav_dots(self) -> None:
         """Green when a conversion tool is ready, amber while it is still being checked, red when it is missing."""
         if not self.nav_items:
             return
         for mode, tool in (("chd", "chdman"), ("rvz", "dolphin"), ("cso", "maxcso"), ("pkg", "shadplus"),
                            ("pkg5", "anyps5"), ("switch", "nscb"), ("zar", "zarchive"), ("ps3", "ps3qdd"), ("xbox", "xdvdfs")):
-            path = self._tool_text(tool)
-            ready = bool(path) and (Path(resolve_tool_path(path)).is_file() or bool(shutil.which(path)))
+            ready = self._tool_ready_cached(tool)
             if mode in self.nav_items:
                 self.nav_items[mode].state = "ok" if ready else "warn" if tool in self._pending_tools else "bad"
                 self.nav_items[mode].update()
@@ -1015,8 +1088,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             return
         states = []
         for key, name in (("ytdlp", "yt-dlp"), ("ffmpeg", "ffmpeg")):
-            path = self._tool_text(key)
-            ready = bool(path) and (Path(resolve_tool_path(path)).is_file() or bool(shutil.which(path)))
+            ready = self._tool_ready_cached(key)
             if key in self._installing:
                 state, note = "warn", "downloading or updating..."
             elif ready:
@@ -1030,7 +1102,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         has_torbox = bool(torbox_key())
         click = "  Click to see what is on your account." if has_torbox else ""
         states.append((provider.name, "ok", "default downloader: key saved" + (click if provider.key == "torbox" else ""))
-                      if provider else ("Debrid", "bad", "no downloader: add a TorBox or other debrid key under Settings > API keys > Downloads"))
+                      if provider else ("Debrid", "bad", "no downloader: add a TorBox or other debrid key under Settings > API Keys > Downloads"))
         if has_torbox and provider is not None and provider.key != "torbox":  # TorBox has a key but isn't first in line
             states.append(("TorBox", "ok", "key saved." + click))
         self.markers.set_states(states)
@@ -1069,6 +1141,8 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._inner_lay.setStretch(self._inner_lay.count() - 1, 0 if sound else 1)
         T.flush(self.pages[key])  # a page that waited out a theme change takes the new look before it slides in
         self.stack.setCurrentWidget(self.pages[key], 1 if further_up else -1)
+        if sound:
+            QTimer.singleShot(0, self._st_page_shown)  # the Home lists, their covers and the queue rows load when the page is first opened
         motion.set_visible(self.markers, key == "dl", axis="width")  # only Files & Torrents uses yt-dlp, ffmpeg and a debrid service
         title, blurb = PAGE_INFO[key]
         retitled = self.page_title.text() != title
@@ -1092,6 +1166,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._gm_sync_scrollbar()  # the Games page hides its scrollbar while it has no games; every other page keeps its own
         if key in getattr(self, "_refill_waiting", ()):
             self._theme_refill(key)
+        self._restore_options_fold()
         if key == "games":
             self._gm_on_show()
         elif key == "recomps":
@@ -1149,7 +1224,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             target = self._tool_target()
         away = target is not None and target[0] != page
         tip = (f"{PAGE_INFO[target[0]][0]} is running. Click the bar along the bottom to go back to it."
-               if away and target[0] in PAGE_INFO else "Ctrl+Enter")
+               if away and target[0] in PAGE_INFO else "Start (Ctrl+Enter)")
         if self.start_btn.toolTip() != tip:
             self.start_btn.setToolTip(tip)
 
