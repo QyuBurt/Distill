@@ -20,7 +20,7 @@ from .. import recomps as rc
 from . import icons, motion
 from .frameless import FramelessDialog, hairline
 from .theme import T
-from .widgets import Expander, accent_button, hint
+from .widgets import cancel_button, Expander, accent_button, hint
 
 OTHER = "Other"
 POSTER_W, POSTER_H = 200, 300  # 2:3, the shape of SteamGridDB's 600 x 900 poster
@@ -255,9 +255,7 @@ class CoverSearchDialog(FramelessDialog):
         foot = QHBoxLayout()
         foot.setContentsMargins(20, 12, 20, 14)
         foot.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         self.use_btn = accent_button("Use this cover")
         self.use_btn.setAutoDefault(False)
         self.use_btn.setEnabled(False)
@@ -555,9 +553,7 @@ class AddRecompDialog(FramelessDialog):
         foot.setContentsMargins(20, 12, 20, 14)
         foot.setSpacing(8)
         foot.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         self.add_btn = accent_button("Save" if existing else "Add recomp")
         self.add_btn.setAutoDefault(False)
         self.add_btn.setMinimumWidth(110)
@@ -694,7 +690,7 @@ class AddRecompDialog(FramelessDialog):
     def _search_cover(self) -> None:
         key = self.store.sgdb_key()
         if not key:
-            self._say("Searching SteamGridDB needs a free API key. Add yours under Settings > API keys > Games & artwork, then try again.", "warn")
+            self._say("Searching SteamGridDB needs a free API key. Add yours under Settings > API Keys > Games & artwork, then try again.", "warn")
             return
         dlg = CoverSearchDialog(self, key, self.game.text().strip() or self.name.text().strip())
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:

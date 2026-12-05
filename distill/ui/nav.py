@@ -5,12 +5,12 @@ from ..orgpages import ORG_PAGES
 
 
 NAV_GROUPS = (
-    ("GAMES", (("games", "Games"), ("recomps", "PC Recomps"), ("emus", "Emulators"))),
-    ("DOWNLOADS", (("dl", "Files & Torrents"), ("sound", "Distill Resonance"))),
-    ("TOOLS", (("convert", "All Tools"),)),  # every converter and organiser on one page, each with a pin for the sidebar
-    ("CONVERT & COMPRESS", (("chd", "CHD Compression"), ("cso", "CSO (PSP Images)"), ("ps3", "PS3 ISO / Folder"),
-                            ("pkg", "PS4 PKG Manager"), ("pkg5", "PS5 PKG Manager"), ("rvz", "RVZ (Dolphin)"),
-                            ("switch", "Switch NSZ / NUP"), ("xbox", "Xbox ISO / XEX"), ("zar", "ZAR Archive Tool"))),
+    ("GAMES", (("games", "Games"), ("recomps", "PC Recomps"), ("emus", "Emulators"), ("sound", "Distill Resonance"))),
+    ("DOWNLOADS", (("dl", "Files & Torrents"),)),
+    # the hub first, then every converter: one group instead of two. A sidebar label is the page's own title, so the two never disagree
+    ("TOOLS", (("convert", "All Tools"), ("chd", "CHD Compression"), ("cso", "CSO Compression"), ("ps3", "PS3 ISO & Folder"),
+               ("pkg", "PS4 PKG Manager"), ("pkg5", "PS5 PKG Manager"), ("rvz", "RVZ Compression"),
+               ("switch", "Switch NSZ / NUP"), ("xbox", "Xbox ISO / XEX"), ("zar", "ZAR Compression"))),
     ("ORGANISE LIBRARY", tuple((p.key, p.nav) for p in ORG_PAGES)),  # in the order you would use them
 )
 
@@ -20,20 +20,20 @@ PAGE_INFO = {
     "convert": ("All Tools", "Every converter and library organiser in one place. Open one, and pin the ones you use to the sidebar."),
     "chd": ("CHD Compression", "Convert CD and DVD images (PS1, PS2, Saturn, Dreamcast, CD-i and more) to compressed "
                               "CHD with chdman."),
-    "cso": ("CSO Compression (PSP)", "Compress PlayStation Portable ISO dumps into smaller .cso files with "
+    "cso": ("CSO Compression", "Compress PlayStation Portable ISO dumps into smaller .cso files with "
                                            "maxcso."),
     "pkg": ("PS4 PKG Manager", "Unpack PlayStation 4 .pkg files into game folders, with each game's "
                                           "updates merged in."),
     "pkg5": ("PS5 PKG Manager", "Unpack PlayStation 5 .pkg files, then relink them for AnyPS5 or pack them for "
                                  "KytyPS5."),
-    "ps3": ("PS3 ISO & Folder Converter", "Decrypt PlayStation 3 ISOs and keep them as ISOs, unpack them to game "
+    "ps3": ("PS3 ISO & Folder", "Decrypt PlayStation 3 ISOs and keep them as ISOs, unpack them to game "
                                           "folders, or both."),
-    "rvz": ("RVZ Compression (Dolphin)", "Convert GameCube and Wii discs to compressed RVZ with DolphinTool."),
-    "switch": ("Switch NSZ / NUP Converter", "Compress, decompress and merge Switch 1 games as NSZ / XCZ, or pack Switch 2 dumps "
+    "rvz": ("RVZ Compression", "Convert GameCube and Wii discs to compressed RVZ with DolphinTool."),
+    "switch": ("Switch NSZ / NUP", "Compress, decompress and merge Switch 1 games as NSZ / XCZ, or pack Switch 2 dumps "
                                            "into NUP with artwork."),
-    "xbox": ("Xbox ISO / XEX Repacker", "Repack Original Xbox and Xbox 360 disc images into smaller, verified .xiso "
+    "xbox": ("Xbox ISO / XEX", "Repack Original Xbox and Xbox 360 disc images into smaller, verified .xiso "
                                     "files with xdvdfs."),
-    "zar": ("ZAR Archive Compressor", "Compress PS4, PS5 and Xbox 360 games and their updates into single .zar "
+    "zar": ("ZAR Compression", "Compress PS4, PS5 and Xbox 360 games and their updates into single .zar "
                                    "archives."),
     "dl": ("Files & Torrents", "Download archive.org items, file lists, links, magnets and .torrent files, "
                                         "with resume and verification."),
@@ -96,5 +96,5 @@ PAGE_CHIP = {
     "convert": "TOOLS",
     "chd": "CHD", "cso": "PSP", "pkg": "PS4", "pkg5": "PS5", "ps3": "PS3", "rvz": "GAMECUBE / WII",
     "xbox": "XBOX", "switch": "SWITCH", "zar": "UTILITY", "fix": "ORGANISE", "extras": "ORGANISE", "patch": "ORGANISE", "bysystem": "ORGANISE",
-    "report": "ANALYTICS", "dl": "DOWNLOAD", "sound": "AUDIO", "games": "GAMES", "recomps": "GAMES", "emus": "GAMES",
+    "report": "ANALYTICS", "dl": "DOWNLOADS", "sound": "AUDIO", "games": "GAMES", "recomps": "GAMES", "emus": "GAMES",
 }

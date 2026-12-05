@@ -1,4 +1,4 @@
-"""One switch for every animation (Settings > Run Feedback > Reduce Motion), and the few motions the app shares: a
+"""One switch for every animation (Settings > General > Reduce motion), and the few motions the app shares: a
 smooth height fold (cards, sidebar groups, banners, the player), a fade for things that appear or go, an eased
 progress bar, and a short fade-in for dialogs. Every one of them is instant when motion is reduced, or while the
 window is not on screen."""

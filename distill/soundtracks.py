@@ -1032,11 +1032,11 @@ _RESOLVE_LOCK = threading.Lock()
 
 
 def resolve_url(url: str, prefer: str = "best") -> str:
-    """The address a track really streams or downloads from. Anything that is not a khinsider track page is
+    """The address (or, for YouTube, local file) a track really plays from. Anything that is not a khinsider track page is
     already one. Raises LinkError when the page has no file on it."""
-    if url.startswith("ytstream:"):  # a YouTube track: yt-dlp finds its audio address
+    if url.startswith("ytstream:"):  # a YouTube track: yt-dlp saves its audio, and the local file is played
         from . import ytmusic
-        return ytmusic.stream_url(url)
+        return ytmusic.fetch(url)
     if not is_khinsider_page(url):
         return url
     key = (url, prefer)
@@ -1242,7 +1242,7 @@ _DISC_FOLDER = re.compile(r"(?:cd|dis[ck])\s*0*(\d+)", re.IGNORECASE)
 
 def is_local_path(url: str) -> bool:
     """A file on this computer rather than an address on the net."""
-    return bool(url) and not url.lower().startswith(("http://", "https://"))
+    return bool(url) and not url.lower().startswith(("http://", "https://", "ytstream:"))  # ytstream: is YouTube's, not a file
 
 
 def _audio_files(folder: Path, depth: int = 2) -> list[Path]:

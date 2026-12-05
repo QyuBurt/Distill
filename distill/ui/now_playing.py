@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..mediaqueue import REPEAT_OFF, REPEAT_ONE
-from . import framemath, icons, motion, scratchmath
+from . import framemath, icons, motion, scratchmath, spinmath
 from .frameless import FramelessDialog
 from .theme import T
 
@@ -192,6 +192,9 @@ class CdArt(QWidget):
     DOWN = (0.20, 0.35)  # ...and, slowing down, it glides to rest (in about two seconds) instead of braking
     HOLD_MS = 220  # held this long without moving counts as grabbing it
     MOVE_PX = 4  # moved this far with the button down counts as grabbing it
+    THROW_TAU = 2.0  # seconds: the drag on a disc let go while turning (see spinmath.coast)
+    THROW_DRY = 40.0  # degrees a second every second: the little constant friction that settles it at the end
+    MAX_THROW = 1080.0  # the fastest a let-go can leave it turning, in degrees a second either way
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -202,6 +205,8 @@ class CdArt(QWidget):
         self._omega = 0.0  # degrees per second now
         self._angle = 0.0
         self._last = 0.0
+        self._thrown = False  # let go while turning: it coasts back to its speed instead of easing up from rest
+        self._track = spinmath.SpinTracker()  # how fast the hand has been turning it, over the last moments
         self._timer = motion.frame_timer(self)
         self._timer.timeout.connect(self._tick)
         self._held = False  # in a hand: it stays put until the hand lets go (and turns only as far as the hand does)
@@ -247,7 +252,7 @@ class CdArt(QWidget):
 
     # ---- motion ------------------------------------------------------------------------------
     def _run_timer(self) -> None:
-        if self.isVisible() and motion.on() and not self._held and (self._spinning or self._omega > 0.5) and not self._timer.isActive():
+        if self.isVisible() and motion.on() and not self._held and (self._spinning or self._thrown or abs(self._omega) > 0.5) and not self._timer.isActive():
             self._last = time.monotonic()
             self._timer.start(motion.frame_ms(self))
 
@@ -258,6 +263,9 @@ class CdArt(QWidget):
 
     def advance(self, dt: float) -> None:
         """Move the disc on by `dt` seconds."""
+        if self._thrown:
+            self._advance_thrown(dt)
+            return
         t1, t2 = self.UP if self._spinning else self.DOWN
         self._drive += ((1.0 if self._spinning else 0.0) - self._drive) * (1 - math.exp(-dt / t1))
         self._omega += (self._drive * self.SPIN - self._omega) * (1 - math.exp(-dt / t2))
@@ -265,6 +273,22 @@ class CdArt(QWidget):
             self._drive = self._omega = 0.0
             self._timer.stop()
         self._angle = (self._angle + self._omega * dt) % 360.0
+        self.update()
+
+    def _advance_thrown(self, dt: float) -> None:
+        """A disc let go while turning keeps its speed and loses it gradually, towards full speed if the music is playing and to a stop if
+        not (through zero if it was thrown backwards). The angle moves by the average speed over the frame, so it is smooth at any rate."""
+        target = self.SPIN if self._spinning else 0.0
+        before = self._omega
+        excess = spinmath.coast(before - target, dt, self.THROW_TAU, self.THROW_DRY)
+        self._omega = target + excess
+        self._drive = min(max(self._omega / self.SPIN, 0.0), 1.0)  # (so the ordinary easing carries on from here without a jump)
+        self._angle = (self._angle + 0.5 * (before + self._omega) * dt) % 360.0
+        if excess == 0.0:  # settled at its own speed
+            self._thrown = False
+            if not self._spinning:
+                self._drive = self._omega = 0.0
+                self._timer.stop()
         self.update()
 
     def showEvent(self, event) -> None:
@@ -299,6 +323,8 @@ class CdArt(QWidget):
         self._cursor = self.cursor()
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
         self._drive = self._omega = 0.0  # a hand on the record stops it at once
+        self._thrown = False
+        self._track.reset()
         self._timer.stop()
         self._moved_at = time.monotonic()
         self.update()
@@ -307,6 +333,10 @@ class CdArt(QWidget):
     def _let_go(self) -> None:
         self._held = False
         self.setCursor(self._cursor)
+        thrown = spinmath.throw_speed(self._track.speed(time.monotonic()), self.MAX_THROW) if motion.on() else None
+        self._track.reset()
+        if thrown is not None:  # let go while turning it: it carries on at that speed, then slows (the music itself carries on from where it was turned to)
+            self._omega, self._thrown = thrown, True
         self._run_timer()
         self.scratchEnded.emit()  # (the player starts again from here, which is what sets the disc turning)
 
@@ -341,6 +371,7 @@ class CdArt(QWidget):
         self._turned += step
         if motion.on():  # (with reduced motion the disc stays put, but the track still follows the hand)
             self._angle = (self._angle + step) % 360.0
+            self._track.add(now, step)
             self.update()
         self.scratched.emit(self._turned, self._speed)
 
@@ -516,7 +547,7 @@ class NowPlaying(QWidget):
         self._mute = QToolButton()
         self._mute.setObjectName("npButton")
         self._mute.setAutoRaise(True)
-        self._mute.setFixedSize(28, 26)
+        self._mute.setFixedSize(30, 28)
         self._mute.setCheckable(True)
         self._mute.toggled.connect(self._volume_moved)
         self._volume = QSlider(Qt.Orientation.Horizontal)
@@ -537,9 +568,10 @@ class NowPlaying(QWidget):
         b = QToolButton()
         b.setObjectName("npButton")
         b.setIcon(self._icon(icon))
-        b.setAccessibleName(tip)  # no hover tooltip; screen readers still get the name
+        b.setAccessibleName(tip)
+        b.setToolTip(tip)  # an icon with no words needs them on hover
         b.setAutoRaise(True)
-        b.setFixedSize(28, 26)
+        b.setFixedSize(30, 28)
         if signal is not None:
             b.clicked.connect(lambda _c=False: signal.emit())
         return b
@@ -573,9 +605,11 @@ class NowPlaying(QWidget):
         paint(self._shuffle, "shuffle", self._shuffle_on, T.accent_text)
         paint(self._repeat_btn, "repeat-one" if self._repeat == REPEAT_ONE else "repeat", self._repeat != REPEAT_OFF, T.accent_text)
         self._queue.setIcon(self._icon("list"))
-        self._like.setAccessibleName("Remove from your favourites" if self._liked else "Add to your favourites")
-        self._shuffle.setAccessibleName("Shuffle: on" if self._shuffle_on else "Shuffle: off")
-        self._repeat_btn.setAccessibleName({REPEAT_OFF: "Repeat: off", REPEAT_ONE: "Repeat: one"}.get(self._repeat, "Repeat: all"))
+        for button, words in ((self._like, "Remove from your favourites" if self._liked else "Add to your favourites"),
+                              (self._shuffle, "Shuffle: on" if self._shuffle_on else "Shuffle: off"),
+                              (self._repeat_btn, {REPEAT_OFF: "Repeat: off", REPEAT_ONE: "Repeat: one"}.get(self._repeat, "Repeat: all"))):
+            button.setAccessibleName(words)
+            button.setToolTip(words)
 
     # ---- volume -------------------------------------------------------------------------------
     def _volume_moved(self, *_args) -> None:
@@ -588,6 +622,7 @@ class NowPlaying(QWidget):
         silent = self._mute.isChecked() or self._volume.value() == 0
         self._mute.setIcon(self._icon("volume-muted" if silent else "volume"))
         self._mute.setAccessibleName("Unmute" if silent else "Mute")
+        self._mute.setToolTip("Unmute" if silent else "Mute")
         self._volume.setAccessibleName("Volume")
 
     def set_volume(self, level: float, muted: bool = False) -> None:
@@ -624,10 +659,12 @@ class NowPlaying(QWidget):
         self._art.set_spinning(playing)  # the disc eases up to speed, and coasts to a stop
         self._play.setIcon(self._icon("pause" if playing else "play"))
         self._play.setAccessibleName("Pause" if playing else "Play")
+        self._play.setToolTip("Pause" if playing else "Play")
 
     def set_can_skip(self, back: bool, forward: bool) -> None:
         self._forward.setEnabled(forward)  # 'previous' always works: it restarts the track when there is none before
         self._back.setAccessibleName("Previous track" if back else "Restart this track")
+        self._back.setToolTip("Previous track" if back else "Restart this track")
 
     def set_duration(self, ms: int) -> None:
         self._duration = max(int(ms), 0)

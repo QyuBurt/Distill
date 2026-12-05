@@ -155,7 +155,7 @@ ORG_PAGES: tuple[OrgPage, ...] = (
             "Use this first. One step at a time, in order: tidy filenames, group multi-disc games with a playlist, "
             "fix broken playlists, repair disc images.",
             (ORG_TOOLS["tidy"], ORG_TOOLS["multi"], ORG_TOOLS["playlists"], ORG_TOOLS["discfix"])),
-    OrgPage("extras", "Remove Extras / Junk", "Remove Extras & Junk",
+    OrgPage("extras", "Remove Extras & Junk", "Remove Extras & Junk",
             "Use this to free space. One step at a time, in order: leftovers, duplicate games, extra releases. "
             "Nothing is removed until you select it and confirm.",
             (ORG_TOOLS["cleanup"], ORG_TOOLS["dupes"], ORG_TOOLS["onegr"])),

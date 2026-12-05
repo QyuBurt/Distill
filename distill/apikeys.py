@@ -1,9 +1,9 @@
 """Every key and login the person has given Distill, kept in ONE encrypted file: distill_keys.json. No Qt in here.
 
-    keys    SteamGridDB, GitHub and RetroAchievements (Settings > API keys > Games and Updates). RomM and the other Games sources keep their
+    keys    SteamGridDB, GitHub and RetroAchievements (Settings > API Keys > Games and Updates). RomM and the other Games sources keep their
             sign-ins here too, as 'src_<id>', but they are set up in Games > Libraries > Add source
     logins  archive.org, 1fichier, TorBox and other debrid services, Prowlarr and any other file host
-            (Settings > API keys > Downloads). Only written while "Remember" is ticked there.
+            (Settings > API Keys > Downloads). Only written while "Remember" is ticked there.
 
 The file is sealed the way remembered logins always were (see secretstore.py): encrypted for this Windows account, or with
 a key in the system keyring, or plain text next to the app where neither exists. Older versions kept these in two files

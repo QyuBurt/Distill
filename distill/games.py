@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from . import artsources
+from . import knownmerges
+from . import regionorder
 from . import launchprofile as lp
 from . import libretro_cores as lc
 from . import recomps as rc
@@ -1018,27 +1020,25 @@ def verify_games(games: Iterable[Game], dat, stop: threading.Event, note: Callab
 
 # ---- versions of one game ---------------------------------------------------------------------------------------------
 def version_key(g: Game) -> tuple[str, str]:
-    """Games with the same key are versions of one game: the same name on the same platform (regions, revisions, formats)."""
-    return re.sub(r"\W+", " ", g.name.casefold()).strip(), g.system
+    """Games with the same key are versions of one game: the same name on the same platform (regions, revisions, formats), or names that
+    the known-merges list (knownmerges.py) says are one game sold under different names."""
+    return knownmerges.group_key(g.system, g.name) or (re.sub(r"\W+", " ", g.name.casefold()).strip(), g.system)
 
 
-def _region_rank(region: str) -> int:
-    r = (region or "").casefold()
-    for rank, word in enumerate(("usa", "world", "europe", "uk", "japan")):
-        if word in r:
-            return rank
-    return 9
+def _region_rank(region: str, path: str = "") -> tuple[int, int]:
+    """Where a version stands in the player's region and language order (Settings > General > Cover art); smaller shows first."""
+    return regionorder.rank(region, path)
 
 
 def group_versions(games: list[Game]) -> list[tuple[Game, list[Game]]]:
     """(the version to show, all the versions) for each game, in the order the games came in. The one shown is a favourite, else the
-    last played, else the best-known region (USA, World, Europe...), else the first."""
+    last played, else the best version in the player's language and region order, else the first."""
     groups: dict[tuple[str, str], list[Game]] = {}
     for g in games:
         groups.setdefault(version_key(g), []).append(g)
     out = []
     for versions in groups.values():
-        shown = min(enumerate(versions), key=lambda iv: (not iv[1].favorite, -iv[1].last_played, _region_rank(iv[1].region), iv[0]))[1]
+        shown = min(enumerate(versions), key=lambda iv: (not iv[1].favorite, -iv[1].last_played, _region_rank(iv[1].region, iv[1].path), iv[0]))[1]
         out.append((shown, versions))
     return out
 
@@ -1816,36 +1816,6 @@ def forget_cover(game: Game) -> bool:
 
 def cover_path(game: Game) -> Path | None:
     return rc.cached_cover(shim(game))  # type: ignore[arg-type]
-
-
-# ---- covers for a title that is not in the library (the recomp Game card, recompcover.py) --------------------------------
-def title_cover_id(title: str, system: str) -> str:
-    """The name a cover found for a bare title is kept under: the same for the same title on the same console however it is spelled
-    ('Sonic Unleashed' and 'sonic  unleashed!'), and never a library game's id (those start with 'g')."""
-    name = re.sub(r"\W+", " ", title.casefold()).strip()
-    key = f"{name}|{canonical_system(system).casefold()}"
-    return "t-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
-
-
-def title_shim(title: str, system: str) -> GameShim:
-    """What the cover lookup is told about a bare title: named the way the library names a game, so it is looked up the same way."""
-    console = canonical_system(system)
-    return GameShim(title_cover_id(title, system), title, LB_PLATFORM_NAMES.get(console, console))
-
-
-def title_cover_path(title: str, system: str) -> Path | None:
-    """The cover already found for this title and console, if any."""
-    return rc.cached_cover(title_shim(title, system))  # type: ignore[arg-type]
-
-
-def fetch_title_cover(title: str, system: str, sgdb_key: str = "", retry: bool = False) -> Path | None:
-    """Find a cover for a title that is not a library game: the same lookup as fetch_cover (LaunchBox first, then SteamGridDB with the
-    player's key), kept under the title's own name."""
-    target = title_shim(title, system)
-    found = rc.fetch_cover(target, sgdb_key="", retry=retry)  # type: ignore[arg-type]
-    if found is None and sgdb_key:
-        found = rc.fetch_cover(target, sgdb_key=sgdb_key, retry=True)  # type: ignore[arg-type]
-    return found
 
 
 @dataclass(slots=True)

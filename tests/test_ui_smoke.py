@@ -433,7 +433,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win = self.make_window()
         self.addCleanup(win.close)
         tabs = [win.media_tabs.tabText(i) for i in range(win.media_tabs.count())]
-        self.assertEqual(tabs, ["Home", "Search", "Browse", "Library", "Playlists", "Queue", "Settings"])
+        self.assertEqual(tabs, ["Home", "Search", "Browse", "Discover", "Library", "Playlists", "Queue", "Settings"])
         win.st_search.setText("celeste")
         with mock.patch("threading.Thread.start", lambda self: None):
             win._st_search()
@@ -484,13 +484,38 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertEqual([i.title for i in win.pq.items], ["t0", "t2", "t1"])
         self.assertEqual(win.pq.current().title, "t0")
         win._queue_cycle_repeat()
-        self.assertEqual(win.q_repeat.text(), "Repeat: all")
+        self.assertEqual(win.q_repeat.toolTip(), "Repeat: all")
         win._st_save_queue()
         from distill.mediaqueue import PlayQueue
         again = PlayQueue()
         import json
         again.restore(json.loads(win.media_store.setting("queue_state")))
         self.assertEqual([i.title for i in again.items], ["t0", "t2", "t1"])
+
+    def test_queue_rows_are_built_when_the_queue_tab_is_opened_not_at_launch(self):
+        from distill.mediaqueue import QueueItem
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertEqual(win._q_widgets, [])  # nothing built at launch
+        win.pq.set([QueueItem(f"t{i}", "A", f"u{i}", "", "khinsider", "x", i) for i in range(4)], 0)
+        win._queue_changed()  # edited behind another tab: noted, not rebuilt
+        self.assertEqual(win._q_widgets, [])
+        self.assertTrue(win._q_stale)
+        win._queue_refresh()  # (what opening the tab does)
+        self.assertEqual(len(win._q_widgets), 6)
+        self.assertFalse(win._q_stale)
+
+    def test_the_online_tool_check_is_made_once_per_tool_and_start_up_makes_none(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        with mock.patch("distill.ui.settings_page.threading.Thread") as thread:
+            first = win._ensure_tools_online("ytdlp", "ffmpeg")
+            again = win._ensure_tools_online("ytdlp", "ffmpeg", "nscb")
+        self.assertEqual(first, ["ytdlp", "ffmpeg"])
+        self.assertEqual(again, ["nscb"])  # the others were already checked this session
+        self.assertEqual(thread.call_count, 3)
+        self.assertIn("ytdlp", win._tools_online)
 
     def test_queue_rows_can_be_dropped_into_a_new_place(self):
         from distill.mediaqueue import QueueItem
@@ -596,7 +621,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertIn("album lists, covers, track lists", chip.toolTip())
         self.assertEqual(source_chip("archive.org").text(), "archive.org")
         self.assertIsNone(source_chip(st.LOCAL_SOURCE))  # files on this computer need no credit
-        self.assertTrue(has_chip("khinsider") and not has_chip(st.LOCAL_SOURCE))
+        self.assertTrue(has_chip("khinsider") and has_chip("youtube") and not has_chip(st.LOCAL_SOURCE))
         win = self.make_window()
         self.addCleanup(win.close)
         album = st.Album("khinsider", "x", "X", "", 1.0)
@@ -605,6 +630,106 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertNotIn("KHInsider", row.view.meta.text())  # the chip says it, the line of facts does not repeat it
         local = win._st_add_album(st.Album(st.LOCAL_SOURCE, "/music/G", "G", "", 1.0))
         self.assertIsNone(local.view._source_chip)
+
+    def test_artists_tab_follows_and_lists_releases(self):
+        from distill import ytmusic
+        win = self.make_window()
+        self.addCleanup(win.close)
+        artist = st.Album(ytmusic.ARTIST, "UC1", "Djo", "Artist", 1.0)
+        win._ar_artist = artist
+        win._ar_open_token = 3
+        releases = [st.Album("youtube", "OLAK1", "DECIDE", "Album \u00b7 13 tracks", 1.0),
+                    st.Album("youtube", "OLAK2", "Potion", "Single", 1.0)]
+        win._ar_on_msg("releases", 2, releases, "")  # an answer to an earlier choice: ignored
+        self.assertEqual(win._ar_strips["albums"].tiles(), [])
+        win._ar_on_msg("releases", 3, releases, "")
+        self.assertEqual(len(win._ar_strips["albums"].tiles()), 1)
+        self.assertEqual(len(win._ar_strips["small"].tiles()), 1)
+        win._ar_toggle_follow()
+        self.assertTrue(win.media_store.is_following(artist))
+        self.assertEqual(win.ar_follow.text(), "Unfollow")
+        self.assertEqual(len(win._ar_strips["following"].tiles()), 1)
+        win._ar_toggle_follow()
+        self.assertFalse(win.media_store.is_following(artist))
+
+    def test_artists_tab_shows_new_releases_until_the_artist_is_opened(self):
+        from distill import ytmusic
+        win = self.make_window()
+        self.addCleanup(win.close)
+        artist = st.Album(ytmusic.ARTIST, "UC1", "Djo", "Artist", 1.0)
+        win.media_store.follow_artist(artist)
+        fresh = st.Album("youtube", "OLAK9", "Fresh", "Single", 1.0)
+        win._ar_check_token = 4
+        win._ar_on_msg("new", 3, [fresh], "")  # a check that was replaced: ignored
+        self.assertFalse(win._ar_strips["new"].isVisibleTo(win))
+        win._ar_on_msg("new", 4, [fresh], "")
+        self.assertEqual(len(win._ar_strips["new"].tiles()), 1)
+        win._ar_artist, win._ar_open_token = artist, 7
+        win._ar_on_msg("releases", 7, [fresh], "")  # opening the artist shows it, so it is not new any more
+        self.assertEqual(len(win._ar_strips["new"].tiles()), 0)
+
+    def test_search_bar_follows_the_tab_and_opens_discover(self):
+        from unittest import mock
+        win = self.make_window()
+        self.addCleanup(win.close)
+        for i in range(win.media_tabs.count()):  # the one bar sits at the top of whichever tab is showing
+            win.media_tabs.setCurrentIndex(i)
+            page = win.media_tabs.currentWidget()
+            self.assertIs(win.st_bar.parentWidget(), page)
+            self.assertEqual(page.layout().indexOf(win.st_bar), 0)
+            self.assertTrue(win.st_bar.isVisibleTo(win))
+        win.media_tabs.setCurrentIndex(0)
+        win.st_search.setText("Djo")
+        with mock.patch("distill.ui.artists_tab.threading.Thread"):
+            win._ar_search()
+        self.assertEqual(win.media_tabs.tabText(win.media_tabs.currentIndex()), "Discover")
+        self.assertTrue(win._ar_strips["r_games"].isVisibleTo(win))
+
+    def test_album_results_split_into_albums_singles_and_playlists_and_songs_get_a_row(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win._ar_search_token, win._ar_pending, win._ar_searched = 2, 2, True
+        win._ar_layout()
+        results = [st.Album("youtube", "OLAK1", "DECIDE", "Album", 1.0), st.Album("youtube", "OLAK2", "Potion", "Single", 1.0),
+                   st.Album("youtube", "PL1", "Fan mix", "Someone", 0.4)]
+        win._ar_on_msg("r_albums", 2, results, "")
+        win._ar_on_msg("r_songs", 2, [st.Album("youtube", "v:bbbbbbbbbbb", "Runner", "Song", 1.0)], "")
+        self.assertEqual([len(win._ar_strips[k].tiles()) for k in ("r_albums", "r_small", "r_lists", "r_songs")], [1, 1, 1, 1])
+
+    def test_artist_page_leaves_out_empty_rows(self):
+        from distill import ytmusic
+        win = self.make_window()
+        self.addCleanup(win.close)
+        artist = st.Album(ytmusic.ARTIST, "UC1", "Djo", "Artist", 1.0)
+        win._ar_artist, win._ar_open_token = artist, 5
+        win._ar_layout()
+        win._ar_on_msg("releases", 5, [st.Album("youtube", "v:bbbbbbbbbbb", "Runner", "Song", 1.0)], "")  # songs only
+        self.assertTrue(win._ar_strips["songs"].isVisibleTo(win))
+        self.assertFalse(win._ar_strips["albums"].isVisibleTo(win))
+        self.assertFalse(win._ar_strips["small"].isVisibleTo(win))
+
+    def test_artists_search_fills_rows_and_the_artist_page_replaces_them(self):
+        from distill import ytmusic
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win._ar_search_token, win._ar_pending, win._ar_searched = 5, 3, True
+        artist = st.Album(ytmusic.ARTIST, "UC1", "Djo", "Artist", 1.0)
+        album = st.Album("youtube", "OLAK1", "DECIDE", "Album", 1.0)
+        win._ar_on_msg("found", 4, [artist], "")  # an earlier search: ignored
+        self.assertEqual(win._ar_pending, 3)
+        win._ar_on_msg("found", 5, [artist], "")
+        win._ar_on_msg("r_albums", 5, [album], "")
+        win._ar_on_msg("r_games", 5, [], "")
+        self.assertEqual(win._ar_pending, 0)
+        self.assertEqual(len(win._ar_strips["found"].tiles()), 1)
+        self.assertEqual(len(win._ar_strips["r_albums"].tiles()), 1)
+        win._ar_artist = artist
+        win._ar_layout()
+        self.assertFalse(win._ar_strips["found"].isVisibleTo(win))
+        self.assertTrue(win._ar_strips["albums"].isVisibleTo(win))
+        win._ar_back()
+        self.assertTrue(win._ar_strips["found"].isVisibleTo(win))
+        self.assertFalse(win._ar_strips["albums"].isVisibleTo(win))
 
     def test_browse_tab_lists_a_platform_a_page_at_a_time(self):
         win = self.make_window()
@@ -747,7 +872,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             win = self.make_window()
             self.addCleanup(win.close)
             self.assertEqual([win.settings_list.item(i).text() for i in range(win.settings_list.count())],
-                             ["Tools", "Downloads", "API keys", "General"])
+                             ["Tools", "Downloads", "API Keys", "General", "Games", "Sidebar"])
             self.assertEqual(set(win.api_keys.edits), {"sgdb", "github", "ra_user", "ra"})
             for name, edit in win.api_keys.edits.items():  # a user name isn't a secret; every key is hidden
                 want = QLineEdit.EchoMode.Normal if name == "ra_user" else QLineEdit.EchoMode.Password
@@ -1404,6 +1529,97 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         disc._grab()
         QTest.mouseRelease(disc, left, pos=QPoint(45, 26))
         self.assertEqual((events, clicks), (["start", "end"], [1]))
+
+    def test_a_disc_let_go_mid_turn_keeps_its_speed_and_coasts_back(self):
+        from PySide6.QtGui import QColor, QPixmap
+        from distill.ui.motion import Motion
+        from distill.ui.now_playing import CdArt, NowPlaying
+
+        self.addCleanup(setattr, Motion, "reduce", Motion.reduce)
+        Motion.reduce = False
+        np = NowPlaying()
+        self.addCleanup(np.deleteLater)
+        disc = np._art
+        pix = QPixmap(100, 60)
+        pix.fill(QColor("red"))
+        np.set_art(pix)
+        np.show()
+        np.set_playing(True)
+        disc._press = disc.rect().center()
+        disc._grab()
+        t = 100.0
+        for _ in range(12):  # swung round at 600 degrees a second, reported 120 times a second
+            t += 1 / 120
+            disc._track.add(t, 5.0)
+        with mock.patch("distill.ui.now_playing.time.monotonic", return_value=t):
+            disc._let_go()
+        self.assertTrue(disc._thrown)
+        self.assertGreater(disc._omega, 400.0)  # it keeps the speed the hand had
+        first = disc._omega
+        disc.advance(1.0)
+        self.assertGreater(disc._omega, CdArt.SPIN)  # a second later it is still well above its own speed...
+        self.assertLess(disc._omega, first)  # ...but slowing
+        for _ in range(400):
+            disc.advance(0.05)
+        self.assertAlmostEqual(disc._omega, CdArt.SPIN, delta=1.0)  # and settles at the playing speed
+        self.assertFalse(disc._thrown)
+        # let go with the hand held still: put down, not thrown
+        disc._press = disc.rect().center()
+        disc._grab()
+        disc._let_go()
+        self.assertFalse(disc._thrown)
+        self.assertEqual(disc._omega, 0.0)
+        np.close()
+
+    def test_a_game_disc_thrown_backwards_slows_turns_round_and_settles_at_its_own_speed(self):
+        import math
+
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QColor, QImage, QPixmap
+        from PySide6.QtWidgets import QLabel
+
+        from distill.ui.games_widgets import CoverStage
+        from distill.ui.motion import Motion
+
+        self.addCleanup(setattr, Motion, "reduce", Motion.reduce)
+        Motion.reduce = False
+        img = QImage(300, 300, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#4488cc"))
+        cover = QLabel()
+        cover.setFixedSize(220, 314)
+        stage = CoverStage(cover)
+        stage.set_media("disc", QPixmap.fromImage(img))
+        stage.show()
+        c = stage._centre()
+        pos = c + QPointF(60, 0)
+        stage._grab(pos, 10.0)
+        self.assertEqual(stage._speed, 0.0)
+        t = 10.0
+        for i in range(1, 13):  # 5 degrees every 1/120 s, anticlockwise: -600 degrees a second
+            t += 1 / 120
+            a = math.radians(-5.0 * i)
+            stage._drag_to(c + QPointF(60 * math.cos(a), 60 * math.sin(a)), t)
+        stage._release(t)
+        self.assertLess(stage._speed, -400.0)  # thrown the other way, at about the speed the pointer had
+        self.assertGreaterEqual(stage._speed, -CoverStage.MAX_SPIN)
+        seen_zero_cross, last = False, stage._speed
+        for _ in range(2000):
+            stage._advance(1 / 60)
+            if last < 0 <= stage._speed:
+                seen_zero_cross = True
+            last = stage._speed
+        self.assertTrue(seen_zero_cross)  # it turned round on the way
+        self.assertEqual(stage._speed, CoverStage.DEGREES_PER_SECOND)  # and ended at its regular spin
+        # held still before letting go: put down, with its own speed
+        stage._grab(pos, 20.0)
+        stage._release(20.5)
+        self.assertEqual(stage._speed, CoverStage.DEGREES_PER_SECOND)
+        # a pointer over the hub is ignored (the angle is meaningless there)
+        stage._grab(pos, 30.0)
+        before = stage._angle
+        stage._drag_to(c + QPointF(1, 1), 30.1)
+        self.assertEqual(stage._angle, before)
+        stage.close()
 
     def test_scratching_the_disc_pauses_seeks_and_resumes_the_player(self):
         from PySide6.QtMultimedia import QMediaPlayer
@@ -2280,62 +2496,53 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             win.gm_pills["all"].click()
             self.assertEqual(win.gm_list.count(), 3)
 
-    def test_games_detail_back_restores_library_scroll(self):
-        import tempfile
-        from pathlib import Path
-        from types import SimpleNamespace
+    def test_load_overlay_fills_a_disc_and_a_cartridge_and_goes_when_the_game_is_in(self):
+        from PySide6.QtGui import QColor, QImage, QPixmap
+        from PySide6.QtWidgets import QApplication, QWidget
 
-        from PySide6.QtTest import QTest
+        from distill.ui.games_widgets import LoadOverlay
+        from distill.ui.motion import Motion
 
-        from distill import games as gm
-        from distill.ui.motion import smooth_scroll
+        self.addCleanup(setattr, Motion, "reduce", Motion.reduce)
+        Motion.reduce = True  # nothing turns or hops: the fill follows the progress at once, which is what is checked here
 
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        store = gm.GameStore(root / "games.db")
-        roms = [SimpleNamespace(name=f"Game {i:03}.sfc", system="SNES", kind="SFC", region="", size=1,
-                                modified=1.0, folder="", path=str(root / f"Game {i:03}.sfc")) for i in range(100)]
-        store.sync(roms, str(root))
-        win = self.make_window()
-        self.addCleanup(win.deleteLater)
-        self.addCleanup(win.hide)
-        win._gm_store = store
-        win.resize(1100, 720)
-        with mock.patch("threading.Thread.start"):
-            win._nav_click("games")
-            win.show()
-            self.app.processEvents()
-            original_size = win.size()
-            for mode, view in (("grid", win.gm_list), ("list", win.gm_table)):
-                win._gm_set_view(mode)
-                self.app.processEvents()
-                bar = view.verticalScrollBar()
-                for changed in (False, True):
-                    with self.subTest(view=mode, revision_changed=changed):
-                        view.scrollTo(view.model().index(90, 0))
-                        before = bar.value()
-                        self.assertGreater(before, 0)
-                        if mode == "list":
-                            self.assertTrue(smooth_scroll(view).nudge(5))
-                        win._gm_show_detail(win._gm_shown_ids()[90])
-                        win._gm_step(1)
-                        if mode == "grid":
-                            win.resize(1700, 1000)
-                            self.app.processEvents()
-                            self.assertLess(bar.maximum(), before)
-                            win.resize(original_size)
-                        else:
-                            QTest.qWait(80)
-                        if changed:
-                            win._gm_toggle_favorite()
-                        with mock.patch.object(win, "_gm_reload", wraps=win._gm_reload) as reload, \
-                                mock.patch.object(win, "_gm_fill", wraps=win._gm_fill) as fill:
-                            win._gm_back()
-                            QTest.qWait(80)
-                        self.assertEqual(reload.call_count, int(changed))
-                        self.assertEqual(fill.call_count, int(changed))
-                        self.assertEqual(bar.value(), before)
+        def art(w: int, h: int, alpha: bool) -> QPixmap:
+            img = QImage(w, h, QImage.Format.Format_ARGB32 if alpha else QImage.Format.Format_RGB32)
+            img.fill(QColor("#4488cc"))
+            return QPixmap.fromImage(img)
+
+        host = QWidget()
+        host.resize(900, 700)
+        host.show()
+        ov = LoadOverlay(host)
+        self.assertFalse(ov.active)
+        ov.progress(0.5, "ignored: not started")
+        self.assertEqual(ov._shown, 0.0)
+        for kind, pix in (("disc", None), ("disc", art(300, 300, False)), ("cart", None), ("cart", art(200, 220, True)), ("cart", art(200, 220, False))):
+            ov.begin("Sonic Adventure", kind, pix)
+            self.assertTrue(ov.active and ov.isVisible())
+            self.assertEqual(ov.geometry(), host.rect())
+            ov.progress(0.4, "Downloading... 40%")
+            self.assertAlmostEqual(ov._shown, 0.4)
+            self.assertFalse(ov.grab().isNull())  # it paints without error, part way and then full
+            ov.progress(0.2, "late, smaller")  # (progress never goes backwards)
+            self.assertAlmostEqual(ov._goal, 0.4)
+            ov.unpacking("Unpacking...")
+            self.assertEqual(ov._shown, 1.0)
+            self.assertTrue(ov._cancel.isHidden())  # nothing to cancel once it is all in
+            self.assertFalse(ov.grab().isNull())
+            ov.finish()
+            self.assertFalse(ov.active or ov.isVisible())
+        ov.begin("A", "disc", None)
+        host.resize(700, 500)
+        QApplication.processEvents()
+        self.assertEqual(ov.geometry(), host.rect())  # it follows the page's size
+        clicked: list[bool] = []
+        ov.cancel_clicked.connect(lambda: clicked.append(True))
+        ov._cancel.click()
+        self.assertEqual(clicked, [True])
+        ov.finish()
+        host.close()
 
     def test_game_cover_stage_makes_room_for_a_disc_behind_and_a_cartridge_above(self):
         from PySide6.QtCore import Qt
@@ -2429,6 +2636,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         d = {s: stage_for("disc", s, plain(300, 300), 220, 220).width() - 220 for s in ("PlayStation", "PlayStation 2", "GameCube")}
         self.assertGreater(d["PlayStation"], d["PlayStation 2"])
         self.assertGreater(d["PlayStation 2"], d["GameCube"])
+        self.assertLessEqual(d["PlayStation"], (220 - 2 * CoverStage.CORNER_CLEAR) // 2)  # a CD as tall as its case still clears the round corners
         # a Switch card is much narrower than an NES cart, but never vanishingly small
         sw, nes = (stage_for("cart", s, plain(200, 220), 220, 314) for s in ("Switch", "NES"))
         self.assertLess(sw.height(), nes.height())

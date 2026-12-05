@@ -5,6 +5,7 @@ Methods only; the state lives on DistillWindow (set up by `_gm_init`). The widge
 `distill/games.py`."""
 from __future__ import annotations
 
+import json
 import math
 import threading
 import time
@@ -18,6 +19,8 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog, QF
 
 from .. import apikeys, artprogress
 from .perf import LruDict, debounce_text
+from .. import knownmerges as km
+from ..linksource import servers_of as ls_servers
 from .. import libraryhealth as lh
 from .. import datlibrary, datname, dumpstatus, gamerename, savebackup
 from .. import mediascrape as ms
@@ -31,7 +34,7 @@ from .. import recomps as rc
 from ..droproute import DropTarget, route_drop
 from ..models import fmt_size
 from ..organize import find_library
-from . import flight, icons, motion, msgbox, shimmermath
+from . import flight, icons, loadmath as lmath, motion, msgbox, shimmermath
 from .games_dialog import ClickLabel, EditGameDialog, ImagePreview, LibrariesDialog, PlatformSetupDialog, RetroAchievementsDialog, StatsDialog
 from .emu_cards import LAUNCHBOX_COLOUR, FactList, SourceChip, chip_css, clear_layout, pill_css, section_header, TwoColumn
 from .motion import smooth_scroll
@@ -41,15 +44,16 @@ from .recomp_page import ART_CACHE_MAX, DETAIL_H, DETAIL_W, ID_ROLE, CoverFrame,
 from .theme import T
 from .widgets import accent_button, Card, detail_shell, ModalStack, SegmentedStrip, hint, symbolize
 from .games_health_dialog import LibraryHealthDialog
+from .games_merge_dialog import MergedGamesDialog
 from .games_rename_dialog import RenameFromDatDialog
 from .games_manual_dialog import ManualPickerDialog
 from .games_saves_dialog import BackupAllDialog, SavesDialog
 from .games_scrape_dialog import MediaScrapeDialog
 from .games_uninstall_dialog import InstalledRommDialog
 from .shimmer import FetchStrip, Shimmer, fade_in
-from .games_widgets import (BackdropView, BADGE, ButtonFill, CoverStage, ROMM_COLOUR, cell_metrics, COUNT_ROLE, EmptyLibrary, GameDelegate, GameGrid, GridPage,
+from .games_widgets import (BackdropView, BADGE, ButtonFill, CoverStage, FAV_COLOUR, ROMM_COLOUR, cell_metrics, COUNT_ROLE, EmptyLibrary, GameDelegate, GameGrid, GridPage,
                             HEALTH_ROLE, HStrip, LinkChip, NotesEdit, PAGE_MIN_H, Pill, PILL_COLOURS, PlatformLogo, poster_rect, RA_COLOUR,
-                            RailDelegate, SelectionBar, SHOT_H, SHOT_W, StarRating, StatStrip, StatTile, ZOOM_STEPS, _tile_pixmap, _when)
+                            LoadOverlay, RailDelegate, SelectionBar, SHOT_H, SHOT_W, StarRating, StatStrip, StatTile, ZOOM_STEPS, _tile_pixmap, _when)
 
 
 GM_ART_WORKERS = 8  # covers fetched at once (was 6). LaunchBox itself is paced by lbthrottle, which adds requests while it answers and holds back when it says slow down
@@ -216,9 +220,10 @@ class GamesMixin:
         self.gm_zoom_slider.setToolTip("Poster size")
         self.gm_zoom_slider.valueChanged.connect(self._gm_zoom_changed)
         small, big = QLabel(), QLabel()
-        for lab, size in ((small, 11), (big, 16)):
+        for lab, size, tip in ((small, 10, "Smaller posters"), (big, 20, "Larger posters")):  # the same picture, small and large: no words needed
             lab.setPixmap(icons.pixmap("image", T.fg3, size))
-            lab.setToolTip("Poster size")
+            lab.setToolTip(tip)
+            lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
         bar.addWidget(self.gm_search, 1)
         bar.addWidget(self.gm_sort_box)
         bar.addWidget(self.gm_filter_btn)
@@ -338,6 +343,8 @@ class GamesMixin:
         view = BackdropView()
         self.gmd_view = view
         lay = detail_shell(view)  # no back button: click outside the card (or Esc) to close it, like every detail page
+        self.gmd_overlay = LoadOverlay(view)  # the disc or cartridge that fills while the game is downloaded and unpacked
+        self.gmd_overlay.cancel_clicked.connect(lambda: self._gm_cancel_install(self._gm_current))
 
         hero = Card()
         hero.lay.setContentsMargins(22, 20, 22, 18)
@@ -346,9 +353,7 @@ class GamesMixin:
         T.bind_css(hero, self._gm_hero_css)
         top = QHBoxLayout()
         top.setSpacing(22)
-        self.gmd_cover = CoverFrame()
-        self.gmd_cover.editRequested.connect(lambda: self._gm_edit(self._gm_current))  # the same window as the grid's pencil (cover included)
-        self.gmd_cover.edit_btn.setToolTip("Edit this game")
+        self.gmd_cover = CoverFrame(hover_edit=False)  # the Edit button beside Favourite does this; two pencils for one window was one too many
         self.gmd_cover.setFixedSize(DETAIL_W, DETAIL_H)
         self.gmd_cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.gmd_cover.setWordWrap(True)
@@ -642,6 +647,7 @@ class GamesMixin:
         """Re-read the saved library: the pills' counts, the sidebar's platforms and collections, then the grid."""
         self._gm_dumps = self.gm_store.dump_statuses()
         total, fav, played = self.gm_store.totals()
+        self._gm_total_files = total  # the pills count files; the grid shows one poster per game (versions are folded together)
         for key, text, n in (("all", "All games", total), ("fav", "Favourites", fav), ("recent", "Recently played", played),
                              ("new", "Recently added", self.gm_store.recent_added()), ("installed", "Installed", self.gm_store.installed_count())):
             self.gm_pills[key].setText(f"{text}  {n}")
@@ -906,7 +912,9 @@ class GamesMixin:
         shown = [x for x in shown if x]
         if not n:
             return "No game matches that." if self.gm_search.text().strip() or shown else "Nothing here yet."
-        return f"{n} game{'s' if n != 1 else ''} in {where}" + (f", filtered to {', '.join(shown)}" if shown else "") + "."
+        files = getattr(self, "_gm_total_files", n)
+        extra = f" ({files} files)" if self._gm_mode == "all" and not shown and where == "your library" and files > n else ""
+        return f"{n} game{'s' if n != 1 else ''} in {where}{extra}" + (f", filtered to {', '.join(shown)}" if shown else "") + "."
 
     def _gm_check_missing(self, games: list[gm.Game]) -> None:
         """Look (in the background: a drive can be slow) for shown games whose file isn't there, and dim them."""
@@ -981,6 +989,7 @@ class GamesMixin:
             menu.addAction(f"Installed {self._gm_sources_noun()} games...", lambda: self._gm_uninstall_window())
         menu.addAction("Fetch pictures...", lambda: self._gm_fetch_pictures())
         menu.addAction("Library health...", self._gm_library_health)
+        menu.addAction("Merged games...", self._gm_merged_games)
         menu.addAction("Stop checking dumps" if self._gm_dump_stop is not None else "Check dumps against my DATs", lambda: self._gm_check_dumps())
         menu.addAction("Rename files from my DATs...", self._gm_rename_from_dat)
         menu.addAction("Back up all saves...", self._gm_backup_all)
@@ -1001,6 +1010,36 @@ class GamesMixin:
             self._gm_filters[key] = value
         self._gm_leave_detail()
         self._gm_fill()
+
+    def _gm_server_menu(self, menu: QMenu, g: gm.Game) -> None:
+        """Server > Automatic / each server a not-yet-installed game is linked on: which one is asked first for this game."""
+        if not (g.remote and not g.installed and g.remote_id):
+            return
+        hosts = ls_servers(g.remote_id)
+        if len(hosts) < 2:
+            return
+        chosen = self.gm_store.setting(f"server_{g.id}", "")
+        sub = menu.addMenu("Server")
+        auto = sub.addAction("Automatic (my server order)")
+        auto.setCheckable(True)
+        auto.setChecked(not chosen or chosen not in hosts)
+        auto.triggered.connect(lambda _c=False: self.gm_store.set_setting(f"server_{g.id}", ""))
+        for host in hosts:
+            act = sub.addAction(host)
+            act.setCheckable(True)
+            act.setChecked(host == chosen)
+            act.triggered.connect(lambda _c=False, h=host: self.gm_store.set_setting(f"server_{g.id}", h))
+
+    def _gm_merged_games(self) -> None:
+        """The games the known-merges list joined (regional and alternative titles), with a button to split one off or put it back."""
+        rows = km.review(self.gm_store.games())
+        dlg = MergedGamesDialog(self, rows, self._gm_save_splits)
+        dlg.exec()
+        if dlg.touched:
+            self._gm_fill()
+
+    def _gm_save_splits(self) -> None:
+        self.gm_store.set_setting("merge_off", json.dumps(km.off()))
 
     def _gm_set_group(self, on: bool) -> None:
         self._gm_group = on
@@ -1039,6 +1078,10 @@ class GamesMixin:
         """Bring back the sort and poster size from the last run (without saving them again)."""
         key = self.gm_store.setting("sort", "name")
         self._gm_group = self.gm_store.setting("group", "1") != "0"
+        try:  # the games the player split off their known group (knownmerges.py)
+            km.set_off(json.loads(self.gm_store.setting("merge_off", "[]")))
+        except (TypeError, ValueError):
+            km.set_off(())
         self._gm_view = "list" if self.gm_store.setting("view") == "list" else "grid"
         col, _sep, way = self.gm_store.setting("list_sort", "name:asc").partition(":")
         self._gm_col = (col if col in gm.LIST_COLUMNS else "name", way == "desc")
@@ -1150,8 +1193,10 @@ class GamesMixin:
             if not self._gm_play_fill.isVisible():
                 self._gm_play_fill.begin()
             self._gm_play_fill.progress(self._gm_installs[g.id])
+            self._gm_sync_overlay(g)
             return
         self._gm_play_fill.finish()
+        self.gmd_overlay.finish()
         if g.remote and not g.installed:
             btn.setText("Install")
             btn.setEnabled(True)
@@ -1160,6 +1205,22 @@ class GamesMixin:
         else:
             btn.setText("Play")
             btn.setToolTip("")
+
+    def _gm_sync_overlay(self, g: gm.Game) -> None:
+        """The disc or cartridge over the page while this game comes in: started if it is not showing yet (the page was opened mid-download, say),
+        then brought up to date."""
+        ov = self.gmd_overlay
+        if not ov.active:
+            kind, pix = self.gmd_stage.media_source()  # the game's own picture when the page found one, else a plain disc or cartridge
+            ov.begin(g.name, kind or mm.media_kind(g.system) or "disc", pix)
+        self._gm_overlay_progress(g)
+
+    def _gm_overlay_progress(self, g: gm.Game) -> None:
+        frac = self._gm_installs.get(g.id, 0.0)
+        if g.remote_files > 1 and frac >= 0.999:  # a zip of several files: all of it is in, and now it is being unpacked
+            self.gmd_overlay.unpacking(lmath.status_text(1.0, True))
+        else:
+            self.gmd_overlay.progress(frac, lmath.status_text(frac, False, src.label(g.source)))
 
     def _gm_install(self, gid: str) -> None:
         """Download a game from its source on a worker thread (the button fills as it comes in), then start it with the emulator the page is set to."""
@@ -1231,6 +1292,8 @@ class GamesMixin:
                 self.gm_list.viewport().update()
                 if self._gm_current == gid and g is not None:
                     self._gm_play_fill.progress(self._gm_installs[gid])
+                    if self.gmd_overlay.active:
+                        self._gm_overlay_progress(g)
                     self.gmd_msg.setText(f"Installing from {src.label(g.source)}: {int(self._gm_installs[gid] * 100)}%")
                 if gid in self._gm_no_launch:
                     self._rc_game_progress(gid)
@@ -1670,6 +1733,7 @@ class GamesMixin:
                 menu.addAction("Play", lambda: self._gm_quick_play(gid))
                 menu.addAction(icons.icon("music", T.fg, 16), "Soundtrack", lambda: self._gm_soundtrack(gid))
             menu.addAction("Open details", lambda: self._gm_show_detail(gid))
+            self._gm_server_menu(menu, g)
             menu.addSeparator()
         menu.addAction("Deselect" if gid in self._gm_selected else "Select", lambda: self._gm_toggle_select(gid))
         menu.addAction("Remove from favourites" if all(x.favorite for x in games) else "Add to favourites", lambda: self._gm_bulk_favorite(ids))
@@ -2273,6 +2337,9 @@ class GamesMixin:
         self._gm_art.put(gid, pix, ART_CACHE_MAX)
         if repaint:
             self.gm_list.viewport().update()
+        if card_art := getattr(self, "_rc_card_art", None):  # a recomp's Game card showing a stand-in for this game: draw the cover now
+            if card_art.pop(gid, None) is not None and getattr(self, "_rc_current", ""):
+                QTimer.singleShot(0, self._rc_refresh_detail)
         if gid == self._gm_current and (cur := self._gm_by_id.get(gid)) is not None:
             if painting:  # (inside the grid's paint: resizing and filling the page's cover now would change widgets mid-paint)
                 QTimer.singleShot(0, lambda gid=gid: self._gm_refresh_detail_cover(gid))
@@ -2410,7 +2477,8 @@ class GamesMixin:
         self.gm_views.setCurrentIndex(0)
         if self.gm_store.revision != self._gm_rev_at_open:  # a favourite, a play or a new title changes the grid and the rail's counts
             self._gm_reload()
-        self._gm_scroll_list(self._gm_list_scroll)
+            self._gm_scroll_list(self._gm_list_scroll)  # back to where the grid was
+        # (nothing was saved while the card was up: the grid underneath is exactly as it was left, scroll position and all)
         if leaving is not None:
             self._gm_fly_to_poster(gid, *leaving)
 
@@ -2419,10 +2487,10 @@ class GamesMixin:
         return False  # the detail is a card over the blurred list: no cover flight
 
     def _gm_scroll_list(self, value: int) -> None:
-        """Restore the library's scroll position once pending item layout has updated the scrollbar range."""
-        view = self.gm_table if self._gm_view == "list" else self.gm_list
-        view.executeDelayedItemsLayout()
-        view.verticalScrollBar().setValue(value)
+        """Move the grid's scroll bar, now and once more after it has been laid out (a rebuilt list starts at the top)."""
+        bar = (self.gm_table if self._gm_view == "list" else self.gm_list).verticalScrollBar()
+        bar.setValue(value)
+        QTimer.singleShot(0, lambda: bar.setValue(value))
 
     def _gm_poster_box(self, gid: str) -> QRect | None:
         """Where this game's cover is in the grid, in the coordinates of the scroll area's viewport (where the flying picture lives); None when
@@ -2484,9 +2552,7 @@ class GamesMixin:
         self._gm_cancel_flight()
         leaving = None  # where this game's cover is in the grid, for it to glide up from
         if self.gm_views.currentIndex() == 0:
-            view = self.gm_table if self._gm_view == "list" else self.gm_list
-            smooth_scroll(view).target = None  # stop the wheel glide from carrying on behind the card
-            self._gm_list_scroll = view.verticalScrollBar().value()
+            self._gm_list_scroll = (self.gm_table if self._gm_view == "list" else self.gm_list).verticalScrollBar().value()
             self._gm_rev_at_open = self.gm_store.revision
             if self._gm_can_fly():
                 leaving = self._gm_poster_box(gid)
@@ -2642,9 +2708,9 @@ class GamesMixin:
         return self._gm_emu_options(g.system).effective(g.emulator or "")
 
     def _gm_paint_fav(self) -> None:
-        """The star button: a gold filled star for a favourite, an outline for any other game."""
+        """The heart button: a filled pink heart for a favourite, an outline for any other game."""
         fav = getattr(self, "_gm_is_fav", False)
-        self.gmd_fav.setIcon(icons.icon("star", QColor("#fbbf24"), 20) if fav else icons.icon("star-line", T.fg, 20))
+        self.gmd_fav.setIcon(icons.icon("heart-filled", FAV_COLOUR, 20) if fav else icons.icon("heart", T.fg, 20))
         self.gmd_fav.setToolTip("Favourite: click to remove it from your favourites" if fav else "Add this game to your favourites")
 
     def _gm_refresh_buttons(self) -> None:

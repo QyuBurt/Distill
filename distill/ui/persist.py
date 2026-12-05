@@ -97,9 +97,10 @@ class PersistMixin:
         for i, box in enumerate(self._org_recursive):
             self._persist_bind(f"org.recursive.{i}", box)
         for name in ("chd_compression", "cso_speed", "rvz_scrub", "rvz_level", "thread_budget", "io_mode", "temp_dir",
-                     "ps3_output", "pkg_layout", "pkg_merge", "pkg_zar", "ps5_kyty", "notify_check", "reduce_motion", "cover_region_1", "cover_region_2", "cover_region_3", "cover_region_4", "compact_box", "em_view_cards", "dl_watch", "dl_command", *SW_PERSIST):
+                     "ps3_output", "pkg_layout", "pkg_merge", "pkg_zar", "ps5_kyty", "notify_check", "reduce_motion", "cover_region_1", "cover_region_2", "cover_region_3", "cover_region_4", "language_order", "known_merges_box", "server_order", "split_downloads", "split_skip", "compact_box", "em_view_cards", "dl_watch", "dl_command", *SW_PERSIST):
             if (widget := getattr(self, name, None)) is not None:
                 self._persist_bind(name, widget)
+        self._p_binds["options.folded"] = (lambda: sorted(self._folded_pages), lambda v: self._folded_pages.update(v) if isinstance(v, list) else None)
         for key, box in getattr(self, "_pin_boxes", {}).items():  # which tools are pinned to the sidebar
             self._persist_bind(f"pin.{key}", box)
         for key in TOOLS:

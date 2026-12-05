@@ -132,7 +132,7 @@ class TorrentSearchDialog(FramelessDialog):
 
         self.status.setText("Searches Knaben and Torrents-CSV with no setup" +
                             (" and your Prowlarr indexers." if ts.prowlarr_config() else
-                             ". Add Prowlarr under Settings > API keys > Downloads for many more sites."))
+                             ". Add Prowlarr under Settings > API Keys > Downloads for many more sites."))
         self.query.setFocus()
 
     # ---- searching --------------------------------------------------------------------------------------------

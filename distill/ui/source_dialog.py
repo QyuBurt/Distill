@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBox
 from .. import recomps as rc
 from .frameless import FramelessDialog
 from .theme import T
-from .widgets import AnimRadio, accent_button, hint
+from .widgets import cancel_button, AnimRadio, accent_button, hint
 
 
 class SourceDialog(FramelessDialog):
@@ -76,9 +76,7 @@ class SourceDialog(FramelessDialog):
             reset.clicked.connect(self._reset)
             foot.addWidget(reset)
         foot.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         self.use_btn = accent_button("Use this repository")
         self.use_btn.setAutoDefault(False)
         self.use_btn.clicked.connect(self._accept)

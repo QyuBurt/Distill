@@ -82,7 +82,7 @@ Batch conversion with verification. Leave *Destination* blank and results are fi
 Work through the pages in order. Every change can be previewed first, and every run can be undone.
 
 1. **Fix Names & Discs.** Tidy filenames, group multi-disc games, repair playlists and repair disc images.
-2. **Remove Extras / Junk.** Remove leftovers, duplicates (by name, title, or identical contents) and extra releases (one game, one ROM). Nothing is deleted until you select it and confirm.
+2. **Remove Extras & Junk.** Remove leftovers, duplicates (by name, title, or identical contents) and extra releases (one game, one ROM). Nothing is deleted until you select it and confirm.
 3. **Patch ROMs.** Apply patches to ROMs.
 4. **Sort by System.** Put each game in a folder for its console, read from the file itself.
 5. **Library Report.** Verify against DAT files, check BIOS files, and export a searchable web page or spreadsheet. It changes nothing.

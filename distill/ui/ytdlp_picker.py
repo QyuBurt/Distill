@@ -254,6 +254,8 @@ class FormatRows(QObject):
     def _probe(self, url: str, panel: FormatPanel) -> None:
         if url in self._heights or url in self._pending:
             return
+        if (ensure := getattr(self.window(), "_ensure_tools_online", None)) is not None:
+            ensure("ytdlp", "ffmpeg")  # a video link was fetched: the release check start-up skipped happens now, once
         exe = ytdlp.find_exe()
         if exe is None:
             return
@@ -360,7 +362,7 @@ class DlDelegate(RevealDelegate):
         line = QStyleOptionViewItem(option)  # the row's own line: the cell as it is without the room under it
         line.rect = QRect(option.rect.left(), option.rect.top(), option.rect.width(), option.rect.height() - extra)
         if index.column() == 1:
-            icon = icons.pixmap("chevron-down" if extra > 0 else "chevron-right", T.fg3, 14)
+            icon = icons.pixmap("chevron-down" if extra > 0 else "chevron-right", T.fg3, icons.CHEVRON_PX)
             painter.drawPixmap(line.rect.left() + 6, line.rect.top() + (line.rect.height() - 14) // 2, icon)
             line.rect.adjust(CHEVRON_W, 0, 0, 0)
             if label:

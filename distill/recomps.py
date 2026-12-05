@@ -437,7 +437,7 @@ def inspect_repo(text: str, store: Store | None = None) -> RepoReport:
         facts = json.loads(_get(f"https://api.github.com/repos/{repo}", store.token() if store else "", "application/vnd.github+json"))
     except urllib.error.HTTPError as exc:
         rep.error = ("That repository doesn't exist, or it is private." if exc.code == 404 else
-                     "GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API keys > Updates."
+                     "GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API Keys > Updates."
                      if exc.code in (403, 429) else f"GitHub answered {exc.code}.")
         return rep
     except (urllib.error.URLError, OSError, ValueError):
@@ -1220,6 +1220,7 @@ class RomMatch:
     game_id: str = ""  # the Games library entry it was found as ('' = a file from the Library Report)
     remote: bool = False  # the game is on one of the Games sources and has not been downloaded yet: `path` is where it would go
     source: str = ""  # that source's name, for the button ('RomM')
+    auto: bool = False  # Distill was certain which game it is and matched it without being asked (the card's Change game undoes it)
 
 
 try:  # an optional file beside this one (distill/local_keys.py, never shipped in an update) that holds the person's own keys
@@ -1303,14 +1304,14 @@ class Store:
         for rid, d in raw.items():
             try:
                 out[rid] = RomMatch(d["status"], d.get("path", ""), d.get("note", ""), str(d.get("game_id", "")), bool(d.get("remote", False)),
-                                    str(d.get("source", "")))
+                                    str(d.get("source", "")), bool(d.get("auto", False)))
             except (KeyError, TypeError, AttributeError):
                 pass
         return out
 
     def set_owned(self, matches: dict[str, RomMatch]) -> None:
         with self._lock:
-            self.data["owned"] = {k: {"status": m.status, "path": m.path, "note": m.note, "game_id": m.game_id, "remote": m.remote, "source": m.source}
+            self.data["owned"] = {k: {"status": m.status, "path": m.path, "note": m.note, "game_id": m.game_id, "remote": m.remote, "source": m.source, "auto": m.auto}
                                   for k, m in matches.items()}
             self.data["owned_at"] = time.time()
             self.save()
@@ -1419,7 +1420,7 @@ class Store:
             return bool(self.data.get("find_new"))
 
     def sgdb_key(self) -> str:
-        """The key saved in Settings > API keys > Games & artwork; then one saved by an older version here (moved over on first
+        """The key saved in Settings > API Keys > Games & artwork; then one saved by an older version here (moved over on first
         use); then the built-in one; then $SGDB_API_KEY."""
         with self._lock:
             if old := str(self.data.pop("sgdb_key", "") or "").strip():
@@ -1441,7 +1442,7 @@ class Store:
             self.save()
 
     def token(self) -> str:
-        return github_token() or str(self.data.get("github_token") or "")  # (the field is an older hand-edit; Settings > API keys holds the key now)
+        return github_token() or str(self.data.get("github_token") or "")  # (the field is an older hand-edit; Settings > API Keys holds the key now)
 
     def cache_get(self, key: str, ttl: float = RELEASE_TTL) -> object | None:
         with self._lock:
@@ -1645,7 +1646,7 @@ def releases(repo: str, store: Store | None = None, force: bool = False) -> list
         if store and (stale := store.cache_stale(key)) is not None:
             return [_release_of(d) for d in stale]
         if exc.code in (403, 429):
-            raise RecompError("GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API keys > Updates.") from exc
+            raise RecompError("GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API Keys > Updates.") from exc
         if exc.code == 404:
             raise RecompError(f"{repo} has no public releases.") from exc
         raise RecompError(f"GitHub answered {exc.code}.") from exc
@@ -2806,8 +2807,13 @@ def match_library(recomps: Iterable[Recomp], entries: Iterable, stop: threading.
             named = any(bool(need := {w for w in n if w not in _STOP_WORDS}) and need <= words for n in rc.rom.names)
             if not named and not (rc.rom.sha1 or rc.rom.crc32):
                 continue
-            raw = not rc.rom.exts or ext in rc.rom.exts
-            hashable = bool(rc.rom.sha1 or rc.rom.crc32) and raw and e.size <= HASH_LIMIT
+            is_folder = e.kind.upper() == "FOLDER"  # a game dumped as a folder: its file is the one that starts it (default.xex, EBOOT.BIN)
+            if is_folder:
+                have = {".folder", Path(e.path).suffix.lower()}
+                raw = not rc.rom.exts or bool(have & set(rc.rom.exts))
+            else:
+                raw = not rc.rom.exts or ext in rc.rom.exts
+            hashable = bool(rc.rom.sha1 or rc.rom.crc32) and raw and e.size <= HASH_LIMIT and not is_folder
             got = None
             if hashable:
                 if e.path not in cache:
@@ -2820,7 +2826,8 @@ def match_library(recomps: Iterable[Recomp], entries: Iterable, stop: threading.
             elif got and named:
                 result = RomMatch("mismatch", e.path, "The file's checksum isn't one this project accepts (wrong region or revision?).")
             elif not got and named:
-                result = RomMatch("likely", e.path, "" if raw else f"It's a {ext[1:].upper()} file; the project needs the original dump.")
+                result = RomMatch("likely", e.path, "" if raw else "It's a folder of extracted files; the project needs the original dump." if is_folder
+                                  else f"It's a {ext[1:].upper()} file; the project needs the original dump.")
             if result and (best is None or rank[result.status] > rank[best.status]):
                 best = result
         if best:

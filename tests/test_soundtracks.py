@@ -495,6 +495,15 @@ class TooltipWrapTests(unittest.TestCase):
         self.assertFalse(looks_like_html("<Save to>/x"))
         self.assertTrue(looks_like_html("<b>Bold</b> tip"))
 
+    def test_one_sentence_tips_lose_their_full_stop_and_longer_ones_keep_theirs(self):
+        from distill.tooltips import tidy_tooltip
+
+        self.assertEqual(tidy_tooltip("Play this track."), "Play this track")
+        self.assertEqual(tidy_tooltip("Stop (Ctrl+.)"), "Stop (Ctrl+.)")
+        self.assertEqual(tidy_tooltip("Loading..."), "Loading...")
+        self.assertEqual(tidy_tooltip("One. Two."), "One. Two.")
+        self.assertEqual(tidy_tooltip("A.\nB."), "A.\nB.")
+
 
 if __name__ == "__main__":
     unittest.main()

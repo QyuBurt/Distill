@@ -365,6 +365,8 @@ class SwitchMixin:
         if temp_raw and not Path(temp_raw).is_dir():
             self._error("Error", f"The temp folder does not exist.\n\nPath checked: {temp_raw}")
             return None
+        if self._tools_wait(("nup",) if s2 else ("nscb",), also=("hactoolnet",) if not s2 else ()):
+            return None  # (the first Start goes online and fetches what is missing; press Start again)
         nscb, hac, nup = self._sw_tool("nscb"), self._sw_tool("hactoolnet"), self._sw_tool("nup")
         prod = resolve_tool_path(clean(self.sw_prod_keys.text()))
         title = resolve_tool_path(clean(self.sw_title_keys.text()))

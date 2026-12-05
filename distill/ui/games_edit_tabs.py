@@ -31,7 +31,7 @@ from .recomp_dialog import _caption, _icon_button, _stack
 from . import shimmermath
 from .shimmer import Shimmer, busy
 from .theme import T
-from .widgets import AnimCheckBox, accent_button, hint, symbolize
+from .widgets import cancel_button, AnimCheckBox, accent_button, hint, symbolize
 
 PICTURES = "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;All files (*)"
 PREVIEW_W, PREVIEW_H = 128, 96  # the box every picture sits in, whatever its shape
@@ -132,7 +132,7 @@ class _Row(QFrame):
         self.field.setFixedHeight(BTN_H)
         self.field.setMinimumWidth(120)
         self.find_btn = _icon_button("search", f"Look up a {title.lower()} online", size=(BTN_W, BTN_H))
-        self.file_btn = _icon_button("folder-open", "Add one from this computer", size=(BTN_W, BTN_H))
+        self.file_btn = _icon_button("upload", "Add one from this computer", size=(BTN_W, BTN_H))
         self.none_btn = _icon_button("trash", f"No {title.lower()} for this game", danger=True, size=(BTN_W, BTN_H))
         self.auto_btn = _icon_button("wand", "Automatic: go back to finding one online by itself", size=(BTN_W, BTN_H))
         for button in (self.find_btn, self.auto_btn):  # (hidden where a row has no use for it, but its room stays so the text boxes stay one length)
@@ -175,10 +175,10 @@ class PictureZoom(FramelessDialog):
         foot = QHBoxLayout()
         foot.setContentsMargins(20, 10, 20, 12)
         foot.setSpacing(8)
-        self.prev_btn, self.next_btn = QPushButton("‹"), QPushButton("›")
-        for button, step in ((self.prev_btn, -1), (self.next_btn, 1)):
+        self.prev_btn, self.next_btn = QPushButton("Previous"), QPushButton("Next")
+        for button, step, glyph in ((self.prev_btn, -1, "chevron-left"), (self.next_btn, 1, "chevron-right")):
             button.setAutoDefault(False)
-            button.setFixedWidth(44)
+            symbolize(button, glyph, button.text(), 44)
             button.setVisible(len(self.pics) > 1)
             button.clicked.connect(lambda _c=False, by=step: self._step(by))
         self.counter = QLabel()
@@ -717,9 +717,7 @@ class ArtPickerDialog(FramelessDialog):
         foot.setContentsMargins(20, 12, 20, 14)
         foot.addWidget(hint("Click the picks, then Use selected." if multi else "Click a picture to use it."))
         foot.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         foot.addWidget(cancel)
         if multi:
             use = accent_button("Use selected")

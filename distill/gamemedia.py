@@ -833,7 +833,7 @@ def ra_console_id(system: str) -> int:
 
 def _ra(endpoint: str, user: str, key: str, **params) -> object:
     if not user or not key:
-        raise MediaError("Add your RetroAchievements user name and Web API key in Settings > API keys > Games & artwork.")
+        raise MediaError("Add your RetroAchievements user name and Web API key in Settings > API Keys > Games & artwork.")
     query = urllib.parse.urlencode({"z": user, "y": key, **params})
     try:
         return json.loads(rc._get(f"{RA_API}{endpoint}?{query}", timeout=25))
