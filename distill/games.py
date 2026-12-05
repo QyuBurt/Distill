@@ -1818,6 +1818,36 @@ def cover_path(game: Game) -> Path | None:
     return rc.cached_cover(shim(game))  # type: ignore[arg-type]
 
 
+# ---- covers for a title that is not in the library (the recomp Game card, recompcover.py) --------------------------------
+def title_cover_id(title: str, system: str) -> str:
+    """The name a cover found for a bare title is kept under: the same for the same title on the same console however it is spelled
+    ('Sonic Unleashed' and 'sonic  unleashed!'), and never a library game's id (those start with 'g')."""
+    name = re.sub(r"\W+", " ", title.casefold()).strip()
+    key = f"{name}|{canonical_system(system).casefold()}"
+    return "t-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def title_shim(title: str, system: str) -> GameShim:
+    """What the cover lookup is told about a bare title: named the way the library names a game, so it is looked up the same way."""
+    console = canonical_system(system)
+    return GameShim(title_cover_id(title, system), title, LB_PLATFORM_NAMES.get(console, console))
+
+
+def title_cover_path(title: str, system: str) -> Path | None:
+    """The cover already found for this title and console, if any."""
+    return rc.cached_cover(title_shim(title, system))  # type: ignore[arg-type]
+
+
+def fetch_title_cover(title: str, system: str, sgdb_key: str = "", retry: bool = False) -> Path | None:
+    """Find a cover for a title that is not a library game: the same lookup as fetch_cover (LaunchBox first, then SteamGridDB with the
+    player's key), kept under the title's own name."""
+    target = title_shim(title, system)
+    found = rc.fetch_cover(target, sgdb_key="", retry=retry)  # type: ignore[arg-type]
+    if found is None and sgdb_key:
+        found = rc.fetch_cover(target, sgdb_key=sgdb_key, retry=True)  # type: ignore[arg-type]
+    return found
+
+
 @dataclass(slots=True)
 class Details:
     overview: str = ""
