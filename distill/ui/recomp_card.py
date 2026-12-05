@@ -51,6 +51,7 @@ class CardView:
     can_show: bool = False  # the game's file can be shown in its folder
     addons_text: str = ""  # '' = no update / DLC button
     matched: bool = False  # the player chose this game (the change button then says so)
+    auto: bool = False  # Distill was sure which game it is and matched it by itself (the change button says so)
 
 
 class _Elided(QLabel):
@@ -146,7 +147,9 @@ class GameCard(QFrame):
         self.primary.setMinimumHeight(42)
         self.primary.setMinimumWidth(150)
         self.primary.clicked.connect(lambda: self.actionRequested.emit(self._action))
-        self.addons = QPushButton("+ Update / DLC")
+        self.addons = QPushButton("Update / DLC")
+        self.addons.setIconSize(QSize(14, 14))
+        T.bind(self.addons, lambda: self.addons.setIcon(icons.icon("plus", T.fg, 14)))
         self.addons.setMinimumHeight(42)
         self.addons_menu = QMenu(self.addons)
         self.addons.setMenu(self.addons_menu)
@@ -202,7 +205,8 @@ class GameCard(QFrame):
         self.primary.setVisible(bool(v.action))
         self.set_progress(v.progress, v.progress_text, animate)
         motion.set_visible(self.show_file, v.can_show, axis="width", animate=animate)
-        self.swap.setToolTip("You chose this game. Choose another." if v.matched else "Choose another game for this project")
+        self.swap.setToolTip("You chose this game. Choose another." if v.matched else "Distill matched this game by itself. Wrong? Choose another." if v.auto
+                             else "Choose another game for this project")
         motion.set_visible(self.addons, bool(v.addons_text) and v.progress is None, axis="width", animate=animate)
         if v.addons_text:
             self.addons.setText(v.addons_text)

@@ -9,7 +9,7 @@ from distill.ui.nav import NAV_GROUPS, PAGE_CHIP, PAGE_DETAIL, PAGE_INFO
 
 class Hub(unittest.TestCase):
     def converter_keys(self):
-        items = dict(NAV_GROUPS)["CONVERT & COMPRESS"]
+        items = dict(NAV_GROUPS)["TOOLS"]
         return [key for key, _text in items if key != "convert"]
 
     def test_the_hub_opens_every_converter_page_once(self):
@@ -29,8 +29,8 @@ class Hub(unittest.TestCase):
         for title, items in GROUPS:
             self.assertTrue(title and items)
 
-    def test_the_hub_has_a_sidebar_group_of_its_own_and_is_described(self):
-        self.assertEqual(dict(NAV_GROUPS)["TOOLS"], (("convert", "All Tools"),))
+    def test_the_hub_leads_the_tools_group_and_is_described(self):
+        self.assertEqual(dict(NAV_GROUPS)["TOOLS"][0], ("convert", "All Tools"))  # the hub leads its group of converters
         self.assertTrue(PAGE_INFO["convert"][0] and PAGE_INFO["convert"][1])
         self.assertTrue(PAGE_DETAIL["convert"] and PAGE_CHIP["convert"])
 

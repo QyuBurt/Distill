@@ -8,7 +8,7 @@ from typing import Callable
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..convertpages import GROUPS, IN_OUT, TOOL_OF, organise_keys, page_keys
 from ..orgreview import ACCENT
@@ -30,7 +30,7 @@ class PinButton(QAbstractButton):
         super().__init__(parent)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(26, 26)
+        self.setFixedSize(28, 28)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.toggled.connect(self._retip)
@@ -99,6 +99,11 @@ class ConvertHubMixin:
         lay.setSpacing(14)
         self.cv_review = ReviewBar()  # how many of the converters' tools are ready
         lay.addWidget(self.cv_review)
+        self.cv_fix_btn = QPushButton("Fix missing tools...")  # a red "Missing" with nowhere to go was a dead end
+        self.cv_fix_btn.setToolTip("Open Settings > Tools to find, download or choose the missing ones")
+        self.cv_fix_btn.setVisible(False)
+        self.cv_fix_btn.clicked.connect(lambda: self._open_settings(0))
+        lay.addWidget(self.cv_fix_btn, 0, Qt.AlignmentFlag.AlignLeft)
         self.cv_cards: dict[str, ConverterCard] = {}
         for title, items in GROUPS:
             lay.addLayout(section_header(title))
@@ -159,3 +164,4 @@ class ConvertHubMixin:
                 text, tone = "Running", ACCENT
             self.cv_cards[key].set_state(text, TOOL_TONES[tone])
         self.cv_review.set_chips(overview(states))
+        self.cv_fix_btn.setVisible(any(describe(s)[0] == "Missing" for s in states.values()))

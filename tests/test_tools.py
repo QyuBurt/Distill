@@ -243,4 +243,46 @@ class HactoolnetTests(TempDirTest):
             mgr._run()
         text = [e[1] for e in events if e[0] == "hactoolnet_status"][-1]
         self.assertIn("rate-limiting", text)
-        self.assertIn("API keys", text)
+        self.assertIn("API Keys", text)
+
+    def test_an_offline_run_never_asks_the_network_and_ends_ready(self):
+        # start-up uses this: it reports what is on disk and leaves the check for a newer release until the tool is first needed
+        mgr, events = self.manager()
+        with mock.patch.object(mgr, "_local_copy", return_value=None), \
+                mock.patch.object(mgr, "_latest_release", side_effect=AssertionError("no request at start-up")), \
+                mock.patch.object(mgr, "_install", side_effect=AssertionError("no download at start-up")):
+            mgr.run(online=False)
+        self.assertEqual(events[-1], ("hactoolnet_ready",))
+        text = [e[1] for e in events if e[0] == "hactoolnet_status"][-1]
+        self.assertIn("first time it is needed", text)
+
+    def test_an_offline_run_still_reports_a_copy_that_is_already_downloaded(self):
+        mgr, events = self.manager()
+        exe = self.tmp / "hac" / "hactoolnet.exe"
+        exe.write_bytes(b"x")
+        with mock.patch.object(mgr, "_local_copy", return_value=None), \
+                mock.patch.object(mgr, "cached", return_value=("v0.19.0", exe)), \
+                mock.patch.object(mgr, "_latest_release", side_effect=AssertionError("no request at start-up")):
+            mgr.run(online=False)
+        self.assertTrue(any(e[0] == "hactoolnet_path" for e in events))
+        text = [e[1] for e in events if e[0] == "hactoolnet_status"][-1]
+        self.assertNotIn("checking for updates", text)
+        self.assertEqual(events[-1], ("hactoolnet_ready",))
+
+    def test_a_flat_tool_offline_run_does_not_go_online_either(self):
+        with mock.patch.object(tools.ToolManager, "_pick_root", classmethod(lambda cls: self.tmp / "yt")):
+            (self.tmp / "yt").mkdir()
+            events: list[tuple] = []
+            mgr = tools.YtdlpManager(events.append)
+        with mock.patch.object(mgr, "_latest_release", side_effect=AssertionError("no request at start-up")), \
+                mock.patch.object(mgr, "_install", side_effect=AssertionError("no download at start-up")), \
+                mock.patch.object(tools.sys, "platform", "win32"):
+            mgr.run(online=False)
+        self.assertEqual(events[-1], ("ytdlp_ready",))
+
+    def test_the_default_run_still_checks_online(self):
+        mgr, events = self.manager()
+        with mock.patch.object(mgr, "_local_copy", return_value=None), mock.patch.object(tools.sys, "platform", "win32"), \
+                mock.patch.object(mgr, "_latest_release", side_effect=OSError("offline")) as latest:
+            mgr.run()
+        latest.assert_called_once()

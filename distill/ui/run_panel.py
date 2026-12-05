@@ -52,7 +52,8 @@ class RunMixin:
         row.addWidget(self.lbl_phase)
         row.addStretch(1)
         row.addWidget(self.lbl_run_info)
-        row.addWidget(self._build_run_view_switch())
+        self._run_switch = self._build_run_view_switch()
+        row.addWidget(self._run_switch)
         self.log_find = QLineEdit()
         self.log_find.setPlaceholderText("Find in log")
         self.log_find.setClearButtonEnabled(True)
@@ -257,8 +258,8 @@ class RunMixin:
         # log fold and fade, and the panel's height glides. Anything that hides the panel outright is a cut.
         glide = (motion.on() and self.isVisible() and self._run_panel.isVisible()
                  and kind not in hides_panel and before not in hides_panel)
-        for w in (self.lbl_phase, self.lbl_run_info, self.lbl_total_prog, self.settings_btn, *self._log_btns):
-            motion.set_visible(w, conv, axis="width", animate=glide)  # (settings_btn sits in the page header, in a row)
+        for w in (self.lbl_phase, self.lbl_run_info, self.lbl_total_prog, self.settings_btn, self._run_switch, *self._log_btns):
+            motion.set_visible(w, conv, axis="width", animate=glide)  # (Queue | Log only means something on a conversion page: on Downloads it did nothing)  # (settings_btn sits in the page header, in a row)
         queue = conv and self._run_view == "queue"
         motion.set_visible(self.log, conv and not queue, axis="height", animate=glide)
         motion.set_visible(self.queue_view, queue, axis="height", animate=glide)
@@ -268,6 +269,8 @@ class RunMixin:
             self._set_settings_visible(True)
         elif before == "away" and self.is_processing:
             self._set_settings_visible(False)  # back on the running page: the log gets the window again, as it had
+        else:
+            self._restore_options_fold()
         self.splitter.handle(1).setEnabled(conv)
         if not glide:
             self._settle_panel(conv)
@@ -449,6 +452,8 @@ class RunMixin:
                     self._st_on_browse(kind, token, payload, pages, error)
                 case ("st_export", path, count, skipped, error):
                     self._st_on_export(path, count, skipped, error)
+                case ("ar_msg", kind, token, albums, error):
+                    self._ar_on_msg(kind, token, albums, error)
                 case ("st_home", key, albums, error):
                     self._st_on_home(key, albums, error)
                 case ("st_files", key, files, error):

@@ -25,6 +25,9 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from . import artsources
+from . import knownmerges
+from . import lbdump
+from . import regionorder
 from . import launchprofile as lp
 from . import libretro_cores as lc
 from . import recomps as rc
@@ -1018,27 +1021,25 @@ def verify_games(games: Iterable[Game], dat, stop: threading.Event, note: Callab
 
 # ---- versions of one game ---------------------------------------------------------------------------------------------
 def version_key(g: Game) -> tuple[str, str]:
-    """Games with the same key are versions of one game: the same name on the same platform (regions, revisions, formats)."""
-    return re.sub(r"\W+", " ", g.name.casefold()).strip(), g.system
+    """Games with the same key are versions of one game: the same name on the same platform (regions, revisions, formats), or names that
+    the known-merges list (knownmerges.py) says are one game sold under different names."""
+    return knownmerges.group_key(g.system, g.name) or (re.sub(r"\W+", " ", g.name.casefold()).strip(), g.system)
 
 
-def _region_rank(region: str) -> int:
-    r = (region or "").casefold()
-    for rank, word in enumerate(("usa", "world", "europe", "uk", "japan")):
-        if word in r:
-            return rank
-    return 9
+def _region_rank(region: str, path: str = "") -> tuple[int, int]:
+    """Where a version stands in the player's region and language order (Settings > General > Cover art); smaller shows first."""
+    return regionorder.rank(region, path)
 
 
 def group_versions(games: list[Game]) -> list[tuple[Game, list[Game]]]:
     """(the version to show, all the versions) for each game, in the order the games came in. The one shown is a favourite, else the
-    last played, else the best-known region (USA, World, Europe...), else the first."""
+    last played, else the best version in the player's language and region order, else the first."""
     groups: dict[tuple[str, str], list[Game]] = {}
     for g in games:
         groups.setdefault(version_key(g), []).append(g)
     out = []
     for versions in groups.values():
-        shown = min(enumerate(versions), key=lambda iv: (not iv[1].favorite, -iv[1].last_played, _region_rank(iv[1].region), iv[0]))[1]
+        shown = min(enumerate(versions), key=lambda iv: (not iv[1].favorite, -iv[1].last_played, _region_rank(iv[1].region, iv[1].path), iv[0]))[1]
         out.append((shown, versions))
     return out
 
@@ -1924,6 +1925,12 @@ def launchbox_details(game: Game, store: rc.Store | None = None, force: bool = F
     key = f"lbg1:{game.id}"
     if store and not force and (hit := store.cache_get(key, rc.OVERVIEW_TTL)) is not None and isinstance(hit, dict):
         return Details(**{k: str(hit.get(k, "")) for k in Details.__slots__})
+    if game.lb_id and (e := lbdump.entry(game.lb_id)) is not None:  # the local LaunchBox database knows it: no page to read
+        local = Details(e["overview"], e["developer"], e["publisher"], e["genres"], e["released"] or e["year"])
+        if not local.empty():
+            if store:
+                store.cache_put(key, local.as_dict())
+            return local
     if game.lb_id:  # matched: read that entry's page itself, no search
         try:
             detail = rc._get(rc._LB_DETAIL + game.lb_id, timeout=15).decode("utf-8", "replace")

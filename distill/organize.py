@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from .constants import APP_DIR, ILLEGAL_NAME_CHARS
-from . import bios as biosmod, cuebin, patcher
+from . import bios as biosmod, cuebin, foldergames, patcher
 from .datverify import load_dat, verify as dat_verify
 from .fingerprint import find_same_content
 from .frontends import PRESET_NONE, folder_for
@@ -1228,6 +1228,13 @@ def find_library(root: Path, recursive: bool, opts: dict, stop: threading.Event)
                 ps3.title, "PlayStation 3", "FOLDER", ps3.region or region_of(ps3.root.name), file_size(ps3.root), ps3.modified,
                 str(ps3.root.parent.relative_to(root)) if ps3.root != root and _inside(ps3.root.parent, root) and ps3.root.parent != root else "",
                 str(ps3.eboot)))
+            continue
+        if (fg := foldergames.detect(folder, subdirs, names, root)) is not None:  # a PSP / Vita / Xbox / Xbox 360 / Wii U game, or a PC installer's folder
+            ps3_dirs.append(key(fg.root) + os.sep)  # (what is inside it is part of it)
+            entries.append(LibraryEntry(
+                fg.title, fg.system, "FOLDER", fg.region, fg.size, fg.modified,
+                str(fg.root.parent.relative_to(root)) if fg.root != root and _inside(fg.root.parent, root) and fg.root.parent != root else "",
+                str(fg.launch)))
             continue
         mains, _owned = _disc_mains(folder, names)
         mains = [m for m in mains if _is_game_file(m, LIBRARY_EXTENSIONS)]

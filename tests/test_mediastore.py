@@ -30,6 +30,19 @@ class MediaStoreTests(unittest.TestCase):
         self.assertEqual(split_detail("PlayStation 4 \u00b7 Gamerip \u00b7 2016"), ("PlayStation 4", 2016))
         self.assertEqual(split_detail(""), ("", 0))
 
+    def test_follow_artists(self):
+        from distill.soundtracks import Album
+        a, b = Album("youtube-artist", "UC1", "Djo", "Artist", 1.0, "a.jpg"), Album("youtube-artist", "UC2", "Other", "", 1.0, "")
+        self.assertFalse(self.store.is_following(a))
+        self.store.follow_artist(a)
+        self.store.follow_artist(b)
+        self.store.follow_artist(a)  # again: still one row
+        self.assertTrue(self.store.is_following(a))
+        self.assertEqual({x.title for x in self.store.followed_artists()}, {"Djo", "Other"})
+        self.store.unfollow_artist(a)
+        self.assertFalse(self.store.is_following(a))
+        self.assertEqual([x.ident for x in self.store.followed_artists()], ["UC2"])
+
     def test_library_add_list_remove_and_snapshot(self):
         a = album()
         self.assertTrue(self.store.add_to_library(a, tracks()))

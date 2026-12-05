@@ -7,14 +7,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QConicalGradient, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle,
                                QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
 
 from .. import dumpstatus
 from .. import games as gm
 from .. import mediashape as mshape
-from . import fillmath, icons, motion, shimmermath
+from . import fillmath, framemath, icons, loadmath, motion, shimmermath, spinmath
 from .shimmer import paint_band
 from .emu_cards import SourceChip, clear_layout
 from .recomp_page import CELL_W, ID_ROLE, POSTER_H, POSTER_W, art_rect, rounded_pixmap, star_polygon
@@ -25,6 +25,7 @@ from .widgets import accent_button, BackdropView, SegmentedStrip, symbolize  # n
 CELL_H = 322  # a poster, then the title and the system under it
 DOT = 20  # the select dot in a poster's top-left corner
 EDIT_BTN = 30  # the pencil in its bottom-right corner (shown while the pointer is over the poster)
+FAV_COLOUR = QColor("#ff6b81")  # the Favourites pill's colour: one pink for the heart wherever it shows
 PILL_COLOURS = {"all": QColor("#53b1cf"), "fav": QColor("#ff6b81"), "recent": QColor("#a78bfa"), "new": QColor("#4ade80"), "installed": QColor("#fbbf24")}  # All games, Favourites, Recently played, Recently added, Installed
 
 
@@ -162,8 +163,7 @@ class GameDelegate(QStyledItemDelegate):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(0, 0, 0, 190))
             p.drawRoundedRect(box, 10, 10)
-            p.setBrush(QColor(255, 196, 0))
-            p.drawPolygon(star_polygon(box.center().x(), box.center().y() + 0.5, 6.5))
+            p.drawPixmap(int(box.center().x() - 7), int(box.center().y() - 7), icons.pixmap("heart-filled", FAV_COLOUR, 14))  # a heart: a star here means a rating
         self._paint_rating(p, option, poster, g, gid)
         versions = len(self.win._gm_groups.get(gid, ()))
         lift = 0
@@ -646,11 +646,15 @@ class CoverStage(QWidget):
     Without media it is exactly the cover's size."""
 
     DISC_SCALE = 0.78  # the disc's diameter, as a share of the cover's height
+    CORNER_CLEAR = 19  # px: the cover's 16 px round corners and 3 more. A disc is never taller than the cover's straight right edge,
+    #                    so its rim stays behind the cover instead of showing in the corners (a CD is the same height as its case)
     CART_SCALE = 0.66  # the cartridge's width, as a share of the cover's width
     DEGREES_PER_SECOND = 14.0  # one turn in about 26 seconds
-    THROW_TAU = 1.1  # seconds: how quickly a thrown disc eases back to its own speed (nearly done after about three times this)
+    THROW_TAU = 2.0  # seconds: the drag on a thrown disc (a fast spin keeps over half its speed for a second, like a real one)
+    THROW_DRY = 40.0  # degrees a second, every second: the little constant friction that brings it back to its own speed in the end
     MAX_SPIN = 1080.0  # the fastest a throw can spin it, in degrees a second (three turns)
-    HOLD_STILL_S = 0.08  # held this long without moving before the let-go: it is put down, not thrown
+    HOLD_STILL_S = 0.08  # a cartridge held this long without moving before the let-go is put down, not flicked
+    HUB_CLEAR = 0.12  # the pointer's angle is not trusted this close to the disc's centre (as a share of its radius): it swings wildly there
     CART_PUSH = 0.92  # how far down a cartridge can be pushed, as a share of the part that sticks out (it never quite vanishes)
     CART_SPRING = 60.0  # how hard it is pulled back up (per second squared)
     CART_DAMPING = 4.0  # how quickly its motion dies away (per second)
@@ -677,8 +681,7 @@ class CoverStage(QWidget):
         self._speed = self.DEGREES_PER_SECOND  # how fast it is turning now (a throw changes it, then it eases back)
         self._held = False  # grabbed with the mouse
         self._grip = 0.0  # the angle of the pointer round the disc's centre at the last move
-        self._moved = 0.0  # when that was
-        self._flick = 0.0  # how fast the pointer has been going round, in degrees a second (smoothed)
+        self._track = spinmath.SpinTracker()  # how fast the pointer has been going round, read over the last tenth of a second or so
         self._cart_dy = 0.0  # how far a cartridge has been pushed down into the cover (0 = resting)
         self._cart_v = 0.0  # how fast it is moving, in pixels a second (down is positive)
         self._cart_held = False  # grabbed with the mouse
@@ -716,6 +719,13 @@ class CoverStage(QWidget):
     def media_kind(self) -> str:
         return self._kind if self._pix is not None else ""
 
+    def media_source(self) -> tuple[str, QPixmap | None]:
+        """('disc' or 'cart', the picture) of the game's own media, or ('', None) when there is none (the loading overlay then draws a plain
+        one). A PSP's UMD is a shell and a disc in one picture: it is not used here."""
+        if self._pix is None or self._shape == "umd":
+            return "", None
+        return self._kind, self._source
+
     def sync(self) -> None:
         """Lay the cover and the media out again. Call it whenever the cover's size changes."""
         cw, ch = self._cover.width(), self._cover.height()
@@ -727,6 +737,7 @@ class CoverStage(QWidget):
                 right = self._sync_umd(cw, ch, dpr)
             elif self._kind == "disc":
                 d = max(8, round(ch * (self._spec_scale or self.DISC_SCALE)))
+                d = min(d, max(8, ch - 2 * self.CORNER_CLEAR))
                 self._pix, self._size, right = self._round(self._source, d, dpr), (d, d), d // 2
             else:
                 w = max(8, round(cw * (self._spec_scale or self.CART_SCALE)))
@@ -845,13 +856,13 @@ class CoverStage(QWidget):
 
     def _tick(self) -> None:
         now = time.monotonic()
+        dt = framemath.step_seconds(now, self._last)  # (a stall, a dragged window say, must not make it lurch)
+        self._last = now
         if self._kind == "cart":
-            self._cart_advance(now - self._last)
-            self._last = now
+            self._cart_advance(dt)
             self.update(self._cart_rect())
             return
-        self._advance(now - self._last)
-        self._last = now
+        self._advance(dt)
         self.update(self._disc_dirty())
 
     def _advance(self, dt: float) -> None:
@@ -859,10 +870,12 @@ class CoverStage(QWidget):
         if self._held:
             return  # the pointer is turning it
         base = self.DEGREES_PER_SECOND
-        self._speed = base + (self._speed - base) * math.exp(-dt / self.THROW_TAU)
-        if abs(self._speed - base) < 0.5:
-            self._speed = base
-        self._angle = (self._angle + self._speed * dt) % 360.0
+        before = self._speed
+        after = base + spinmath.coast(before - base, dt, self.THROW_TAU, self.THROW_DRY)
+        self._speed = after
+        # the angle moves by the average of the speed over the frame (not its value at the end), so a fast throw is the same
+        # at any frame rate, and the first frame after a let-go does not lurch
+        self._angle = (self._angle + 0.5 * (before + after) * dt) % 360.0
 
     # ---- the easter egg: grab the disc and throw it ------------------------------------------------------------
     def _centre(self) -> QPointF:
@@ -881,23 +894,31 @@ class CoverStage(QWidget):
         return math.degrees(math.atan2(pos.y() - c.y(), pos.x() - c.x()))  # clockwise from the right, as the painter turns
 
     def _grab(self, pos: QPointF, now: float) -> None:
-        self._held, self._grip, self._moved, self._flick = True, self._pointer_angle(pos), now, 0.0
+        self._held, self._grip = True, self._pointer_angle(pos)
+        self._track.reset()
+        self._speed = 0.0  # (a hand on it stops it: a let-go with no throw puts it down, and it picks up its own speed from there)
+
+    def _near_hub(self, pos: QPointF) -> bool:
+        c = self._centre()
+        r = (self._disc_r if self._shape == "umd" else self._size[0] / 2) * self.HUB_CLEAR
+        return (pos.x() - c.x()) ** 2 + (pos.y() - c.y()) ** 2 < r * r
 
     def _drag_to(self, pos: QPointF, now: float) -> None:
+        if self._near_hub(pos):  # right over the middle the angle flips about with every pixel: wait until the pointer is out of it
+            return
         a = self._pointer_angle(pos)
         turn = (a - self._grip + 180.0) % 360.0 - 180.0  # the short way round
         self._angle = (self._angle + turn) % 360.0
         self._grip = a
-        if (dt := now - self._moved) >= 0.004:  # (moves a few thousandths of a second apart say nothing about speed)
-            self._flick = 0.55 * (turn / dt) + 0.45 * self._flick
-            self._moved = now
+        self._track.add(now, turn)
 
     def _release(self, now: float) -> None:
-        """Let go: it keeps the speed the pointer had, unless it was held still first."""
+        """Let go: it keeps the speed the pointer was really turning at (read over the last moments, so a hand that had stopped reads as
+        stopped), and then coasts back to its own speed."""
         self._held = False
-        fast = now - self._moved <= self.HOLD_STILL_S
-        self._speed = max(-self.MAX_SPIN, min(self.MAX_SPIN, self._flick)) if fast else self.DEGREES_PER_SECOND
-        self._flick = 0.0
+        thrown = spinmath.throw_speed(self._track.speed(now), self.MAX_SPIN)
+        self._speed = self.DEGREES_PER_SECOND if thrown is None else thrown
+        self._track.reset()
         self._last = time.monotonic()
 
     # ---- the cartridge: push it down and it springs back up ----------------------------------------------------
@@ -1035,6 +1056,284 @@ class CoverStage(QWidget):
             p.drawPixmap(QPointF(-w / 2, -h / 2), self._pix)
         else:
             p.drawPixmap(QPointF((self._cover.width() - w) / 2, self._cart_dy), self._pix)  # its lower half is behind the cover, which starts half way down it; pushed down, more of it is
+
+
+class LoadOverlay(QWidget):
+    """Lies over a game's page while the game comes in (downloaded, then unpacked if it came as a zip): the game's own disc turns and fills round
+    like a clock as it arrives, or its cartridge hops and fills from the bottom with a rippling edge. A picture from the game's page is used when
+    there is one; otherwise a plain disc or cartridge is drawn. With Reduce Motion nothing turns or hops, the fill just grows. A Cancel button
+    stops the download (not while unpacking)."""
+
+    cancel_clicked = Signal()
+    SIZE = 190  # the disc's diameter, or the cartridge's height, in pixels
+    SPIN = 150.0  # degrees a second
+    HOP_HZ = 1.5  # hops a second
+    HOP_PX = 34  # how high the cartridge goes
+
+    def __init__(self, host: QWidget) -> None:
+        super().__init__(host)
+        self._host = host
+        self._kind = "disc"
+        self._art: QPixmap | None = None
+        self._source: QPixmap | None = None
+        self._on = False
+        self._title = ""
+        self._status = ""
+        self._goal = 0.0
+        self._shown = 0.0
+        self._angle = 0.0
+        self._phase = 0.0
+        self._wave = 0.0
+        self._last = 0.0
+        self._timer = motion.frame_timer(self)
+        self._timer.timeout.connect(self._tick)
+        self._cancel = QPushButton("Cancel", self)
+        self._cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cancel.setFixedSize(110, 34)
+        self._cancel.clicked.connect(self.cancel_clicked)
+        host.installEventFilter(self)
+        self.hide()
+
+    @property
+    def active(self) -> bool:
+        return self._on
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self._host and event.type() == QEvent.Type.Resize and self._on:
+            self.setGeometry(self._host.rect())
+        return False
+
+    # ---- what it shows ---------------------------------------------------------------------------------------
+    def begin(self, title: str, kind: str, pix: QPixmap | None) -> None:
+        """Start for this game: its name, 'disc' or 'cart', and the picture of that (None = draw a plain one)."""
+        self._kind = kind if kind in ("disc", "cart") else "disc"
+        self._source = pix if pix is not None and not pix.isNull() and (self._kind == "disc" or pix.hasAlphaChannel()) else None
+        self._title, self._status = title, ""
+        self._goal = self._shown = 0.0
+        self._angle = self._phase = self._wave = 0.0
+        self._on = True
+        self._cancel.show()
+        self._build_art()
+        self.setGeometry(self._host.rect())
+        self._place()
+        self.raise_()
+        self.show()
+        self._run()
+        self.update()
+
+    def progress(self, frac: float, text: str) -> None:
+        if not self._on:
+            return
+        self._goal = max(self._goal, loadmath.clamp01(frac))
+        self._status = text
+        self._cancel.show()
+        if not motion.on() or not self.isVisible():
+            self._shown = self._goal
+        self.update()
+
+    def unpacking(self, text: str) -> None:
+        """The download is in and is being unpacked: full, nothing to cancel."""
+        if not self._on:
+            return
+        self._goal, self._status = 1.0, text
+        self._cancel.hide()
+        if not motion.on() or not self.isVisible():
+            self._shown = 1.0
+        self.update()
+
+    def finish(self) -> None:
+        if not self._on:
+            return
+        self._on = False
+        self._timer.stop()
+        self.hide()
+
+    # ---- the pictures ----------------------------------------------------------------------------------------
+    def _dpr(self) -> float:
+        return self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
+
+    def _build_art(self) -> None:
+        dpr = self._dpr()
+        if self._kind == "disc":
+            src = self._source if self._source is not None else self._plain_disc(self.SIZE, dpr)
+            self._art = CoverStage._round(src, self.SIZE, dpr)
+            return
+        h = self.SIZE
+        if self._source is not None:
+            w = max(8, round(h * self._source.width() / max(1, self._source.height())))
+            if w > h:  # (a wide picture: keep it inside the same room)
+                w, h = h, max(8, round(h * self._source.height() / max(1, self._source.width())))
+            art = self._source.scaled(round(w * dpr), round(h * dpr), Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        else:
+            art = self._plain_cart(round(h * 0.82), h, dpr)
+        art.setDevicePixelRatio(dpr)
+        self._art = art
+
+    @staticmethod
+    def _plain_disc(d: int, dpr: float) -> QPixmap:
+        """A silvery disc with a hole, for a game whose picture was not found."""
+        px = round(d * dpr)
+        out = QPixmap(px, px)
+        out.fill(Qt.GlobalColor.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = px / 2
+        grad = QConicalGradient(c, c, 0)
+        for stop, colour in ((0.0, "#e9edf2"), (0.2, "#9aa3b0"), (0.4, "#f4f6f9"), (0.6, "#8d96a3"), (0.8, "#e3e8ee"), (1.0, "#e9edf2")):
+            grad.setColorAt(stop, QColor(colour))
+        p.setBrush(grad)
+        p.setPen(QPen(QColor(0, 0, 0, 70), max(1.0, px / 120)))
+        p.drawEllipse(QRectF(1, 1, px - 2, px - 2))
+        p.setBrush(QColor(255, 255, 255, 50))
+        p.drawEllipse(QRectF(c - px * 0.24, c - px * 0.24, px * 0.48, px * 0.48))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)  # the hole
+        p.setBrush(Qt.GlobalColor.black)
+        p.drawEllipse(QRectF(c - px * 0.07, c - px * 0.07, px * 0.14, px * 0.14))
+        p.end()
+        out.setDevicePixelRatio(dpr)
+        return out
+
+    @staticmethod
+    def _plain_cart(w: int, h: int, dpr: float) -> QPixmap:
+        """A grey cartridge with a label, for a game whose picture was not found."""
+        out = QPixmap(round(w * dpr), round(h * dpr))
+        out.fill(Qt.GlobalColor.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(dpr, dpr)
+        body = QPainterPath()
+        body.addRoundedRect(QRectF(1, 1, w - 2, h - 2), w * 0.07, w * 0.07)
+        grad = QLinearGradient(0, 0, 0, h)
+        grad.setColorAt(0.0, QColor("#b9bfc8"))
+        grad.setColorAt(1.0, QColor("#7e8692"))
+        p.setBrush(grad)
+        p.setPen(QPen(QColor(0, 0, 0, 80), 1.2))
+        p.drawPath(body)
+        p.setBrush(QColor("#e8ebef"))  # the label
+        p.drawRoundedRect(QRectF(w * 0.12, h * 0.1, w * 0.76, h * 0.5), w * 0.04, w * 0.04)
+        p.setBrush(QColor("#3d434d"))  # the slot at the bottom
+        p.drawRoundedRect(QRectF(w * 0.18, h * 0.78, w * 0.64, h * 0.1), 2, 2)
+        p.end()
+        return out
+
+    # ---- time ------------------------------------------------------------------------------------------------
+    def _run(self) -> None:
+        if self._on and self.isVisible() and motion.on():
+            if not self._timer.isActive():
+                self._last = time.monotonic()
+                self._timer.start(motion.frame_ms(self))
+        else:
+            self._timer.stop()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._run()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        dt = framemath.step_seconds(now, self._last)
+        self._last = now
+        self._shown = loadmath.ease(self._shown, self._goal, dt)
+        self._angle = (self._angle + self.SPIN * dt) % 360.0
+        self._phase = (self._phase + 2.0 * math.pi * self.HOP_HZ * dt) % (2.0 * math.pi * 1000.0)
+        self._wave = (self._wave + 5.0 * dt) % (2.0 * math.pi * 1000.0)
+        self.update()
+
+    # ---- drawing ---------------------------------------------------------------------------------------------
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._place()
+
+    def _centre(self) -> QPointF:
+        return QPointF(self.width() / 2, self.height() / 2 - 36)
+
+    def _place(self) -> None:
+        c = self._centre()
+        self._cancel.move(round(c.x() - self._cancel.width() / 2), round(c.y() + self.SIZE / 2 + 92))
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        event.accept()  # (the page underneath cannot be clicked while the game comes in)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        if not self._on or self._art is None:
+            return
+        p = QPainter(self)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        p.fillRect(self.rect(), QColor(6, 8, 14, 205))
+        c = self._centre()
+        if self._kind == "disc":
+            self._paint_disc(p, c)
+        else:
+            self._paint_cart(p, c)
+        p.setPen(T.fg)
+        title_font = QFont(self.font())
+        title_font.setPointSizeF(title_font.pointSizeF() * 1.35)
+        title_font.setBold(True)
+        p.setFont(title_font)
+        box = QRectF(c.x() - 260, c.y() + self.SIZE / 2 + 22, 520, 32)
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, p.fontMetrics().elidedText(self._title, Qt.TextElideMode.ElideRight, int(box.width())))
+        p.setPen(T.fg3)
+        p.setFont(self.font())
+        p.drawText(QRectF(c.x() - 260, c.y() + self.SIZE / 2 + 56, 520, 26), Qt.AlignmentFlag.AlignCenter, self._status)
+
+    def _paint_disc(self, p: QPainter, c: QPointF) -> None:
+        r = self.SIZE / 2
+        p.save()  # the whole disc, faint, turning
+        p.translate(c)
+        p.rotate(self._angle)
+        p.setOpacity(0.26)
+        p.drawPixmap(QPointF(-r, -r), self._art)
+        p.restore()
+        lit = QPainterPath()  # the lit part: a wedge from 12 o'clock round to the right (the picture turns under it; the wedge does not)
+        if self._shown >= 0.999:
+            lit.addEllipse(c, r + 1, r + 1)
+        elif self._shown > 0.0:
+            lit.moveTo(c)
+            lit.arcTo(QRectF(c.x() - r - 1, c.y() - r - 1, 2 * r + 2, 2 * r + 2), 90.0, -loadmath.sweep_degrees(self._shown))
+            lit.closeSubpath()
+        else:
+            return
+        p.save()
+        p.setClipPath(lit)
+        p.translate(c)
+        p.rotate(self._angle)
+        p.drawPixmap(QPointF(-r, -r), self._art)
+        p.restore()
+
+    def _paint_cart(self, p: QPainter, c: QPointF) -> None:
+        w, h = self._art.width() / self._art.devicePixelRatio(), self._art.height() / self._art.devicePixelRatio()
+        ground = c.y() + self.SIZE / 2
+        lift, squash = loadmath.hop(self._phase if motion.on() else math.pi / 2)
+        if not motion.on():
+            lift, squash = 0.0, 0.0
+        p.setPen(Qt.PenStyle.NoPen)  # its shadow on the ground: smaller and fainter the higher it is
+        p.setBrush(QColor(0, 0, 0, round(120 * (1.0 - 0.6 * lift))))
+        sw = w * (0.85 - 0.3 * lift)
+        p.drawEllipse(QRectF(c.x() - sw / 2, ground - 4, sw, 10))
+        p.save()
+        p.translate(c.x(), ground - lift * self.HOP_PX)  # the cartridge's bottom middle
+        p.scale(1.0 + 0.07 * squash, 1.0 - 0.09 * squash)
+        p.setOpacity(0.26)
+        p.drawPixmap(QPointF(-w / 2, -h), self._art)
+        p.setOpacity(1.0)
+        if self._shown > 0.0:
+            top = -h * self._shown  # the colour's top edge, with a ripple
+            amp = loadmath.wave_amplitude(self._shown, 4.0)
+            edge = QPainterPath()
+            edge.moveTo(-w / 2 - 1, 2)
+            steps = 28
+            for i in range(steps + 1):
+                x = i / steps
+                edge.lineTo(-w / 2 - 1 + (w + 2) * x, top + loadmath.wave(x, self._wave, amp))
+            edge.lineTo(w / 2 + 1, 2)
+            edge.closeSubpath()
+            p.setClipPath(edge)
+            p.drawPixmap(QPointF(-w / 2, -h), self._art)
+        p.restore()
 
 
 class StatStrip(QFrame):
@@ -1377,7 +1676,7 @@ class SelectionBar(QFrame):
         self.count = QLabel()
         T.bind_css(self.count, lambda: f"color: {T.title.name()}; font-weight: 700; background: transparent;")
         self.all_btn = QPushButton("Select all")
-        self.platform_btn = QPushButton("Add to")
+        self.platform_btn = QPushButton("Add to...")
         self.platform_btn.setToolTip("Add the selected games to a collection or move them to a platform.")
         self.fav_btn = QPushButton("Favourite")
         self.match_btn = QPushButton("Get info")
@@ -1459,7 +1758,7 @@ class SelectionBar(QFrame):
         self._paint_fav()
 
     def _paint_fav(self) -> None:
-        self.fav_btn.setIcon(icons.icon("star", QColor("#fbbf24"), 18) if self._fav_all else icons.icon("star-line", T.fg, 18))
+        self.fav_btn.setIcon(icons.icon("heart-filled", FAV_COLOUR, 18) if self._fav_all else icons.icon("heart", T.fg, 18))
 
     def set_open(self, open_: bool) -> None:
         if open_ == self._open:

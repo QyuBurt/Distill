@@ -249,7 +249,7 @@ class Index:
 
     @staticmethod
     def _best(found: list[gm.Game]) -> gm.Game:
-        return min(found, key=lambda g: (gm._region_rank(g.region), g.id))  # of several versions of one game, the one a poster would show first
+        return min(found, key=lambda g: (gm._region_rank(g.region, g.path), g.id))  # of several versions of one game, the one a poster would show first
 
     def find(self, imp: Imported) -> gm.Game | None:
         for p in imp.paths:

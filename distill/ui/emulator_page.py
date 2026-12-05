@@ -116,7 +116,9 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         lay = QVBoxLayout(view)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
-        tiles = QHBoxLayout()
+        self.em_tiles_row = QWidget()  # the three counts: out of sight while every one of them is 0 (three big empty tiles said nothing)
+        tiles = QHBoxLayout(self.em_tiles_row)
+        tiles.setContentsMargins(0, 0, 0, 0)
         tiles.setSpacing(12)
         self.em_tiles: dict[str, StatTile] = {}
         for key, caption, _mode in TILES:
@@ -124,7 +126,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
             tile.clicked.connect(self._em_tile_clicked)
             tiles.addWidget(tile, 1)
             self.em_tiles[key] = tile
-        lay.addLayout(tiles)
+        lay.addWidget(self.em_tiles_row)
         folder_card = Card()
         folder = QHBoxLayout()
         folder.setSpacing(8)
@@ -135,7 +137,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.em_root_edit.setPlaceholderText("Not set. New installs go into Distill's own folder; pick one to keep them all together.")
         self.em_root_edit.setToolTip("Where emulators are installed, and the first place Distill looks for ones you already have. "
                                      "Updates keep your saves and settings: only files the download replaces are touched.")
-        self.em_root_btn = QPushButton("Choose...")
+        self.em_root_btn = QPushButton("Browse...")
         self.em_root_btn.clicked.connect(self._em_choose_root)
         symbolize(self.em_root_btn, "folder-open", "Choose the Emulators folder")
         self.em_scan_btn = QPushButton("Find installed")
@@ -328,7 +330,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.emd_notes_toggle.setCheckable(True)
         self.emd_notes_toggle.setFlat(True)
         self.emd_notes_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.emd_notes_toggle.setIconSize(QSize(14, 14))
+        self.emd_notes_toggle.setIconSize(QSize(icons.CHEVRON_PX, icons.CHEVRON_PX))
         self.emd_notes_toggle.setStyleSheet("text-align: left; padding: 2px 0;")
         self.emd_notes_toggle.toggled.connect(self._em_toggle_notes)
         self.emd_notes_card.add(self.emd_notes_toggle)
@@ -653,7 +655,9 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         ups = len(self._em_updatable())
         self.em_tiles["installed"].set_value(have)
         self.em_tiles["updates"].set_value(ups, hot=ups > 0)
-        self.em_tiles["library"].set_value(sum(1 for e in self._em_catalog if em.games_for(e, self._em_counts)))
+        library = sum(1 for e in self._em_catalog if em.games_for(e, self._em_counts))
+        self.em_tiles["library"].set_value(library)
+        motion.set_visible(self.em_tiles_row, bool(have or ups or library), axis="height")
         if self._em_counts:
             need = em.missing_for_library(self._em_catalog, self.em_store, self._em_counts)[:4]
             self.em_need.setText("Your library has games for systems with no emulator yet: " + ", ".join(f"{e.name} ({n:,})" for e, n in need) if need else "")
@@ -841,7 +845,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.emd_notes_ver.setVisible(bool(version))
         on = self.emd_notes_toggle.isChecked()
         self.emd_notes_toggle.setText("Hide release notes" if on else "Show release notes")
-        self.emd_notes_toggle.setIcon(icons.icon("chevron-down" if on else "chevron-right", T.fg3, 14))
+        self.emd_notes_toggle.setIcon(icons.icon("chevron-down" if on else "chevron-right", T.fg3, icons.CHEVRON_PX))
 
     def _em_detail_logo(self, e: em.Emulator) -> None:
         """The picture on the page: the cached one when there is one (a fork uses its emulator's), else two letters."""

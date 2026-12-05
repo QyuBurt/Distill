@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QHBoxLayout, QLabel,
 from .. import recompmatch
 from .frameless import FramelessDialog, hairline
 from .theme import T
-from .widgets import accent_button, hint
+from .widgets import cancel_button, accent_button, hint
 
 BROWSE_MAX = 200  # a library of thousands of games is never put in a list all at once: the first of them, then "type to search"
 ID_ROLE, KIND_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
@@ -96,9 +96,7 @@ class MatchGameDialog(FramelessDialog):
         foot.addWidget(self.not_this)
         foot.addWidget(self.forget)
         foot.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         self.ok = accent_button("OK")
         self.ok.setAutoDefault(False)
         self.ok.setMinimumWidth(96)

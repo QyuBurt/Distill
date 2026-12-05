@@ -1164,6 +1164,7 @@ class HomeStrip(QWidget):
         self.all_btn.setVisible(self._can_see_all)
         for i, album in enumerate(albums):
             tile = AlbumTile(album.title, subtitle(album), meta(album), album.art, self._can_play and can_play(album))
+            tile.album = album  # so a cover that turns up later (MusicBrainz) finds its tile
             tile.opened.connect(lambda a=album: self.opened.emit(a))
             tile.played.connect(lambda a=album: self.played.emit(a))
             tile.moreClicked.connect(lambda w, a=album: self.moreClicked.emit(w, a))

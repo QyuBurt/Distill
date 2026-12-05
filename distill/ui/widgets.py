@@ -632,6 +632,15 @@ def accent_button(text: str) -> QPushButton:
     return button
 
 
+def cancel_button(dialog, text: str = "Cancel") -> QPushButton:
+    """The Cancel button every dialog footer uses: it backs out with reject(), is never the Enter default, and sits left of the
+    primary button, with the footer's spacing and right alignment kept by the caller (`foot.addStretch(1)`, then Cancel, then the action)."""
+    button = QPushButton(text)
+    button.setAutoDefault(False)
+    button.clicked.connect(dialog.reject)
+    return button
+
+
 def symbolize(button: QPushButton, name: str, tip: str = "", width: int = 46, danger: bool = False) -> QPushButton:
     """Turn a button that has words on it into one with just a symbol (`name` is an icons.PATHS name), for less text on the screen. The
     words move to where they are still found: the tooltip (unless `tip` or an earlier tooltip says more) and the accessible name, so a
@@ -886,8 +895,8 @@ class ExpanderHeader(QAbstractButton):
             left = x + title_w + 24
             box = QRectF(left, r.top(), max(0.0, r.right() - 44 - left), r.height())
             p.drawText(box, AlignR | AlignV, QFontMetricsF(small).elidedText(text, Qt.TextElideMode.ElideRight, int(box.width())))
-        chevron = icons.pixmap("chevron-up" if self.isChecked() else "chevron-down", T.fg3, 18)
-        p.drawPixmap(int(r.right() - 34), int(r.center().y() - 9), chevron)
+        chevron = icons.pixmap("chevron-down" if self.isChecked() else "chevron-right", T.fg3, 16)  # open = down, folded = right, as everywhere
+        p.drawPixmap(int(r.right() - 33), int(r.center().y() - 8), chevron)
 
     def enterEvent(self, event) -> None:
         self.update()
@@ -1034,6 +1043,8 @@ class PathRow(QWidget):
 class ToolRow(QWidget):
     """A PathRow for a conversion tool, with its live status line underneath."""
 
+    keysRequested = Signal()  # "Add GitHub key...": the status says GitHub is rate-limiting this PC
+
     def __init__(self, label: str, label_width: int):
         super().__init__()
         lay = QVBoxLayout(self)
@@ -1050,14 +1061,22 @@ class ToolRow(QWidget):
         self.version.setVisible(False)
         self.update_btn = QPushButton("Update now")
         self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_btn.setFixedHeight(24)
+        self.update_btn.setFixedHeight(30)  # 24 cut the label's bottom off: the style sheet's padding needs the room
+        self.update_btn.setStyleSheet("padding: 0 14px;")
         self.update_btn.setVisible(False)
+        self.status.setContentsMargins(0, 6, 0, 0)  # the first line of text sits level with the middle of the 30 px button
+        self.version.setContentsMargins(0, 6, 0, 0)
         foot.addWidget(self.status, 1)
         foot.addWidget(self.version, 0, Qt.AlignmentFlag.AlignTop)
         foot.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignTop)
         foot.addWidget(self.update_btn, 0, Qt.AlignmentFlag.AlignTop)
         lay.addWidget(self.path)
         lay.addLayout(foot)
+        self.keys_btn = QPushButton("Add GitHub key...")
+        self.keys_btn.setToolTip("Open Settings > API Keys > Updates")
+        self.keys_btn.setVisible(False)
+        self.keys_btn.clicked.connect(self.keysRequested)
+        lay.addWidget(self.keys_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
     def set_info(self, version: str, can_update: bool, tip: str) -> None:
         """The version line, and whether Update now can be pressed (with the reason in its tooltip when it can't)."""
@@ -1073,7 +1092,7 @@ class ToolRow(QWidget):
         self.chip.setVisible(True)
         T.bind_css(self.chip, lambda: (f"background: rgba({colour().red()}, {colour().green()}, {colour().blue()}, 40); "
                                        f"color: {colour().name()}; border-radius: 9px; padding: 2px 9px; "
-                                       "font-size: 9pt; font-weight: 600;"))
+                                       "font-size: 9pt; font-weight: 600; margin-top: 4px;"))
 
 
 class ToolMarkers(QWidget):
@@ -1365,7 +1384,7 @@ class NavHeader(QAbstractButton):
         p.setFont(font)
         p.setPen(T.fg3)
         p.drawText(QRectF(r.left() + 16, r.top(), r.width() - 44, r.height()), AlignL | AlignV, self.label)
-        chevron = icons.pixmap("chevron-down" if self.open else "chevron-up", T.fg3, 16)
+        chevron = icons.pixmap("chevron-down" if self.open else "chevron-right", T.fg3, 16)
         p.drawPixmap(int(r.right() - 28), int(r.center().y() - 8), chevron)
 
     def enterEvent(self, event) -> None:
@@ -1761,7 +1780,7 @@ class RunBar(QAbstractButton):
         if (title, detail, tip) == (self.title, self.detail, getattr(self, "_tip", "")):
             return
         self.title, self.detail, self._tip = title, detail, tip
-        self.setToolTip(tip or f"Back to {title}")
+        self.setToolTip(tip or (f"{title}: {detail}\nClick to go back to it." if detail else f"Back to {title}"))  # the whole line, for when it is cut short
         self.setAccessibleName(f"{title}: {detail}. Click to go back to it.")
         self.update()
 

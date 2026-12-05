@@ -21,13 +21,16 @@ KIND_LABELS = {
     "xiso": "XISO", "z64": "Z64", "n64": "N64", "sfc": "SFC", "rvz": "RVZ", "wbfs": "WBFS", "nsp": "NSP", "xci": "XCI", "nup": "NUP",
     "gba": "GBA", "nds": "NDS", "3ds": "3DS", "nes": "NES", "pkg": "PKG", "package": "Xbox package (GOD/XBLA)", "folder": "a folder of extracted files",
     "elf": "ELF", "cso": "CSO", "gdi": "GDI", "cia": "CIA", "wad": "WAD",
+    "zip": "ZIP", "gen": "Mega Drive ROM", "gb": "Game Boy ROM", "gbc": "Game Boy Color ROM", "vb": "Virtual Boy ROM", "wua": "WUA", "ipa": "IPA",
+    "apk": "APK", "rsdk": "RSDK data file",
 }
 PLATFORMS = {
     "xbox360": "Xbox 360", "xbox": "Xbox", "n64": "Nintendo 64", "ps1": "PlayStation", "ps2": "PlayStation 2", "ps3": "PlayStation 3",
     "ps4": "PlayStation 4", "ps5": "PlayStation 5", "psp": "PlayStation Portable", "psvita": "PlayStation Vita", "snes": "Super Nintendo",
     "nes": "NES", "gc": "GameCube", "wii": "Wii", "wiiu": "Wii U", "switch": "Switch", "switch2": "Switch 2", "gba": "Game Boy Advance",
     "nds": "Nintendo DS", "3ds": "Nintendo 3DS", "genesis": "Mega Drive / Genesis", "saturn": "Saturn", "dreamcast": "Dreamcast",
-    "pc": "PC", "dos": "DOS", "arcade": "Arcade",
+    "pc": "PC", "dos": "DOS", "arcade": "Arcade", "gb": "Game Boy", "gbc": "Game Boy Color", "cdi": "Philips CD-i", "vita": "PlayStation Vita",
+    "amiga": "Amiga", "ios": "iOS", "vb": "Virtual Boy", "32x": "Sega 32X", "atarist": "Atari ST", "mac": "Mac",
 }
 _STOP = {"the", "a", "an", "of", "and", "in", "to"}
 
@@ -46,6 +49,12 @@ class Game:
     update_need: tuple[str, ...] = ()
     dlc: str = ""  # "" = takes none, "optional" = takes it but runs without, "needed" = the project asks for it
     notes: str = ""
+    update_optional: bool = False  # the project takes an update but runs without it
+    update_named: tuple[str, ...] = ()  # the update(s) the project names ("3.2.0", "Title Update 6")
+    update_only: str = ""  # the one base version it takes, with no update ("1.0.0")
+    versions: tuple[str, ...] = ()  # the game version(s) it was made for ("1.0")
+    platform: str = ""  # this game's own console, when it differs from the project's (a launcher that plays several)
+    xiso_patched: bool = False  # the disc image has to be an extract-xiso media-patched XISO
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +104,8 @@ def _game(d: dict) -> Game:
     u = d.get("update") or {}
     return Game(str(d.get("title", "")), _t(d.get("alt")), _t(d.get("serials")), _t(d.get("ids")), _t(d.get("regions")), _t(d.get("kinds")),
                 str(d.get("dest", "")), bool(d.get("new")), str(u.get("mode") or ""), _t(u.get("need")),
-                str(d.get("dlc") or ""), str(d.get("notes", "")))
+                str(d.get("dlc") or ""), str(d.get("notes", "")), bool(u.get("optional")), _t(u.get("named")), str(u.get("only") or ""),
+                _t(d.get("versions")), str(d.get("platform") or ""), bool(d.get("xiso_patched")))
 
 
 def for_recomp(r) -> Needs | None:
@@ -144,15 +154,27 @@ def describe(n: Needs) -> list[str]:
             lines.append(f"{head}Wants {' or '.join(kinds)}.")
         if g.regions:
             lines.append(f"{head}Region: {', '.join(g.regions)}.")
+        if g.versions and tuple(g.versions) != (g.update_only,):  # ("Base game 1.0.0 only" already says it)
+            lines.append(f"{head}Version: {', '.join(g.versions)}.")
+        if g.platform and g.platform != n.platform:
+            lines.append(f"{head}Console: {PLATFORMS.get(g.platform, g.platform)}.")
         ids = [*g.serials, *g.title_ids]
         if ids:
             lines.append(f"{head}{'Serial' if g.serials else 'Title ID'}: {', '.join(ids[:4])}.")
         if g.dest:
             lines.append(f"{head}Put the files in its \"{g.dest}\" folder" + (" (made for you)." if g.dest_new else "."))
+        opt = "optional " if g.update_optional else ""
+        named = f" ({', '.join(g.update_named)})" if g.update_named else ""
         if g.update == "merge":
-            lines.append(f"{head}Takes the update merged over the game." + (f" Needs: {', '.join(g.update_need)}." if g.update_need else ""))
+            lines.append(f"{head}Takes the {opt}update merged over the game{named}." + (f" Needs: {', '.join(g.update_need)}." if g.update_need else ""))
         elif g.update == "beside":
-            lines.append(f"{head}Takes the update beside the game." + (f" Needs: {', '.join(g.update_need)}." if g.update_need else ""))
+            lines.append(f"{head}Takes the {opt}update beside the game{named}." + (f" Needs: {', '.join(g.update_need)}." if g.update_need else ""))
+        elif g.update_optional or g.update_named:
+            lines.append(f"{head}Update{named or ''}: {'optional' if g.update_optional else 'named by the project'}.")
+        if g.update_only:
+            lines.append(f"{head}Base game {g.update_only} only, no update.")
+        if g.xiso_patched:
+            lines.append(f"{head}The XISO must carry extract-xiso's media patch (a plain dump is refused).")
         if g.dlc:
             lines.append(f"{head}DLC: {'needed' if g.dlc == 'needed' else 'taken, but not needed'}.")
     return lines

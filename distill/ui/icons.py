@@ -90,6 +90,8 @@ PATHS: dict[str, str] = {
     "grid": '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/>',
     "select-all": '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="M8 12.5l3 3 5-6"/>',
     "select-none": '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/>',
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>',
+    "moon": '<path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "edit": '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7'
@@ -104,7 +106,12 @@ BY_TITLE = (
     ("games", "gamepad"), ("soundtrack", "music"), ("music", "music"), ("package", "cube"), ("archive", "archive"),
     ("playstation", "playstation"), ("junk", "brush"), ("platform", "layout"), ("report", "chart"), ("disc", "disc"), ("setting", "settings"),
     ("update", "branch"),
+    ("downloading", "download"), ("appearance", "sun"), ("notification", "settings"), ("cover", "image"), ("layout", "sidebar"),
+    ("pinned", "list"), ("key", "shield-check"),
 )
+
+
+CHEVRON_PX = 16  # every disclosure / step chevron in the app is drawn this size
 
 
 def icon_for_title(title: str) -> str | None:

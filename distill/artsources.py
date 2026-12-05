@@ -68,7 +68,7 @@ SOURCES = (
     Source("libretro", "libretro thumbnails", "Box art and in-game pictures for retro consoles, matched by file name. No key.", ("cover", "shot")),
     Source("gametdb", "GameTDB", "Box art for Wii, GameCube, DS, 3DS, Switch and PlayStation 3 games. No key.", ("cover",)),
     Source("igdb", "IGDB", "Covers, screenshots, a description and trailers for every console. Needs a free Twitch client ID and secret "
-                           "(Settings > API keys).", ("cover", "shot", "info", "video"), key="igdb"),
+                           "(Settings > API Keys).", ("cover", "shot", "info", "video"), key="igdb"),
     Source("wikipedia", "Wikipedia", "A description, and the page's picture when nothing else has a cover. No key.", ("cover", "info")),
     Source("steam", "Steam", "Screenshots, trailers and the price, for games that are also on Steam. Matched by exact name; off until you "
                              "turn it on.", ("shot", "video", "price"), default=False),

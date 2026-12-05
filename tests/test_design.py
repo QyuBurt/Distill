@@ -12,15 +12,19 @@ ASSETS = Path(__file__).resolve().parent.parent / "distill" / "assets"
 class NavTests(unittest.TestCase):
     def test_sidebar_groups_and_names_follow_the_design(self):
         names = {group: [text for _key, text in items] for group, items in NAV_GROUPS}
-        self.assertEqual(list(names), ["GAMES", "DOWNLOADS", "TOOLS", "CONVERT & COMPRESS", "ORGANISE LIBRARY"])
-        self.assertEqual(names["TOOLS"], ["All Tools"])
-        self.assertEqual(names["CONVERT & COMPRESS"], [
-            "CHD Compression", "CSO (PSP Images)", "PS3 ISO / Folder", "PS4 PKG Manager", "PS5 PKG Manager",
-            "RVZ (Dolphin)", "Switch NSZ / NUP", "Xbox ISO / XEX", "ZAR Archive Tool"])
-        self.assertEqual(names["ORGANISE LIBRARY"], ["Fix Names & Discs", "Remove Extras / Junk", "Patch ROMs",
+        self.assertEqual(list(names), ["GAMES", "DOWNLOADS", "TOOLS", "ORGANISE LIBRARY"])
+        self.assertEqual(names["TOOLS"], [
+            "All Tools", "CHD Compression", "CSO Compression", "PS3 ISO & Folder", "PS4 PKG Manager", "PS5 PKG Manager",
+            "RVZ Compression", "Switch NSZ / NUP", "Xbox ISO / XEX", "ZAR Compression"])
+        self.assertEqual(names["ORGANISE LIBRARY"], ["Fix Names & Discs", "Remove Extras & Junk", "Patch ROMs",
                                                      "Sort by System", "Library Report"])
-        self.assertEqual(names["DOWNLOADS"], ["Files & Torrents", "Distill Resonance"])
-        self.assertEqual(names["GAMES"], ["Games", "PC Recomps", "Emulators"])
+        self.assertEqual(names["DOWNLOADS"], ["Files & Torrents"])
+        self.assertEqual(names["GAMES"], ["Games", "PC Recomps", "Emulators", "Distill Resonance"])
+
+    def test_a_sidebar_label_is_the_pages_own_title(self):
+        for _group, items in NAV_GROUPS:
+            for key, text in items:
+                self.assertEqual(text, PAGE_INFO[key][0], key)
 
     def test_every_page_has_a_title_blurb_detail_and_chip(self):
         keys = [key for _g, items in NAV_GROUPS for key, _t in items]
@@ -33,9 +37,9 @@ class NavTests(unittest.TestCase):
     def test_page_titles_are_consistent(self):
         titles = {key: info[0] for key, info in PAGE_INFO.items()}
         self.assertEqual(titles, {
-            "convert": "All Tools", "chd": "CHD Compression", "cso": "CSO Compression (PSP)", "ps3": "PS3 ISO & Folder Converter",
-            "pkg": "PS4 PKG Manager", "pkg5": "PS5 PKG Manager", "rvz": "RVZ Compression (Dolphin)",
-            "switch": "Switch NSZ / NUP Converter", "xbox": "Xbox ISO / XEX Repacker", "zar": "ZAR Archive Compressor", "fix": "Fix Names & Discs",
+            "convert": "All Tools", "chd": "CHD Compression", "cso": "CSO Compression", "ps3": "PS3 ISO & Folder",
+            "pkg": "PS4 PKG Manager", "pkg5": "PS5 PKG Manager", "rvz": "RVZ Compression",
+            "switch": "Switch NSZ / NUP", "xbox": "Xbox ISO / XEX", "zar": "ZAR Compression", "fix": "Fix Names & Discs",
             "extras": "Remove Extras & Junk", "patch": "Patch ROMs", "bysystem": "Sort by System", "report": "Library Report",
             "dl": "Files & Torrents", "sound": "Distill Resonance", "games": "Games", "recomps": "PC Recomps", "emus": "Emulators"})
 

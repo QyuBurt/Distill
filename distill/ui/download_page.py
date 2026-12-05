@@ -135,16 +135,13 @@ class DownloadMixin:
         self.dl_command = QLineEdit()
         self.dl_command.setPlaceholderText('"C:\\Tools\\sync.bat" {folder}')
         self.dl_command.setToolTip(
-            "A program to run when the downloads are done (not when you stopped them). Put a path with spaces in \"quotes\". "
-            "{folder} = the download folder, {list} = a text file listing the finished files, {count} = how many "
-            "finished, {failed} = how many failed. It runs in the download folder, and the Computer step below waits for it "
-            "and is skipped if it fails.")
+            "A program to run when the downloads finish (not when you stop them). Quote paths with spaces.\n"
+            "Placeholders: {folder}, {list} (a text file of the finished files), {count}, {failed}.")
         self.dl_power = QComboBox()
         self.dl_power.addItems(afteractions.POWER_LABELS)
         self.dl_power.setToolTip(
-            "Put this computer to sleep, hibernate it or shut it down when the downloads end. You get 60 seconds to "
-            "cancel. It does nothing if you stopped the downloads yourself, and it is switched off again each time "
-            "Distill starts, so it can never surprise you later.")
+            "Sleep, hibernate or shut down when the downloads end. You get 60 seconds to cancel.\n"
+            "Skipped if you stopped the downloads, and reset each time Distill starts.")
         self._dl_cmd_proc = None
         self._dl_cmd_power = ""
         self._dl_cmd_ticks = 0
@@ -907,6 +904,8 @@ class DownloadMixin:
                                            "Deselect one kind and start again.")
             return
         jobs = [(i, self.dl_files[i]) for i in picks]
+        if any(job[1].url.startswith("ytdlp:") for job in jobs):  # a video: yt-dlp and ffmpeg get their release check (and download) now
+            self._ensure_tools_online("ytdlp", "ffmpeg")
         if all(is_torrent):
             if torbox_key():  # TorBox's cache is tried first; the swarm only gets what isn't cached
                 runner = TorBoxRunner(jobs, dest, threads, self._dl_emit, self.dl_pause_event, load_torrent_settings())

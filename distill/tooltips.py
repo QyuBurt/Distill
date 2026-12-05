@@ -19,6 +19,15 @@ def wrap_tooltip(text: str, width: int = TOOLTIP_WIDTH) -> str:
     return "\n".join(lines)
 
 
+def tidy_tooltip(text: str) -> str:
+    """One house style for punctuation: a tip that is a single short sentence has no full stop (like a label); a tip of
+    several sentences keeps them. Ellipses and lines that end in a shortcut or a bracket are left as written."""
+    body = text.rstrip()
+    if body.endswith(".") and not body.endswith("..") and "\n" not in body and ". " not in body and not body.endswith(("etc.", "e.g.", "i.e.")):
+        return body[:-1]
+    return text
+
+
 def tooltips_blocked(widget) -> bool:
     """Is a hover tooltip not to be shown for this widget? Walks up through parentWidget(). A widget that sets `suppresses_tooltips` blocks
     everything inside it (the dimmed area and the chevrons of the detail overlay), except what is inside a widget that sets
@@ -43,4 +52,4 @@ def looks_like_html(text: str) -> bool:
 
 def tooltip_html(text: str, width: int = TOOLTIP_WIDTH) -> str:
     """The wrapped text as rich text that keeps its line breaks and spacing, and shows '<Game>' as typed."""
-    return "<div style='white-space:pre'>" + html.escape(wrap_tooltip(text, width)) + "</div>"
+    return "<div style='white-space:pre'>" + html.escape(wrap_tooltip(tidy_tooltip(text), width)) + "</div>"

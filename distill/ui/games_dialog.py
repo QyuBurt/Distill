@@ -20,7 +20,7 @@ from .. import datlibrary
 from .. import gameexport, gameimport, launchprofile as lp, streaming
 from .. import games as gm
 from .. import gamemedia
-from .. import linksource, romm
+from .. import linksource, romm, torrentsource
 from .. import recomps as rc
 from .. import sources as src
 from . import icons, msgbox
@@ -31,7 +31,7 @@ from .games_widgets import ROMM_COLOUR, ElideLabel, StarRating
 from .recomp_dialog import EMPTY_NOTE, REMOVED_NOTE, CoverSearchDialog, PosterBox, _caption, _icon_button, _stack, pick_picture
 from .tabs import MediaTabs
 from .theme import T
-from .widgets import AnimCheckBox, accent_button, hint, symbolize
+from .widgets import cancel_button, AnimCheckBox, StatusLabel, accent_button, hint, symbolize
 
 
 def _save_png(src: Path, dst: Path) -> bool:
@@ -41,6 +41,14 @@ def _save_png(src: Path, dst: Path) -> bool:
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
     return image.save(str(dst), "PNG")
+
+
+class _CollapsingStatus(StatusLabel):
+    """A status line that is only there while it has something to say."""
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt's name
+        super().setText(text)
+        self.setVisible(bool(text))
 
 
 class EditGameDialog(FramelessDialog):
@@ -129,7 +137,10 @@ class EditGameDialog(FramelessDialog):
         holder = QWidget()
         holder.setLayout(row)
         right.addLayout(_stack("Game name", holder))
-        self.status = hint("", live=True)
+        self.status = _CollapsingStatus("")  # an empty message takes no room: it left a gap under the name field
+        self.status.setObjectName("hint")
+        self.status.setWordWrap(True)
+        self.status.setVisible(False)
         right.addWidget(self.status)
         self.results = QListWidget()
         self.results.setFixedHeight(122)
@@ -228,9 +239,7 @@ class EditGameDialog(FramelessDialog):
         foot.setContentsMargins(20, 12, 20, 14)
         foot.setSpacing(8)
         foot.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         self.save_btn = accent_button("Save")
         self.save_btn.setAutoDefault(False)
         self.save_btn.setMinimumWidth(110)
@@ -240,6 +249,25 @@ class EditGameDialog(FramelessDialog):
         outer.addLayout(foot)
         self._found.connect(self._on_found)
         self._cover_buttons()
+        self._start = self._snapshot()  # the fields as they opened: Cancel asks before throwing away anything different
+
+    def _snapshot(self) -> tuple:
+        return (self.name.text().strip(), self.system.currentText().strip(), self.developer.text(), self.publisher.text(), self.year.text().strip(),
+                self.genre.text(), self.stars.value(), str(self.status_box.currentData() or ""), self.notes.toPlainText(), self.tags.text())
+
+    def _has_changes(self) -> bool:
+        if self._snapshot() != self._start or self.cover_data is not None or self.cover_off or not self.media_plan.empty():
+            return True
+        tab = self.emu_tab
+        return tab is not None and (tab.choice() != (self.game.emulator or "") or tab.profile() != tab.start_profile)
+
+    def reject(self) -> None:
+        """Cancel, Esc and the close button: ask first if something was changed and not saved."""
+        if self.values is None and self._has_changes():
+            answer = msgbox.question(self, "Discard changes?", "This game has changes that are not saved. Close without saving them?")
+            if answer != msgbox.SB.Yes:
+                return
+        super().reject()
 
     def _field(self, key: str, text: str, placeholder: str) -> QLineEdit:
         edit = QLineEdit(text)
@@ -316,7 +344,7 @@ class EditGameDialog(FramelessDialog):
 
     def _search_sgdb(self) -> None:
         if not self.sgdb_key:
-            self._say("Searching SteamGridDB needs a free API key. Add yours under Settings > API keys > Games & artwork, then try again.", "warn")
+            self._say("Searching SteamGridDB needs a free API key. Add yours under Settings > API Keys > Games & artwork, then try again.", "warn")
             return
         dlg = CoverSearchDialog(self, self.sgdb_key, self.name.text().strip() or self.game.title)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:
@@ -743,8 +771,8 @@ class LibrariesDialog(FramelessDialog):
         symbolize(add_source, "link", "Add a source: web links or folder listings, or a RomM server, whose games are listed here and installed with a click")
         bring = QPushButton("Import / export")  # history from another front end, and the library out to one
         bring.setAutoDefault(False)
-        bring.setToolTip("Bring your favourites, play time, stars and collections across from LaunchBox or Playnite (only games already in your library are updated), "
-                         "or write your library out as RetroArch playlists, or as apps for Sunshine so Moonlight can stream it.")
+        bring.setToolTip("Import favourites, play time, ratings and collections from LaunchBox or Playnite,\n"
+                         "or export your library as RetroArch playlists or Sunshine apps.")
         menu = QMenu(bring)
         menu.addAction("Import history from LaunchBox...", self._import_launchbox)
         menu.addAction("Import history from Playnite...", self._import_playnite)
@@ -828,7 +856,7 @@ class LibrariesDialog(FramelessDialog):
         T.bind_css(title, lambda: f"color: {T.title.name()}; background: transparent; font-weight: 700;")
         top.addWidget(title)
         top.addStretch(1)
-        choose = QPushButton("Change..." if folder else "Choose...")
+        choose = QPushButton("Change..." if folder else "Browse...")
         choose.setAutoDefault(False)
         choose.clicked.connect(self._pick_dat_folder)
         top.addWidget(choose)
@@ -929,7 +957,8 @@ class LibrariesDialog(FramelessDialog):
         head.addWidget(title, 1)
         head.addWidget(kind, 0)
         head.addWidget(badge, 0)
-        where_text = linksource.summary(source.url) if source.kind == "links" else (source.url or "no address")
+        where_text = (linksource.summary(source.url) if source.kind == "links" else torrentsource.summary(source.url) if source.kind == "torrent"
+                      else (source.url or "no address"))
         where = ElideLabel()
         where.set_full_text(where_text)
         where.setToolTip(source.url)
@@ -1181,13 +1210,16 @@ class LibrariesDialog(FramelessDialog):
 
 class SourceDialog(FramelessDialog):
     """Add a source of games (web links / folder listings, or a RomM server), or change one that was added. Test tries it without saving; Save
-    keeps it. `saved` holds the source once it is kept. (RomM is set up only here: Settings > API keys no longer has it.)"""
+    keeps it. `saved` holds the source once it is kept. (RomM is set up only here: Settings > API Keys no longer has it.)"""
     _tested = Signal(int, str, str)  # (test number, what is wrong or '', what was found), sent from the worker thread
 
     ABOUT = {
         "links": "Games you already serve over plain web links. Give a folder listing (every file in it and below it is read), the address of a text file of "
                  "links, or type the links here, one per line: a file, or folder https://... for a whole listing; [ps2] before the lines sets their platform. "
-                 "A site that needs a login uses the one in Settings > API keys > Downloads.",
+                 "A site that needs a login uses the one in Settings > API Keys > Downloads.",
+        "torrent": "Games inside torrents. Give a .torrent file (its path or web address) or a magnet link, or several one per line; [ps2] before the lines sets "
+                   "their platform. Installing a game fetches only its own files, every piece checked, and shares nothing back. Torrents run through the VPN "
+                   "rules of Downloads > Torrent Privacy, and need the libtorrent package for magnet links and for the download itself.",
         "romm": "A RomM server on your network or the web. Its games are listed beside your own and installed with a click. Use the server's address and an "
                 "API token from RomM (your profile > Client API tokens). A user:password pair or a session cookie (name=value) also work.",
     }
@@ -1213,7 +1245,7 @@ class SourceDialog(FramelessDialog):
             self.kind.setCurrentIndex(max(0, self.kind.findData(source.kind)))
             self.kind.setEnabled(False)  # what a source is does not change; make another
         self.name = QLineEdit(source.name if source else "")
-        self.links = QPlainTextEdit(source.url if source and source.kind == "links" else "")
+        self.links = QPlainTextEdit(source.url if source and source.kind in ("links", "torrent") else "")
         self.links.setMinimumHeight(120)
         self.address = QLineEdit(source.url if source and source.kind == "romm" else "")
         self.token = QLineEdit()
@@ -1241,9 +1273,7 @@ class SourceDialog(FramelessDialog):
         self.test_button = QPushButton("Test")
         self.test_button.setAutoDefault(False)
         self.test_button.clicked.connect(self._test)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         save = accent_button("Save")
         save.setAutoDefault(False)
         save.setMinimumWidth(100)
@@ -1263,15 +1293,16 @@ class SourceDialog(FramelessDialog):
         kind = self._kind()
         self.about.setText(self.ABOUT[kind])
         self.name.setPlaceholderText(src.KINDS[kind])
-        self.links_box.setVisible(kind == "links")
+        self.links_box.setVisible(kind in ("links", "torrent"))
         self.address_box.setVisible(kind == "romm")
         self.token_box.setVisible(kind == "romm")
-        self.links.setPlaceholderText("https://example.com/games/PS1/\n\nor the address of a links.txt, or links one per line.")
+        self.links.setPlaceholderText("magnet:?xt=urn:btih:...\n\nor the path of a .torrent file, or one per line." if kind == "torrent"
+                                      else "https://example.com/games/PS1/\n\nor the address of a links.txt, or links one per line.")
         self.address.setPlaceholderText("RomM address, for example http://romm.local:8080")
         self.problem.setVisible(False)
 
     def _url(self) -> str:
-        return self.links.toPlainText().strip() if self._kind() == "links" else romm.normalize_url(self.address.text())
+        return self.links.toPlainText().strip() if self._kind() in ("links", "torrent") else romm.normalize_url(self.address.text())
 
     def _secret(self) -> str:
         """The token typed, else (changing a source) the one it already has."""
@@ -1281,6 +1312,8 @@ class SourceDialog(FramelessDialog):
         """What stops this from being saved or tested, in words; '' when nothing does."""
         if self._kind() == "links":
             return linksource.address_problem(self._url())
+        if self._kind() == "torrent":
+            return torrentsource.address_problem(self._url())
         if not self._url():
             return "That doesn't look like an address. For example http://romm.local:8080"
         return "" if self._secret() else "Enter the API token."
@@ -1345,7 +1378,7 @@ class SourceDialog(FramelessDialog):
 
 
 class RetroAchievementsDialog(FramelessDialog):
-    """Asks for the RetroAchievements user name and Web API key (the same two boxes as Settings > API keys > Games & artwork), tests them and saves them."""
+    """Asks for the RetroAchievements user name and Web API key (the same two boxes as Settings > API Keys > Games & artwork), tests them and saves them."""
 
     def __init__(self, parent: QWidget):
         super().__init__(parent, "RetroAchievements", "star", (520, 330), (460, 300))
@@ -1381,9 +1414,7 @@ class RetroAchievementsDialog(FramelessDialog):
         test = QPushButton("Test")
         test.setAutoDefault(False)
         test.clicked.connect(self._test)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         save = accent_button("Save")
         save.setAutoDefault(False)
         save.setMinimumWidth(100)
@@ -1449,10 +1480,10 @@ class ImagePreview(FramelessDialog):
         foot = QHBoxLayout()
         foot.setContentsMargins(20, 10, 20, 12)
         foot.setSpacing(8)
-        self.prev_btn, self.next_btn = QPushButton("‹"), QPushButton("›")
-        for b, step in ((self.prev_btn, -1), (self.next_btn, 1)):
+        self.prev_btn, self.next_btn = QPushButton("Previous"), QPushButton("Next")
+        for b, step, glyph in ((self.prev_btn, -1, "chevron-left"), (self.next_btn, 1, "chevron-right")):
             b.setAutoDefault(False)
-            b.setFixedWidth(44)
+            symbolize(b, glyph, b.text(), 44)
             b.clicked.connect(lambda _c=False, s=step: self._step(s))
         self.counter = QLabel()
         T.bind_css(self.counter, lambda: f"color: {T.fg3.name()}; background: transparent;")
@@ -1559,9 +1590,7 @@ class LaunchBoxCoverDialog(FramelessDialog):
         foot.setContentsMargins(20, 12, 20, 14)
         foot.addWidget(hint("Click a cover to use it."))
         foot.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
+        cancel = cancel_button(self)
         foot.addWidget(cancel)
         outer.addLayout(foot)
         self._urls_in.connect(self._on_urls)

@@ -69,7 +69,7 @@ class RenameFromDatDialog(FramelessDialog):
         self.go = accent_button("Rename")
         self.go.setAutoDefault(False)
         self.go.clicked.connect(self._go)
-        close = QPushButton("Close")
+        close = QPushButton("Cancel")  # it backs out of a rename: Close is for dialogs that only show something
         close.setAutoDefault(False)
         close.clicked.connect(self.reject)
         foot.addWidget(self.look)
