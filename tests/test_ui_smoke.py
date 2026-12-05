@@ -427,13 +427,15 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertTrue(row.view.source.isHidden())
 
     def test_media_page_has_tabs_and_the_library_lists_starred_albums(self):
+        from PySide6.QtCore import QTimer
+
         from distill import soundtracks as st
         from distill.downloads import RemoteFile
 
         win = self.make_window()
         self.addCleanup(win.close)
         tabs = [win.media_tabs.tabText(i) for i in range(win.media_tabs.count())]
-        self.assertEqual(tabs, ["Home", "Search", "Browse", "Library", "Playlists", "Queue", "Settings"])
+        self.assertEqual(tabs, ["Home", "Search", "Artists", "Browse", "Library", "Playlists", "Queue", "Settings"])
         win.st_search.setText("celeste")
         with mock.patch("threading.Thread.start", lambda self: None):
             win._st_search()
@@ -446,6 +448,10 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertEqual(len(win._lib_widgets), 1)
         self.assertEqual(win._lib_widgets[0][1].title.text(), "Celeste")
         win.lib_filter.setText("zzz")
+        debounce = win.lib_filter.findChild(QTimer)
+        self.assertTrue(debounce.isActive())
+        debounce.stop()
+        debounce.timeout.emit()
         self.assertEqual(len(win._lib_widgets), 0)
         win.lib_filter.setText("")
         win._lib_remove(album)

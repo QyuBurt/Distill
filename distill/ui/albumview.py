@@ -339,10 +339,11 @@ class TrackLine(QWidget):
     like = Signal()
     menu = Signal(object)  # a QPoint, global
 
-    def __init__(self, info: TrackInfo, can_play: bool):
+    def __init__(self, info: TrackInfo, can_play: bool, *, can_save: bool = True):
         super().__init__()
         self._current = False
         self._hover = False
+        self._can_save = can_save
         self._liked = info.liked
         self.setFixedHeight(ROW_H)
         self.setMouseTracking(True)
@@ -407,7 +408,7 @@ class TrackLine(QWidget):
         self.check.toggled.connect(self.ticked)
         self.check.toggled.connect(lambda _on: self._show_hover())
         lay.addWidget(self.check)
-        for w in (self.heart, self.savebtn, self.check):  # these appear under the pointer: their room stays, so the title
+        for w in (self.heart, self.savebtn, self.check) if can_save else (self.heart,):  # their room stays, so the title
             policy = w.sizePolicy()                       # keeps the same width (and its '...') and nothing jumps
             policy.setRetainSizeWhenHidden(True)
             w.setSizePolicy(policy)
@@ -436,8 +437,8 @@ class TrackLine(QWidget):
         if self.playbtn is not None:
             self.playbtn.setVisible(show)
             self.index.setVisible(not show)
-        self.savebtn.setVisible(self._hover)
-        self.check.setVisible(self._hover or self.check.isChecked())
+        self.savebtn.setVisible(self._can_save and self._hover)
+        self.check.setVisible(self._can_save and (self._hover or self.check.isChecked()))
 
     def set_current(self, on: bool, playing: bool = False) -> None:
         if on != self._current:
@@ -526,9 +527,10 @@ class AlbumView(QWidget):
     moreMenu = Signal(object)  # the more button, for the owner to pop a menu from
     libraryToggled = Signal()
 
-    def __init__(self, can_play: bool, first_shown: int = FIRST_SHOWN):
+    def __init__(self, can_play: bool, first_shown: int = FIRST_SHOWN, *, can_save: bool = True):
         super().__init__()
         self._can_play = can_play
+        self._can_save = can_save
         self._first_shown = first_shown  # tracks drawn before 'Show all'
         self._lines: list[TrackLine] = []
         self._infos: list[TrackInfo] = []
@@ -580,6 +582,8 @@ class AlbumView(QWidget):
         self.lib_btn.clicked.connect(self.libraryToggled)
         self.save_btn = IconButton("download", "Save this album", 40, 20, filled=True)
         self.save_btn.clicked.connect(self.saveAlbum)
+        if not can_save:
+            self.save_btn.setVisible(False)
         self.play_btn = RoundPlay()
         self.play_btn.clicked.connect(self.playAlbum)
         self.more_btn = IconButton("more", "More", 40, 20, filled=True)
@@ -717,7 +721,7 @@ class AlbumView(QWidget):
         self.set_busy(not infos)
 
     def _add_line(self, i: int, info: TrackInfo) -> None:
-        line = TrackLine(info, self._can_play)
+        line = TrackLine(info, self._can_play, can_save=self._can_save)
         line.play.connect(lambda i=i: self.playTrack.emit(i))
         line.save.connect(lambda i=i: self.saveTrack.emit(i))
         line.menu.connect(lambda pos, i=i: self.trackMenu.emit(i, pos))
@@ -1147,7 +1151,7 @@ class HomeStrip(QWidget):
         self.note.setVisible(bool(text))
         self.scroll.setVisible(False)
 
-    def set_albums(self, albums: list, subtitle=lambda a: "", meta=lambda a: "") -> None:
+    def set_albums(self, albums: list, subtitle=lambda a: "", meta=lambda a: "", *, can_play=lambda a: True) -> None:
         for tile in self._tiles:
             tile.setParent(None)
             tile.deleteLater()
@@ -1159,7 +1163,7 @@ class HomeStrip(QWidget):
         self.scroll.setVisible(True)
         self.all_btn.setVisible(self._can_see_all)
         for i, album in enumerate(albums):
-            tile = AlbumTile(album.title, subtitle(album), meta(album), album.art, self._can_play)
+            tile = AlbumTile(album.title, subtitle(album), meta(album), album.art, self._can_play and can_play(album))
             tile.opened.connect(lambda a=album: self.opened.emit(a))
             tile.played.connect(lambda a=album: self.played.emit(a))
             tile.moreClicked.connect(lambda w, a=album: self.moreClicked.emit(w, a))

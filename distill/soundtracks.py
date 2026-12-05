@@ -1573,7 +1573,7 @@ def files_for(game: str, album: Album, providers=DEFAULT_PROVIDERS, prefer: str 
         provider: Provider = LinkProvider()
     elif album.provider == LOCAL_SOURCE:
         provider = LocalProvider()  # type: ignore[assignment]
-    elif album.provider == "youtube":
+    elif album.provider in ("youtube", "ytmusic"):
         from . import ytmusic
         provider = ytmusic.YouTubeProvider()  # type: ignore[assignment]
     else:

@@ -431,6 +431,8 @@ class RunMixin:
                     self._org_show(key, findings, message, error, step)
                 case ("org_done", key, ok, failures):  # popups wait until this redraw is done
                     QTimer.singleShot(0, lambda k=key, o=ok, f=failures: self._org_finished(k, o, f))
+                case (str() as name, *_rest) if name.startswith("ar_"):
+                    self._safe_event(self.artist_panel.event_result, ev)
                 case ("dl_files", token, files, errors) if token == self._dl_token:
                     for err in errors:
                         self._log_write(f"Link problem: {err}")
