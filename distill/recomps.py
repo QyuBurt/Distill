@@ -77,6 +77,9 @@ def root() -> Path:
     if local := os.environ.get("LOCALAPPDATA"):
         bases.append(Path(local) / APP_NAME)
     bases.append(Path.home() / ".local" / "share" / APP_NAME)
+    # A folder that already holds the library comes first. If the app folder could not be written to for a moment (an update, a virus
+    # scanner holding the new files), the next one down used to win, and the library "vanished" into a fresh, empty games.db there.
+    bases.sort(key=lambda b: not (b / "recomps" / "games.db").is_file())
     for base in bases:
         target = base / "recomps"
         try:

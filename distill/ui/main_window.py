@@ -398,6 +398,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         if not getattr(self, "_title_tinted", False):
             self._title_tinted = True
             self._tint_title_bar()
+            QTimer.singleShot(0, lambda: self.setWindowIcon(make_app_icon()))  # again once the native window exists: the taskbar sometimes missed the first one
 
     def _tint_title_bar(self) -> None:
         """Windows 10/11: ask for a title bar to match the theme, and on Windows 11 colour it like the sidebar. Best effort: a

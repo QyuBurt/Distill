@@ -2138,8 +2138,14 @@ class GamesMixin:
                         continue
                     prefix = f"Folder {i} of {len(roots)}: " if len(roots) > 1 else ""
                     findings, _note = find_library(Path(root), True, {"_note": lambda t, p=prefix: self.ui_q.put(("games_note", p + t))}, stop)
+                    if stop.is_set():  # a scan that was stopped saw only part of the folder: what it did not get to is not gone
+                        break
+                    found = [e for f in findings for e in f.data]
+                    if not found and store.root_counts().get(root, 0):  # a folder that reads as empty (a share that dropped, a drive not ready) is not a library that was deleted
+                        missing.append(root)
+                        continue
                     # a library folder named for a platform ('PS2', 'Game Boy Advance') places the games the scan can't
-                    a, r = store.sync([e for f in findings for e in f.data], root, gm.folder_platform(root))
+                    a, r = store.sync(found, root, gm.folder_platform(root))
                     added, removed = added + a, removed + r
             except Exception as exc:  # a folder that can't be read must not take the page down
                 self.ui_q.put(("games_scanned", added, removed, f"The scan failed: {exc}", missing))
