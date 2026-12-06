@@ -3,7 +3,7 @@ name = "distill"
 version = "1.0.0"
 description = "Batch disc image compressor, extractor and organiser"
 requires-python = ">=3.10"
-dependencies = ["PySide6>=6.7", "py7zr>=0.21"]
+dependencies = ["PySide6>=6.7", "py7zr>=0.21", "ytmusicapi==1.12.4"]
 
 [project.optional-dependencies]
 torrents = ["libtorrent"]
