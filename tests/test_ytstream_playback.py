@@ -37,6 +37,7 @@ class YouTubePlaybackTests(unittest.TestCase):
         window = mock.Mock(pq=queue, _st_queue=queue.items, _st_stream_token=0)
         window.st_quality.currentData.return_value = "best"
         window.media_store.cache_path.return_value = None
+        window._gp.return_value.take.return_value = None  # nothing was got ready ahead: the track is looked up and streamed
 
         with mock.patch.object(soundtrack_page.motion, "slide"), mock.patch.object(soundtrack_page.threading, "Thread") as thread:
             soundtrack_page.SoundtrackMixin._st_play_index(window, queue.current_index)
