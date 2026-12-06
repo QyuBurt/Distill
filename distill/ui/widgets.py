@@ -2578,6 +2578,7 @@ class _ModalOverlay(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        detail.hide()  # (a visible widget made parentless flashes up as a window)
         detail.setParent(None)
         self.scroll.setWidget(detail)
         detail.setAutoFillBackground(False)

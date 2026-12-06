@@ -512,6 +512,13 @@ class MediaStore:
             self.db.execute("UPDATE library SET play_count = play_count + 1, last_played_at = ? WHERE album = ?", (now, album_id))
             self.db.commit()
 
+    def recent_plays(self, limit: int = 200) -> list[Album]:
+        """The album of each of the last plays, newest first, one entry per play (the same album can come up many times)."""
+        with self._lock:
+            rows = self.db.execute("SELECT a.* FROM history h JOIN albums a ON a.id = h.album ORDER BY h.played_at DESC, h.id DESC LIMIT ?",
+                                   (limit,)).fetchall()
+        return [Album(r["source"], r["ident"], r["title"], r["detail"], 1.0, r["art"]) for r in rows]
+
     def recent_albums(self, limit: int = 20) -> list[Album]:
         """Albums played lately, each once, most recent first."""
         with self._lock:

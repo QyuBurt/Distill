@@ -15,7 +15,7 @@ from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QPushButton,
-    QScrollArea, QSpinBox, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QScrollArea, QSpinBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
 try:  # previews need Qt's media player; without it the page works the same, just without the play buttons
@@ -27,15 +27,14 @@ except ImportError:  # pragma: no cover - depends on the install
 from .. import organize as org
 from .. import soundtrack_tags as tags
 from .. import soundtracks as st
-from .. import ytartists
+from .. import homefeed, ytartists, ytmusic
 from .perf import debounce_text
 from ..covercache import CoverCache
 from ..downloads import DownloadRunner, http_open, LinkError, RemoteFile
 from ..models import fmt_size, plural
 from ..mediaqueue import QueueItem, REPEAT_ALL, REPEAT_OFF, REPEAT_ONE
 from ..mediastore import MB
-from .artists_tab import ArtistsMixin
-from .albumview import AlbumGrid, AlbumTile, AlbumView, clock, EmptyState, HomeStrip, QueueBody, QueueRow, TrackInfo
+from .albumview import AlbumGrid, AlbumTile, AlbumView, clock, EmptyState, HomeStrip, IconButton, QueueBody, QueueRow, TrackInfo
 from .assets import asset
 from .sourcechips import has_chip, source_chip
 from .tabs import MediaTabs
@@ -47,11 +46,13 @@ from .widgets import accent_button, AnimCheckBox, Card, hint, PathRow, Segmented
 
 ART_CACHE_MAX = 64  # covers kept in memory
 ART_MAX_BYTES = st.COVER_MAX_BYTES
+ART_RETRY_S = 600  # a cover that failed is not asked for again for this long
 ART_PIXELS = 800  # a cover kept in memory is no bigger than this on its longest side (the sharper ones fetched for the grids can be huge)
 _ART_SLOTS = threading.BoundedSemaphore(4)  # covers downloaded at once: a Top 100 asks for a hundred, and the sharper ones are bigger
 SHOWN_ALBUMS = 10  # albums drawn per search; the rest are one click away
+ARTISTS_SHOWN = 8  # artist tiles above the albums of a search
 HOME_TTL = 6 * 3600  # Home rows are kept this long
-HOME_ROWS = (("recent", "Recently played"), ("new", "New additions"), ("top40", "Top 40 this week"),
+HOME_ROWS = (("new", "New additions"), ("top40", "Top 40 this week"),
              ("newly", "Top 100 newly added"), ("recent6", "Top 100 of the last 6 months"), ("alltime", "All-time top 1000"))
 HOME_TILES = 30  # albums shown per row
 SNAPSHOT_MAX_AGE_DAYS = 30  # a saved track list older than this is listed again from the source
@@ -69,13 +70,14 @@ PROVIDER_NAMES = {"youtube": "YouTube", "ytmusic": "YouTube Music", "khinsider":
 ARTIST_STREAM_ONLY = "YouTube Music artist releases are streaming only."
 
 
+def homefeed_key(title: str) -> str:
+    """The key a streamed album's download source is remembered under (see libraryview.release_key_of)."""
+    from ..libraryview import release_key_of
+    return release_key_of(title)
+
+
 def provider_name(provider: str) -> str:
     return PROVIDER_NAMES.get(provider, provider)
-
-
-def meta_source(provider: str) -> str:
-    """The source's name for a line of facts, unless it has a credit chip of its own (KHInsider, archive.org)."""
-    return "" if has_chip(provider) else provider_name(provider)
 
 
 def meta_source(provider: str) -> str:
@@ -104,6 +106,7 @@ class SoundRow:
         self.started = False  # its tracks have been handed to the download list
         self.saved: list[RemoteFile] = []  # the files as last handed over (named for where they go)
         self.removed = False
+        self.listing = False  # its tracks have been asked for (a YouTube Music release lists them when it is opened)
         self.match_folder: Path | None = None  # a game picked by hand (RomM mode)
         self.finalized = True  # nothing waiting on a finished run (tags, cover, summary)
 
@@ -119,212 +122,6 @@ def _track_infos(files: list[RemoteFile]) -> list[TrackInfo]:
         infos.append(TrackInfo(str(number if number is not None else i), title, "  \u00b7  ".join(b for b in bits if b),
                                duration=clock(getattr(f, "seconds", None))))
     return infos
-
-
-class ArtistPanel(QWidget):
-    """Artist matches, releases and one streaming-only album view."""
-
-    def __init__(self, host):
-        super().__init__()
-        self.host = host
-        self._token = 0
-        self._matches: list[ytartists.Artist] = []
-        self._artist: ytartists.Artist | None = None
-        self.row: SoundRow | None = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 12, 0, 0)
-        bar = QHBoxLayout()
-        self.search_field = QLineEdit()
-        self.search_field.setPlaceholderText("Search YouTube Music artists")
-        self.search_field.setAccessibleName("YouTube Music artist name")
-        self.search_field.returnPressed.connect(self.search)
-        search_btn = accent_button("Search")
-        search_btn.clicked.connect(self.search)
-        bar.addWidget(self.search_field, 1)
-        bar.addWidget(search_btn)
-        layout.addLayout(bar)
-
-        nav = QHBoxLayout()
-        self.back_btn = QPushButton("Artist results")
-        self.back_btn.clicked.connect(self.back)
-        self.back_btn.hide()
-        self.open_btn = QPushButton("Open")
-        self.open_btn.setEnabled(False)
-        self.open_btn.clicked.connect(lambda: self._open_item(self.results.currentItem()))
-        nav.addWidget(self.back_btn)
-        nav.addStretch(1)
-        nav.addWidget(self.open_btn)
-        layout.addLayout(nav)
-
-        self.results = QTreeWidget()
-        self.results.setHeaderLabels(["Name", "Details"])
-        self.results.setColumnWidth(0, 340)
-        self.results.setAlternatingRowColors(True)
-        self.results.setAccessibleName("YouTube Music results")
-        self.results.itemActivated.connect(lambda item, _col: self._open_item(item))
-        self.results.currentItemChanged.connect(self._selection_changed)
-        layout.addWidget(self.results, 1)
-        self.status = hint("Search for an artist to browse releases. " + ARTIST_STREAM_ONLY, live=True)
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.status)
-
-        self.view = AlbumView(AUDIO_OK, can_save=False)
-        for label in (self.view.title, self.view.subtitle, self.view.note):
-            label.setTextFormat(Qt.TextFormat.PlainText)
-        self.view.more_btn.hide()
-        self.view.libraryToggled.connect(self._toggle_library)
-        self.view.playAlbum.connect(self._play_album)
-        self.view.playTrack.connect(self._play_track)
-        self.view.favouriteToggled.connect(self._toggle_favourite)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setWidget(self.view)
-        self.scroll.hide()
-        layout.addWidget(self.scroll, 1)
-
-    def _start(self, kind: str, *args: str) -> None:
-        self._token += 1
-        threading.Thread(target=ytartists.fetch, args=(self.host.ui_q.put, self._token, kind, *args), daemon=True).start()
-
-    def _show_list(self) -> None:
-        self.row = None
-        self.scroll.hide()
-        self.results.show()
-        self.status.show()
-        self.open_btn.show()
-        self.back_btn.setText("Artist results")
-        self.back_btn.setVisible(self._artist is not None)
-
-    def _add_item(self, parent, name: str, detail: str, data) -> None:
-        item = QTreeWidgetItem(parent, [name, detail])
-        item.setData(0, Qt.ItemDataRole.UserRole, data)
-
-    def _selection_changed(self, item, _previous) -> None:
-        self.open_btn.setEnabled(item is not None and item.data(0, Qt.ItemDataRole.UserRole) is not None)
-
-    def _show_matches(self) -> None:
-        self._artist = None
-        self._show_list()
-        self.results.clear()
-        for match in self._matches:
-            self._add_item(self.results, match.name, match.subtitle, match)
-        self.status.setText("Choose an artist." if self._matches else "No artists found.")
-
-    def search(self) -> None:
-        query = self.search_field.text().strip()
-        if not query:
-            return
-        self._matches = []
-        self._show_matches()
-        self.status.setText("Searching YouTube Music…")
-        self._start("artists", query)
-
-    def _open_item(self, item) -> None:
-        data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
-        if isinstance(data, ytartists.Artist):
-            self._artist = data
-            self._show_list()
-            self.results.clear()
-            self.status.setText(f"Loading releases for {data.name}…")
-            self._start("releases", data.ident)
-        elif isinstance(data, st.Album):
-            self.open_release(data, from_results=True)
-
-    def open_release(self, album: st.Album, *, from_results: bool = False) -> None:
-        if not from_results:
-            self._show_matches()
-        self.row = SoundRow(album, album.title)
-        self.row.view = self.view
-        self.view.clear_tracks()
-        self.view.set_busy(True)
-        self.view.set_note("Loading tracks…")
-        self.view.set_status("")
-        self.view.set_info(album.title, album.detail, "", provider_name(album.provider))
-        self.view.set_in_library(self.host.media_store.in_library(album))
-        self.host._st_row_cover(self.row)
-        self.host._st_want_art(album.art)
-        self.results.hide()
-        self.status.hide()
-        self.open_btn.hide()
-        self.back_btn.setText("Releases" if from_results else "Artist results")
-        self.back_btn.show()
-        self.scroll.show()
-        self.scroll.verticalScrollBar().setValue(0)
-        self._start("tracks", album.ident, album.title)
-
-    def back(self) -> None:
-        self._token += 1
-        if self.row is not None:
-            self._show_list()
-        else:
-            self._show_matches()
-
-    def event_result(self, ev: tuple) -> None:
-        kind, token, result, error = ev
-        if token != self._token:
-            return
-        if kind == "ar_tracks":
-            self._show_tracks(result or [], error)
-        elif error:
-            self.status.setText(error)
-        elif kind == "ar_artists":
-            self._matches = result
-            self._show_matches()
-        elif kind == "ar_releases":
-            self._show_releases(result)
-
-    def _show_releases(self, releases: ytartists.Discography) -> None:
-        notes = [self._artist.name] if self._artist is not None else []
-        for key, title, albums in (("albums", "Albums", releases.albums), ("singles", "Singles & EPs", releases.singles)):
-            if key in releases.failed_sections:
-                notes.append(f"Couldn't load the full {title} list")
-            if key in releases.limits:
-                notes.append(f"{title}: showing first {releases.limits[key]}")
-            if albums:
-                group = QTreeWidgetItem(self.results, [title])
-                group.setFlags(group.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-                for album in albums:
-                    self._add_item(group, album.title, album.detail, album)
-                group.setExpanded(True)
-        if not (releases.albums or releases.singles):
-            notes.append("No playable releases found")
-        if releases.skipped:
-            notes.append(f"{releases.skipped} releases skipped (missing playback info)")
-        self.status.setText("  ·  ".join(notes))
-
-    def _show_tracks(self, files: list[RemoteFile], error: str) -> None:
-        if self.row is None:
-            return
-        self.row.files = files
-        album = self.row.album
-        infos = _track_infos(files)
-        liked = self.host.media_store.favourite_positions(album)
-        for i, info in enumerate(infos):
-            info.liked = i in liked
-        self.view.set_tracks(infos)
-        if files:
-            self.view.set_info(album.title, album.detail, plural(len(files), "song"), provider_name(album.provider))
-        self.view.play_btn.setEnabled(bool(files) and AUDIO_OK)
-        if error:
-            self.view.set_note(error)
-        self.host._st_sync_icons()
-
-    def _play_album(self) -> None:
-        if self.row is not None and self.row.files:
-            self.host._st_play_album(self.row)
-
-    def _play_track(self, index: int) -> None:
-        if self.row is not None:
-            self.host._st_play_track(self.row, index)
-
-    def _toggle_library(self) -> None:
-        if self.row is not None:
-            self.host._st_toggle_library(self.row)
-
-    def _toggle_favourite(self, index: int) -> None:
-        if self.row is not None and index < len(self.row.files):
-            self.host._st_toggle_favourite(self.row, index)
 
 
 class SoundtrackMixin:
@@ -344,7 +141,6 @@ class SoundtrackMixin:
         name.setObjectName("dialogHead")
         name.setContentsMargins(0, 0, 22, 0)
         self.media_tabs.setCornerWidget(name, Qt.Corner.TopLeftCorner)
-        outer.addWidget(self.media_tabs)
         search_tab = QWidget()
         lay = QVBoxLayout(search_tab)
         lay.setContentsMargins(0, 12, 0, 0)
@@ -369,26 +165,30 @@ class SoundtrackMixin:
         self._st_query = ""
         self._st_detail: SoundRow | None = None  # the album opened from the results grid (None: the grid is showing)
         self._st_return_tab = ""  # the tab an album or album list was opened from (Discover, Home...): the Back button returns there
+        self._st_prev_query = ""  # an artist's releases are showing: the search the Back button returns to
+        self._st_artist_query = ""  # what was typed for the last search (artists are looked up by it as typed)
+        self._st_artist_note = ""  # why the artist lookup failed, for the status line
+        self._st_artist = None  # the artist whose releases are showing or loading
 
         # The search bar of the whole music section: one widget that is moved under the tab strip of whichever tab is
         # showing (see _media_attach_bar), so it is always there. It searches artists, albums and game soundtracks
         # together and shows the answers on the Discover tab.
         self.st_bar = QWidget()
         bar = QHBoxLayout(self.st_bar)
-        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setContentsMargins(0, 0, 0, 10)
         bar.setSpacing(8)
         self.st_search = QLineEdit()
         self.st_search.setPlaceholderText("Search artists, songs, albums and game soundtracks...  e.g. Djo, Lena Raine, Celeste")
         self.st_search.setClearButtonEnabled(True)
         self._search_field(self.st_search, 40)
-        self.st_search.returnPressed.connect(self._ar_search)
+        self.st_search.returnPressed.connect(self._st_search)
         self.st_search_btn = accent_button("Search")
         self.st_search_btn.setToolTip("Search artists, songs, albums and game soundtracks. Shift-click to ignore results remembered from the last few days")
-        self.st_search_btn.clicked.connect(self._ar_search)
+        self.st_search_btn.clicked.connect(self._st_search)
         symbolize(self.st_search_btn, "search", "Search. Shift-click to ignore results remembered from the last few days", width=48)
         bar.addWidget(self.st_search, 1)
         bar.addWidget(self.st_search_btn)
-        for provider in ("youtube", "khinsider", "archive.org"):  # where the results come from
+        for provider in ("ytmusic", "khinsider", "archive.org"):  # where the results come from
             if (chip := source_chip(provider)) is not None:  # (YouTube had no chip: adding None to a layout was the boot error)
                 bar.addWidget(chip)
 
@@ -474,7 +274,8 @@ class SoundtrackMixin:
         self.st_mode.toggled.connect(lambda *_: self._st_mode_changed())
         if prefs.get("quality") == "mp3":
             self.st_quality.setCurrentIndex(1)
-        self.st_quality.currentIndexChanged.connect(lambda *_: self._st_prefs_update({"quality": self.st_quality.currentData()}))
+        self.st_quality.currentIndexChanged.connect(lambda *_: (self._st_prefs_update({"quality": self.st_quality.currentData()}),
+                                                                self._gp().clear()))  # what was got ready was for the other quality
 
         self.st_scroll = QScrollArea()
         self.st_scroll.setWidgetResizable(True)
@@ -484,10 +285,20 @@ class SoundtrackMixin:
         self.st_results = QVBoxLayout(body)
         self.st_results.setContentsMargins(0, 0, 8, 0)
         self.st_results.setSpacing(0)
-        self.st_empty = EmptyState("search", "Search for a game to see its soundtrack albums.\nPlay a track to stream it; "
+        self.st_empty = EmptyState("search", "Search for an artist, album or game to see what is out there.\nPlay a track to stream it; "
                                              "hover a track to save it or select it.")
+        self.st_artists_label, self.st_albums_label = QLabel("Artists"), QLabel("Albums")
+        for label in (self.st_artists_label, self.st_albums_label):
+            label.setVisible(False)
+            T.bind_css(label, lambda: f"color: {T.title.name()}; font-weight: 600; font-size: 11pt; padding: 8px 0 6px 0;")
+        self.st_artists = AlbumGrid()  # YouTube Music artists matching the search, as round pictures; click one for their releases
+        self.st_artists.setVisible(False)
         self.st_grid = AlbumGrid()  # the albums found, as covers; click one to open it
         self.st_grid.setVisible(False)
+        self._rs_build_search_extras(self.st_results)  # the top result and the songs come first
+        self.st_results.addWidget(self.st_artists_label)
+        self.st_results.addWidget(self.st_artists)
+        self.st_results.addWidget(self.st_albums_label)
         self.st_results.addWidget(self.st_grid)
         self.st_results.addWidget(self.st_empty)
         self.st_more_results = QPushButton("Show more results")
@@ -518,18 +329,35 @@ class SoundtrackMixin:
         self._st_mode_changed(save=False)
         self.media_tabs.addTab(self._build_home_tab(), "Home")
         self.media_tabs.addTab(search_tab, "Search")
-        self.artist_panel = ArtistPanel(self)
-        self.media_tabs.addTab(self.artist_panel, "Artists")
-        self.media_tabs.addTab(self._build_browse_tab(), "Browse")
+        self.media_tabs.addTab(self._build_explore_tab(), "Explore")
         self.media_tabs.addTab(self._build_library_tab(), "Library")
-        self.media_tabs.addTab(self._build_playlists_tab(), "Playlists")
-        self.media_tabs.addTab(self._build_queue_tab(), "Queue")
         self.media_tabs.addTab(settings_scroll, "Settings")
         self.media_tabs.currentChanged.connect(lambda i: self._media_tab_shown(i))
-        self._media_attach_bar(self.media_tabs.currentIndex())
+        # the tabs and an artist's page share one place; the queue slides out from the right edge beside them
+        self.media_stack = QStackedWidget()
+        self.media_stack.addWidget(self.media_tabs)
+        self.media_stack.addWidget(self._build_artist_page())
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(0)
+        body_row.addWidget(self.media_stack, 1)
+        self.q_panel = self._build_queue_panel()
+        body_row.addWidget(self.q_panel)
+        outer.addWidget(self.st_bar)  # the search bar stays put above everything: every tab, an artist's page, an open album
+        outer.addLayout(body_row, 1)
+        self.q_toggle = IconButton("list", "Show the queue (Ctrl+Shift+Q)", 34, 18)
+        self.q_toggle.clicked.connect(lambda: self._queue_toggle())
+        holder = QWidget()  # room around the button, so the tab strip's edge does not clip it
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(8, 2, 14, 2)
+        hl.addWidget(self.q_toggle)
+        self.media_tabs.setCornerWidget(holder, Qt.Corner.TopRightCorner)
+        self._queue_style_toggle()
+        QTimer.singleShot(0, self._st_sync_player_controls)  # the player's shuffle / repeat buttons show what was kept last time
         self._st_shortcuts = []  # keys that work anywhere on this page (and never fight typing or a focused button)
         for keys, action in ((QKeySequence("Ctrl+Space"), self._st_key_pause), (QKeySequence("Ctrl+Right"), lambda: self._st_step(1)),
                              (QKeySequence("Ctrl+Left"), lambda: self._st_step(-1)), (QKeySequence("Ctrl+F"), self._st_focus_search),
+                             (QKeySequence("Ctrl+L"), self._st_focus_search), (QKeySequence("Ctrl+Shift+Q"), lambda: self._queue_toggle()),
                              (QKeySequence(Qt.Key.Key_MediaTogglePlayPause), self._st_key_pause),
                              (QKeySequence(Qt.Key.Key_MediaNext), lambda: self._st_step(1)),
                              (QKeySequence(Qt.Key.Key_MediaPrevious), lambda: self._st_step(-1))):
@@ -620,72 +448,7 @@ class SoundtrackMixin:
                                  f"color: {T.accent_text.name()}; }} QPushButton:hover {{ background: {T.chip_edge.name()}; }}"
                                  if lit else "")
 
-    # ---- the library tab ------------------------------------------------------------------------
-    def _build_library_tab(self) -> QWidget:
-        tab = QWidget()
-        lay = QVBoxLayout(tab)
-        lay.setContentsMargins(0, 12, 0, 0)
-        lay.setSpacing(10)
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self.lib_filter = QLineEdit()
-        self.lib_filter.setPlaceholderText("Filter your library...")
-        self.lib_filter.setClearButtonEnabled(True)
-        self._search_field(self.lib_filter, 36)
-        debounce_text(self.lib_filter, self._lib_refresh, 200)
-        rescan = QPushButton("Scan library")
-        rescan.setToolTip("Look again for soundtracks saved on this computer")
-        rescan.clicked.connect(lambda _c=False: self._st_scan_local())
-        symbolize(rescan, "refresh", "Scan library: look again for soundtracks saved on this computer")
-        self.lib_sort = QComboBox()
-        for label, key in LIBRARY_SORTS:
-            self.lib_sort.addItem(label, key)
-        self.lib_sort.currentIndexChanged.connect(lambda *_: self._lib_refresh())
-        self.lib_platform = QComboBox()
-        self.lib_platform.addItem("All platforms", "")
-        self.lib_platform.currentIndexChanged.connect(lambda *_: self._lib_refresh(keep_platforms=True))
-        bar.addWidget(self.lib_filter, 1)
-        bar.addWidget(self.lib_sort)
-        bar.addWidget(self.lib_platform)
-        bar.addWidget(rescan)
-        lay.addLayout(bar)
-        self.lib_recent_box = QWidget()
-        rl = QHBoxLayout(self.lib_recent_box)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(6)
-        recent = QLabel("Recently played")
-        T.bind_css(recent, lambda: f"color: {T.fg3.name()}; font-weight: 600;")
-        rl.addWidget(recent)
-        rl.addStretch(1)
-        self.lib_recent_lay = rl
-        self._lib_recent_buttons: list[QPushButton] = []
-        lay.addWidget(self.lib_recent_box)
-        self.lib_scroll = QScrollArea()
-        self.lib_scroll.setWidgetResizable(True)
-        self.lib_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        body = QWidget()
-        self.lib_list = QVBoxLayout(body)
-        self.lib_list.setContentsMargins(0, 0, 0, 0)
-        self.lib_list.setSpacing(0)
-        self.lib_empty = EmptyState("music", "Your library is empty.\nPress the star on an album to keep it here: it streams "
-                                             "from the source and takes almost no disk space.")
-        self.lib_list.addWidget(self.lib_empty)
-        self.lib_list.addStretch(1)
-        self.lib_grid = AlbumGrid()
-        shelf = QWidget()
-        sl = QVBoxLayout(shelf)
-        sl.setContentsMargins(0, 4, 8, 0)
-        sl.setSpacing(0)
-        sl.addWidget(self.lib_grid)
-        sl.addWidget(body, 1)
-        self.lib_scroll.setWidget(shelf)
-        lay.addWidget(self.lib_scroll, 1)
-        self._lib_widgets: list[tuple[str, AlbumTile]] = []  # (cover address, tile)
-        self._lib_refresh()
-        self._lib_recent_refresh()
-        QTimer.singleShot(1500, self._st_scan_local)  # once the window is up: find what is already saved
-        return tab
-
+    # ---- the library tab: see resonance.py (Albums, Artists, Songs and Playlists in one page) ----
     def _st_scan_local(self) -> None:
         """Look for soundtracks already on disk (Soundtracks folder and RomM 'soundtrack' folders), off the UI thread."""
         raw = self._clean(self.st_dest.text())
@@ -705,84 +468,25 @@ class SoundtrackMixin:
         if added or removed:
             self._lib_refresh()
 
-    def _lib_recent_refresh(self) -> None:
-        """The albums played lately, as buttons above the library list."""
-        if not hasattr(self, "lib_recent_lay"):
-            return
-        for b in self._lib_recent_buttons:
-            b.setParent(None)
-            b.deleteLater()
-        self._lib_recent_buttons = []
-        albums = self.media_store.recent_albums(8)
-        self.lib_recent_box.setVisible(bool(albums))
-        for album in albums:
-            b = QPushButton(album.title if len(album.title) <= 28 else album.title[:27] + "\u2026")
-            suffix = "" if album.provider == "ytmusic" else " and play it"
-            b.setToolTip(f"Open {album.title}{suffix}")
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            T.bind_css(b, self._chip_css)
-            b.clicked.connect(lambda _c=False, a=album: self._st_open_album(a, play=True))
-            self.lib_recent_lay.insertWidget(self.lib_recent_lay.count() - 1, b)
-            self._lib_recent_buttons.append(b)
-
-
-    def _lib_refresh(self, keep_platforms: bool = False) -> None:
-        store = self.media_store
-        if not keep_platforms:  # the platform list follows what the library holds
-            current = self.lib_platform.currentData() or ""
-            self.lib_platform.blockSignals(True)
-            self.lib_platform.clear()
-            self.lib_platform.addItem("All platforms", "")
-            for name in store.library_platforms():
-                self.lib_platform.addItem(name, name)
-            at = self.lib_platform.findData(current)
-            self.lib_platform.setCurrentIndex(max(at, 0))
-            self.lib_platform.blockSignals(False)
-        entries = store.library(self.lib_sort.currentData() or "added", text=self.lib_filter.text(),
-                                platform=self.lib_platform.currentData() or "")
-        self.lib_grid.clear()
-        self._lib_widgets = []
-        everything = bool(store.library())
-        self.lib_empty.setVisible(not entries)
-        self.lib_empty.setText("Nothing matches that filter." if everything and not entries else
-                               "Your library is empty.\nPress the star on an album to keep it here: it streams from the "
-                               "source and takes almost no disk space.")
-        key = lambda e: st.album_merge_key(e.title) or e.title.casefold()  # noqa: E731
-        saved = {key(e) for e in entries if e.source == st.LOCAL_SOURCE}
-        streamed: dict[str, list] = {}
-        for e in entries:
-            if e.source not in (st.LOCAL_SOURCE, "ytmusic"):
-                streamed.setdefault(key(e), []).append(e)
-        for e in entries:
-            k = key(e)
-            local = e.source == st.LOCAL_SOURCE
-            if not local and e.source != "ytmusic" and k in saved:
-                continue  # the same release is saved on disk: one tile for both
-            remotes = streamed.get(k, []) if local else [e]
-            badge = ("Saved + streaming" if remotes else "Saved on disk") if local else "Streaming"
-            facts = [x for x in (e.platform, str(e.year) if e.year else "", plural(e.track_count, "song") if e.track_count else "") if x]
-            tile = AlbumTile(e.title, "  \u00b7  ".join(facts), badge, e.art, AUDIO_OK and e.source != "ytmusic")
-            tile.setToolTip(e.title + (f"\nPlayed {plural(e.play_count, 'time')}" if e.play_count else ""))
-            album = e.album()
-            tile.set_meta(badge, lit=local)
-            tile.opened.connect(lambda a=album: self._st_open_album(a))
-            tile.played.connect(lambda a=album: self._st_open_album(a, play=True))
-            tile.moreClicked.connect(lambda w, a=album, rs=[x.album() for x in remotes]: self._lib_menu(w, a, rs))
-            self.lib_grid.add_tile(tile, flow=False)
-            self._lib_widgets.append((e.art, tile))
-            if e.art:
-                self._st_want_art(e.art)
-                tile.set_cover(self._st_art_cache.get(e.art))
-        self.lib_grid.reflow()
-
     def _lib_menu(self, anchor, album: st.Album, remotes: list[st.Album]) -> None:
         """A library tile's menu: play it, open it, take it out of the library."""
+        if album.ident.startswith(ytmusic.SONG):  # a song has its own menu
+            self._rs_song_menu(album, anchor)
+            return
         menu = QMenu(self)
-        if album.provider != "ytmusic":
-            play = menu.addAction("Play")
-            play.setEnabled(AUDIO_OK)
-            play.triggered.connect(lambda: self._st_open_album(album, play=True))
+        play = menu.addAction("Play")
+        play.setEnabled(AUDIO_OK)
+        play.triggered.connect(lambda: self._st_open_album(album, play=True))
         menu.addAction("Open").triggered.connect(lambda: self._st_open_album(album))
+        if AUDIO_OK:
+            menu.addAction("Play next").triggered.connect(lambda: self._rs_enqueue(album, True))
+            menu.addAction("Add to queue").triggered.connect(lambda: self._rs_enqueue(album, False))
+        if album.provider in ("ytmusic", "youtube") or remotes:  # streamed: saved from a source that has it (KHInsider, archive.org)
+            known = self.media_store.web_get(f"dlsrc:{homefeed_key(album.title)}", 14 * 86400)
+            name = known.get("name", "") if isinstance(known, dict) else None
+            if name != "":  # '' is a source check that found none
+                menu.addAction(f"Download from {name}" if name else "Download").triggered.connect(
+                    lambda: (setattr(self, "_lib_autosave", album.ident), self._st_open_album(album)))
         if remotes:
             menu.addSeparator()
             menu.addAction("Remove from library").triggered.connect(lambda: self._lib_remove_many(remotes))
@@ -812,29 +516,18 @@ class SoundtrackMixin:
         col.addWidget(page, 1)
         return box
 
-    def _media_attach_bar(self, index: int) -> None:
-        """Put the one search bar at the top of the tab now showing (Qt takes it out of the tab it was in)."""
-        page = self.media_tabs.widget(index)
-        if page is not None and page.layout() is not None and page.layout().indexOf(self.st_bar) < 0:
-            page.layout().insertWidget(0, self.st_bar)
-            self.st_bar.show()
+    def _media_attach_bar(self, index: int, page: QWidget | None = None) -> None:
+        """(The search bar no longer moves: it sits above the tabs on every page. Kept so callers need no change.)"""
+        self.st_bar.show()
 
     def _media_tab_shown(self, index: int) -> None:
-        saving = self.media_tabs.widget(index) is not self.artist_panel
-        self.st_save_controls.setVisible(saving)
-        self.st_save_controls.setEnabled(saving)
-        if self.media_tabs.tabText(index) == "Queue":
-            self._queue_refresh()
-        elif self.media_tabs.tabText(index) == "Playlists":
-            self._pl_reload_picker()
-        elif self.media_tabs.tabText(index) == "Library":
-            self._lib_refresh()
-        elif self.media_tabs.tabText(index) == "Discover":
-            self._ar_load_following()
-        elif self.media_tabs.tabText(index) == "Browse":
-            if not self._br_consoles:
-                self._br_load_consoles()
-        elif self.media_tabs.tabText(index) == "Settings":
+        name = self.media_tabs.tabText(index)
+        if name == "Library":
+            self._lib_set_filter(self._lib_filter)
+        elif name == "Explore":
+            if not self._ex_loaded:
+                self._ex_load()
+        elif name == "Settings":
             self._media_refresh_budgets()
             self._khi_refresh_status()
 
@@ -858,37 +551,44 @@ class SoundtrackMixin:
 
     def _st_open_album(self, album: st.Album, play: bool = False, keep_ctx: bool = False) -> None:
         """Open one album from the library, Home or a game."""
-        if album.provider == "ytmusic":
-            self.media_tabs.setCurrentWidget(self.artist_panel)
-            self.artist_panel.open_release(album)
+        if album.ident.startswith(ytmusic.SONG):  # a song is played where it is, not opened as an album of one track
+            self._rs_play_songs([album], 0)
             return
+        origin = self._st_origin_tab()
+        came_from_search = origin == "" and bool(self._st_artist_query)  # opened from the results: Back runs that search again
         self._media_show_tab("Search")
         self._st_token += 1
         token = self._st_token
         self._st_clear_results()
+        self._st_prev_query = self._st_artist_query if came_from_search else ""
         self._st_return_tab = origin
         self._st_query = album.title
         if not keep_ctx:
             self._st_game_ctx = None  # opened by hand: not for any game
         self.st_search_btn.setEnabled(True)  # a search it interrupted never reports back (its token is stale)
         self.st_empty.setVisible(False)
-        self._st_show_detail(self._st_add_album(album))
+        r = self._st_add_album(album)
+        self._st_show_detail(r)
         self._st_sync_back()
         self._st_autoplay = album.ident if play else None
         self.st_status.setText(f"{album.title}")
-        threading.Thread(target=self._st_list_worker, args=(token, 0, [album], album.title, self.st_quality.currentData()),
-                         daemon=True).start()
+        if not r.listing:  # (a YouTube Music release lists its own tracks as it opens)
+            threading.Thread(target=self._st_list_worker, args=(token, 0, [album], album.title, self.st_quality.currentData()),
+                             daemon=True).start()
 
     def _st_origin_tab(self) -> str:
         """The tab being looked at now, unless it is the Search tab itself (then there is nothing to go back to)."""
+        if self.media_stack.currentIndex() == 1:
+            return "Artist"
         name = self.media_tabs.tabText(self.media_tabs.currentIndex())
         return "" if name == "Search" else name
 
     def _st_sync_back(self) -> None:
         """The one Back button: from an open album to the several found ('Search results'), else back to the tab the
         album was opened from ('Back to Discover'), else hidden."""
-        several = len([x for x in self._st_rows if not x.removed]) > 1
-        if self._st_detail is not None and several:
+        if self._st_detail is not None and self._st_has_grid():
+            self.st_back.setText("Releases" if self._st_prev_query else "Search results")
+        elif self._st_prev_query:
             self.st_back.setText("Search results")
         elif self._st_return_tab:
             self.st_back.setText(f"Back to {self._st_return_tab}")
@@ -897,9 +597,16 @@ class SoundtrackMixin:
             return
         self.st_back.setVisible(True)
 
+    def _st_has_grid(self) -> bool:
+        """Is there a grid of several things (albums, or artists beside them) for an open album to go back to?"""
+        return len([x for x in self._st_rows if not x.removed]) > 1 or bool(self.st_artists.tiles())
+
     def _st_go_back(self) -> None:
-        if self._st_detail is not None and len([x for x in self._st_rows if not x.removed]) > 1:
+        if self._st_detail is not None and self._st_has_grid():
             self._st_show_grid()
+            return
+        if self._st_prev_query:  # from an artist's releases: the search they were found by
+            self._st_run_search(self._st_prev_query, None)
             return
         tab, self._st_return_tab = self._st_return_tab, ""
         self.st_back.setVisible(False)
@@ -907,12 +614,18 @@ class SoundtrackMixin:
             self._media_show_tab(tab)
 
     def _media_show_tab(self, name: str) -> None:
+        if name == "Artist":  # an artist's page takes the place of the tabs
+            self.media_stack.setCurrentIndex(1)
+            self._media_attach_bar(0, self.media_stack.widget(1))
+            return
+        if self.media_stack.currentIndex() != 0:
+            self.media_stack.setCurrentIndex(0)
         for i in range(self.media_tabs.count()):
             if self.media_tabs.tabText(i) == name:
                 self.media_tabs.setCurrentIndex(i)
                 return
 
-    def _st_show_albums(self, albums: list[st.Album], label: str) -> None:
+    def _st_show_albums(self, albums: list[st.Album], label: str, *, list_tracks: bool = True, back_query: str = "") -> None:
         """Show these albums as the Search tab's results: tiles to choose from (their tracks are listed as for a search)."""
         origin = self._st_origin_tab()
         self._media_show_tab("Search")
@@ -920,6 +633,7 @@ class SoundtrackMixin:
         token = self._st_token
         self._st_clear_results()
         self._st_return_tab = origin
+        self._st_prev_query = back_query
         self._st_query = label
         self._st_game_ctx = None  # opened by hand: not for any game
         self.st_search_btn.setEnabled(True)  # a search it interrupted never reports back (its token is stale)
@@ -932,8 +646,9 @@ class SoundtrackMixin:
         self._st_show_more_button()
         self._st_sync_back()
         self.st_status.setText(label)
-        threading.Thread(target=self._st_list_worker, args=(token, 0, shown, label, self.st_quality.currentData()),
-                         daemon=True).start()
+        if list_tracks:
+            threading.Thread(target=self._st_list_worker, args=(token, 0, shown, label, self.st_quality.currentData()),
+                             daemon=True).start()
 
     def _st_related(self, r: SoundRow) -> None:
         """'More like this': the albums people who viewed this one also viewed (khinsider lists them on the album's page)."""
@@ -943,93 +658,11 @@ class SoundtrackMixin:
         else:
             self.st_status.setText("No related albums are listed for that one.")
 
-    # ---- the home tab ----------------------------------------------------------------------------
-    def _build_home_tab(self) -> QWidget:
-        tab = QWidget()
-        lay = QVBoxLayout(tab)
-        lay.setContentsMargins(0, 12, 0, 0)
-        lay.setSpacing(6)
-        bar = QHBoxLayout()
-        self.home_status = hint("")
-        refresh = QPushButton("Refresh")
-        refresh.setToolTip("Fetch the lists again (they are kept for a few hours)")
-        refresh.clicked.connect(lambda _c=False: self._home_load(force=True))
-        symbolize(refresh, "refresh", "Refresh: fetch KHInsider's lists again (they are kept for a few hours)")
-        bar.addWidget(self.home_status, 1)
-        bar.addWidget(refresh)  # (no KHInsider chip here: the search bar above already carries the source chips)
-        lay.addLayout(bar)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        body = QWidget()
-        col = QVBoxLayout(body)
-        col.setContentsMargins(0, 0, 8, 0)
-        col.setSpacing(4)
-        self._home_strips: dict[str, HomeStrip] = {}
-        for key, title in HOME_ROWS:
-            strip = HomeStrip(title, can_see_all=key != "recent", can_play=AUDIO_OK)
-            strip.opened.connect(lambda album: self._st_open_album(album))
-            strip.played.connect(lambda album: self._st_open_album(album, play=True))
-            strip.moreClicked.connect(lambda w, album: self._lib_menu(w, album, []))
-            strip.seeAll.connect(lambda k=key: self._home_see_all(k))
-            col.addWidget(strip)
-            self._home_strips[key] = strip
-        col.addStretch(1)
-        scroll.setWidget(body)
-        lay.addWidget(scroll, 1)
-        self._home_albums: dict[str, list[st.Album]] = {}
-        self._home_loaded = False  # the lists (and their covers) are fetched the first time the player page is opened, not at launch
-        return tab
-
-    def _st_page_shown(self) -> None:
-        """The player page has just been opened: fetch what start-up leaves for now, and draw a queue that changed while it was away."""
-        if not self._home_loaded:
-            self._home_load()
-        if self._q_stale and self._queue_visible():
-            self._queue_refresh()
-
-    def _home_load(self, force: bool = False) -> None:
-        self._home_loaded = True
-        recent = self.media_store.recent_albums(HOME_TILES)  # local: no waiting
-        self._home_albums["recent"] = recent
-        if recent:
-            self._home_strips["recent"].set_albums(recent, subtitle=lambda a: a.detail, can_play=lambda a: a.provider != "ytmusic")
-        else:
-            self._home_strips["recent"].set_message("Nothing played yet.")
-        self._home_art(recent)
-        self.home_status.setText("Loading the lists...")
-        threading.Thread(target=self._home_worker, args=(force,), daemon=True).start()
-
-    def _home_worker(self, force: bool) -> None:  # worker thread
-        provider = st.KHInsiderProvider()
-        for key, _title in HOME_ROWS:
-            if key == "recent":
-                continue
-            cache_key = f"home:{key}"
-            albums, error = None, ""
-            if not force and (cached := self.media_store.web_get(cache_key, HOME_TTL)):
-                albums = st._albums_from_json(cached)
-            if not albums:
-                try:
-                    if key == "new":
-                        albums, _pages = provider.latest(1)
-                    else:
-                        albums, _pages = provider.ranked({"recent6": "recent"}.get(key, key))
-                    albums = albums[:HOME_TILES * 4]  # 'See all' shows the rest of the page
-                    if albums:
-                        self.media_store.web_put(cache_key, st._albums_to_json(albums))
-                except LinkError as exc:
-                    albums, error = [], str(exc)
-                except Exception as exc:  # a surprise must not leave the row on 'Loading...'
-                    albums, error = [], f"{type(exc).__name__}: {exc}"
-                time.sleep(0.4)
-            self.ui_q.put(("st_home", key, albums, error))
-        self.ui_q.put(("st_home", "", [], ""))  # the end
-
+    # ---- Home and Explore: see resonance.py ----
     def _st_on_home(self, key: str, albums: list, error: str) -> None:
         if not key:  # every row is in
-            if self.home_status.text().startswith("Loading"):
-                self.home_status.setText("")
+            if self.ex_status.text().startswith("Loading"):
+                self.ex_status.setText("")
             return
         strip = self._home_strips.get(key)
         if strip is None:
@@ -1041,7 +674,7 @@ class SoundtrackMixin:
         else:
             strip.set_message(error or "Nothing here yet.")
             if error:
-                self.home_status.setText(error)
+                self.ex_status.setText(error)
 
     def _home_art(self, albums: list) -> None:
         for album in albums:
@@ -1052,7 +685,7 @@ class SoundtrackMixin:
                     self._home_cover(album.art, pix)
 
     def _home_cover(self, url: str, pix) -> None:
-        for strip in [*getattr(self, "_home_strips", {}).values(), *getattr(self, "_ar_strips", {}).values()]:
+        for strip in getattr(self, "_home_strips", {}).values():
             for tile in strip.tiles():
                 if tile.art == url:
                     tile.set_cover(pix)
@@ -1111,8 +744,7 @@ class SoundtrackMixin:
         return tab
 
     def _queue_visible(self) -> bool:
-        return (getattr(self, "current_page", "") == "sound" and hasattr(self, "media_tabs")
-                and self.media_tabs.tabText(self.media_tabs.currentIndex()) == "Queue")
+        return getattr(self, "current_page", "") == "sound" and getattr(self, "_q_open", False)
 
     def _queue_refresh_if_current(self) -> None:
         """The queue or the playing track changed: redraw the rows if the Queue tab is showing, else just note that they are out of date
@@ -1128,6 +760,7 @@ class SoundtrackMixin:
         pq = self.pq
         self._q_stale = not rows
         for w in (self._q_widgets if rows else ()):
+            w.hide()  # (a visible widget made parentless flashes up as a window)
             w.setParent(None)
             w.deleteLater()
         if rows:
@@ -1157,7 +790,7 @@ class SoundtrackMixin:
             item = pq.items[i]
             if item.art:
                 self._st_want_art(item.art)
-            r = QueueRow(item.title, item.album, current, can_move=movable, can_remove=not current, item_index=i,
+            r = QueueRow(item.title, homefeed.subtitle_of(item.album, item.source, item.ident, item.detail), current, can_move=movable, can_remove=not current, item_index=i,
                          movable=movable, art=self._st_art_cache.get(item.art), art_url=item.art)
             r.playClicked.connect(lambda i=i: self._queue_play(i))
             r.upClicked.connect(lambda i=i: self._queue_shift(i, -1))
@@ -1188,6 +821,7 @@ class SoundtrackMixin:
         self._queue_refresh_if_current()
         self._st_save_queue()
         self._st_sync_icons()
+        self._gp().invalidate()  # what the idle player holds may not be next any more
         if self._st_index >= 0:
             self.now_playing.set_can_skip(self.pq.can_step(-1), self.pq.can_step(1))
             self._st_prefetch_next()
@@ -1294,9 +928,7 @@ class SoundtrackMixin:
     def _st_show_queue(self) -> None:
         """The queue button in the player: go to the Queue tab."""
         self._nav_click("sound")
-        for i in range(self.media_tabs.count()):
-            if self.media_tabs.tabText(i) == "Queue":
-                self.media_tabs.setCurrentIndex(i)
+        self._queue_toggle(True)
 
     # ---- favourites and playlists ---------------------------------------------------------------
     def _st_toggle_favourite(self, r: SoundRow, index: int) -> None:
@@ -1376,7 +1008,7 @@ class SoundtrackMixin:
         at = self.pl_pick.findData(chosen)
         self.pl_pick.setCurrentIndex(max(at, 0))
         self.pl_pick.blockSignals(False)
-        if not keep or self.media_tabs.tabText(self.media_tabs.currentIndex()) == "Playlists":
+        if not keep or getattr(self, "_lib_filter", "") == "playlists":
             self._pl_refresh()
 
     def _pl_collect(self) -> list[tuple[int | None, st.Album, int]]:
@@ -1395,6 +1027,7 @@ class SoundtrackMixin:
 
     def _pl_refresh(self) -> None:
         for w in self._pl_widgets:
+            w.hide()  # (a visible widget made parentless flashes up as a window)
             w.setParent(None)
             w.deleteLater()
         self._pl_widgets = []
@@ -1448,8 +1081,10 @@ class SoundtrackMixin:
     def _st_on_files(self, key: tuple[str, str], files: list[RemoteFile], error: str) -> None:
         self._pl_loading.discard(key)
         self._pl_files[key] = files
-        if self.media_tabs.tabText(self.media_tabs.currentIndex()) == "Playlists":
+        if getattr(self, "_lib_filter", "") == "playlists":
             self._pl_refresh()
+        elif getattr(self, "_lib_filter", "") == "songs":
+            self._lib_refresh_songs()
 
     def _pl_play(self, start: int, shuffle: bool = False) -> None:
         items, first = [], 0
@@ -1763,13 +1398,13 @@ class SoundtrackMixin:
         self.khi_check_btn.setEnabled(True)
         self.khi_status.setText(text)
         if ok:
-            self._home_load(force=False)
+            self._ex_load(force=False)
 
     def _media_clear_lists(self) -> None:
         self.media_store.web_clear()
         self._br_consoles = []
         self._toast("Home and Browse lists cleared. They are fetched again when you open them.", "ok", 5000)
-        self._home_load(force=True)
+        self._ex_load(force=True)
 
     # ---- backup and restore ---------------------------------------------------------------------
     def _build_backup_card(self) -> Card:
@@ -1981,6 +1616,7 @@ class SoundtrackMixin:
         for r in self._st_rows:
             for w in (r.view, r.rule):
                 if w is not None:
+                    w.hide()  # (a visible widget made parentless flashes up as a window)
                     w.setParent(None)
                     w.deleteLater()
         self._st_cancel_flight()
@@ -1989,6 +1625,9 @@ class SoundtrackMixin:
         self._st_detail = None
         self.st_grid.clear()
         self.st_grid.setVisible(False)
+        self.st_artists.clear()
+        self._rs_clear_search_extras()
+        self._st_sync_artists()
         self.st_back.setVisible(False)
         self.st_more_results.setVisible(False)
 
@@ -2006,9 +1645,14 @@ class SoundtrackMixin:
     def _st_run_search(self, text: str, ctx: tuple[str, str, str, str] | None) -> None:
         query = st.title_case(st.search_name(text.strip()))
         if not query or not text.strip():
-            self.st_status.setText("Type a game name first.")
+            self.st_status.setText("Type something to search for first.")
             return
+        self._media_show_tab("Search")  # whichever tab it was typed on, the answers appear on the Search tab
         self._st_game_ctx = ctx
+        self._st_prev_query = ""
+        self._st_artist_note = ""
+        self._st_artist = None
+        self._st_artist_query = text.strip()
         platform, year = (ctx[2], ctx[3]) if ctx else ("", "")
         self._st_token += 1
         token, prefer = self._st_token, self.st_quality.currentData()
@@ -2023,6 +1667,16 @@ class SoundtrackMixin:
         self.st_status.setText("Searching...")
         self._st_update_summary()
         threading.Thread(target=self._st_search_worker, args=(token, query, prefer, fresh, platform, year), daemon=True).start()
+        # YouTube Music, beside the download sources: its albums always, its artists for a typed search (a game's own search is
+        # for its soundtrack only)
+        albums_for = f"{query} soundtrack" if ctx else text.strip()
+        ask = {"store": self.media_store, "bypass": fresh}  # answers are remembered for a few days (Shift asks again)
+        threading.Thread(target=ytartists.fetch, args=(self.ui_q.put, token, "albums", albums_for), kwargs=ask, daemon=True).start()
+        if ctx is None:
+            for kind in ("artists", "songs", "top"):
+                threading.Thread(target=ytartists.fetch, args=(self.ui_q.put, token, kind, text.strip()), kwargs=ask, daemon=True).start()
+            self.st_grid.show_skeletons(6)  # the albums' places, shimmering, until the first one is there
+            self.st_grid.setVisible(True)
 
     def _st_search_worker(self, token: int, query: str, prefer: str, fresh: bool = False, platform: str = "",
                           year: str = "") -> None:  # worker thread
@@ -2067,7 +1721,10 @@ class SoundtrackMixin:
     # ---- results --------------------------------------------------------------------------------
     def _st_add_album(self, album: st.Album) -> SoundRow:
         r = SoundRow(album, self._st_query)
-        view = AlbumView(AUDIO_OK)
+        stream_only = album.ident.startswith(ytmusic.SONG)  # a single song is played, not saved (a release can be, from a source that has it)
+        view = AlbumView(AUDIO_OK, can_save=not stream_only)
+        if stream_only:
+            view.more_btn.hide()
         r.view = view
         view.set_info(album.title, album.detail, "", meta_source(album.provider))
         view.set_source(album.provider)
@@ -2088,13 +1745,14 @@ class SoundtrackMixin:
         self._st_rows.append(r)
         view.hide()  # the grid shows first; _st_show_detail brings a view up when its tile is clicked
         r.rule.hide()
-        r.tile = AlbumTile(album.title, album.detail, provider_name(album.provider), album.art, AUDIO_OK)
+        r.tile = AlbumTile(album.title, album.detail, provider_name(album.provider), album.art, AUDIO_OK, can_more=not stream_only)
         r.tile.opened.connect(lambda rr=r: self._st_show_detail(rr))
         r.tile.played.connect(lambda rr=r: self._st_tile_play(rr))
         r.tile.moreClicked.connect(lambda w, rr=r: self._st_album_menu(rr, w))
         r.tile.set_badge(self.media_store.in_library(album))
         self.st_grid.add_tile(r.tile)
         self.st_grid.setVisible(self._st_detail is None)
+        self._st_sync_artists()
         self._st_want_art(album.art)
         self._st_row_cover(r)
         if self._st_game_ctx and self._is_game_choice(album):
@@ -2112,6 +1770,7 @@ class SoundtrackMixin:
                 if w is not None:
                     w.setVisible(False)
         self.st_grid.setVisible(bool(self._st_rows))
+        self._st_sync_artists()
         self._st_show_more_button()
         self.st_scroll.verticalScrollBar().setValue(0)
         self._st_update_summary()
@@ -2127,6 +1786,7 @@ class SoundtrackMixin:
                 lifted = (flight.picture_of(r.tile.cover), box)
         self._st_detail = r
         self.st_grid.setVisible(False)
+        self._st_sync_artists()
         self.st_more_results.setVisible(False)
         for other in self._st_rows:
             if other.view is not None:
@@ -2138,6 +1798,10 @@ class SoundtrackMixin:
         self._st_update_summary()
         if lifted is not None:
             self._st_fly_cover(r, *lifted)
+        if r.album.provider == "ytmusic" and not r.files and not r.listing and r in self._st_rows:
+            r.listing = True  # a YouTube Music release lists its tracks when it is opened, not all at once with the rest
+            threading.Thread(target=self._st_list_worker, args=(self._st_token, self._st_rows.index(r), [r.album], r.album.title,
+                                                                self.st_quality.currentData()), daemon=True).start()
 
     def _st_cancel_flight(self) -> None:
         running = getattr(self, "_st_flight", None)
@@ -2192,7 +1856,7 @@ class SoundtrackMixin:
         self.st_empty.setVisible(False)
         self._st_search_note = f" Some sources failed: {res.error}" if res.error else ""
         added = [self._st_add_album(album) for album in res.albums[:SHOWN_ALBUMS]]
-        if len(added) == 1:  # one album found: no grid to choose from
+        if len(added) == 1 and (self._st_game_ctx is not None or not self._st_artist_query):  # one album found: no grid to choose from
             self._st_show_detail(added[0])
         self._st_extra = res.albums[SHOWN_ALBUMS:]
         self._st_show_more_button()
@@ -2214,6 +1878,7 @@ class SoundtrackMixin:
         if row >= len(self._st_rows) or self._st_rows[row].album is not album:
             return
         r = self._st_rows[row]
+        r.listing = False
         r.files = files
         self._st_want_art(album.art)
         self._st_row_cover(r)
@@ -2243,20 +1908,75 @@ class SoundtrackMixin:
             self._st_status(r, f"Already have {plural(have, 'file')}")
         self._st_sync_icons()
         self._st_update_summary()
+        self._rs_after_tracks(r, album, files)  # a Download asked for from the Library, and the look for a source
         if self._st_autoplay and self._st_autoplay == album.ident:
             self._st_autoplay = None
             self._st_play_track(r, 0)
 
     def _st_on_searched(self) -> None:
         self.st_search_btn.setEnabled(True)
-        n = len([r for r in self._st_rows if not r.removed])
-        if n:
-            self.st_status.setText(f"{plural(n, 'album')} found. "
-                                   + ("Click one to open it, or press its play button." if n > 1 and self._st_detail is None else
-                                      "Play a track to stream it; hover a track to save it.") + self._st_search_note)
+        if not self._st_rows:  # no album came: the placeholders go
+            self.st_grid.clear()
+            self.st_grid.setVisible(False)
+        if self._st_rows or self.st_artists.tiles() or self._st_songs or self._st_top_card is not None:
+            self.st_status.setText(self._st_search_summary())
         elif not self.st_empty.isVisible():
             self.st_empty.setVisible(True)
         self._st_update_summary()
+
+    def _st_search_summary(self) -> str:
+        """The status line for what a search found: artists and albums, and what to do next."""
+        n, a = len([r for r in self._st_rows if not r.removed]), len(self.st_artists.tiles())
+        s = len(self._st_songs)
+        found = ", ".join(x for x in (plural(s, "song") if s else "", plural(a, "artist") if a else "", plural(n, "album") if n else "") if x)
+        if not found:
+            return self._st_artist_note
+        if (n + a > 1 or a) and self._st_detail is None:
+            tail = "Click one to open it, or press an album's play button." if n else "Click an artist to see their releases."
+        else:
+            tail = "Play a track to stream it; hover a track to save it."
+        return f"{found} found. {tail}{self._st_search_note}" + (f" {self._st_artist_note}" if self._st_artist_note else "")
+
+    # ---- artists (YouTube Music) ------------------------------------------------------------------
+    def _st_sync_artists(self) -> None:
+        """The artist tiles and the headings over them show with the list of results, not while one album is open."""
+        self._rs_sync_search_extras()
+        artists = bool(self.st_artists.tiles())
+        listing = self._st_detail is None
+        self.st_artists.setVisible(artists and listing)
+        self.st_artists_label.setVisible(artists and listing)
+        self.st_albums_label.setVisible(artists and listing and bool(self._st_rows))
+
+    def _st_on_yt_albums(self, albums: list, error: str) -> None:
+        """YouTube Music's albums for the search join the ones from the download sources."""
+        if error:
+            self._st_artist_note = (self._st_artist_note + " " if self._st_artist_note else "") + f"YouTube Music: {error}"
+        have = {(r.album.provider, r.album.ident) for r in self._st_rows}
+        added = [self._st_add_album(a) for a in albums[:SHOWN_ALBUMS] if (a.provider, a.ident) not in have]
+        if added:
+            self.st_empty.setVisible(False)
+            if self._st_detail is not None:
+                self._st_sync_back()
+        self._st_sync_artists()
+        if self.st_search_btn.isEnabled():  # the other sources are done: the line can say what was found
+            self.st_status.setText(self._st_search_summary())
+
+    def _st_on_artists(self, artists: list, error: str) -> None:
+        self._st_artist_note = f"Artists: {error}" if error else ""
+        for artist in artists[:ARTISTS_SHOWN]:
+            tile = AlbumTile(artist.name, "Artist", artist.subtitle, artist.art, can_play=False, can_more=False, round_cover=True)
+            tile.opened.connect(lambda a=artist: self._st_open_artist(a))
+            self.st_artists.add_tile(tile, flow=False)
+            self._st_want_art(artist.art)
+            tile.set_cover(self._st_art_cache.get(artist.art))
+        self.st_artists.reflow()
+        if self.st_artists.tiles():
+            self.st_empty.setVisible(False)
+        self._st_sync_artists()
+        if self.st_search_btn.isEnabled():  # the albums are done: the line can say what was found
+            self.st_status.setText(self._st_search_summary())
+
+    # (an artist's own page: see resonance.py)
 
     def _st_row_cover(self, r: SoundRow) -> None:
         pix = self._st_art_cache.get(r.album.art)
@@ -2266,6 +1986,9 @@ class SoundtrackMixin:
             r.tile.set_cover(pix)
 
     def _st_want_art(self, url: str) -> None:
+        failed = getattr(self, "_st_art_failed", {}).get(url, 0.0)
+        if failed and time.monotonic() - failed < ART_RETRY_S:
+            return  # it did not come a moment ago: not every time a tile is drawn again
         if url and url not in self._st_art_cache and url not in self._st_art_loading:
             self._st_art_loading.add(url)
             self._st_art_pool.submit(self._st_art_worker, url)
@@ -2305,8 +2028,6 @@ class SoundtrackMixin:
                                 if picks else "")
 
     def _st_download(self) -> None:
-        if self.media_tabs.currentWidget() is self.artist_panel:
-            return
         picks = self._st_ticked()
         if not picks:
             self.st_status.setText("Select some tracks first (hover a track), or press an album's save button.")
@@ -2395,8 +2116,8 @@ class SoundtrackMixin:
         """Save these (album row, files) pairs. khinsider tracks first have their real file addresses looked up
         (and an album that cannot be had there is taken from archive.org instead). Standard mode files them under
         Soundtracks/, RomM mode beside the game. `other_folder` asks where to save (Standard layout)."""
-        if any(r.album.provider == "ytmusic" for r, _ in entries):
-            self._toast(ARTIST_STREAM_ONLY, "info", 5000)
+        if any(r.album.ident.startswith(ytmusic.SONG) for r, _ in entries):
+            self._toast("A single song is streamed only. Save its album instead.", "info", 5000)
             return
         on_disk = [r for r, _fs in entries if r.album.provider == st.LOCAL_SOURCE]
         for r in on_disk:
@@ -2526,12 +2247,12 @@ class SoundtrackMixin:
     def _st_resolve_worker(self, token: int, jobs: list, prefer: str) -> None:  # worker thread
         out = []
         for i, game, album, files, whole in jobs:
-            if album.provider == "youtube":  # streamed from YouTube, saved from khinsider / archive.org
+            if album.provider in ("youtube", "ytmusic"):  # streamed from YouTube, saved from khinsider / archive.org
                 fb = st.download_fallback(game, album.title, prefer, None if whole else [f.name.rsplit("/", 1)[-1].rsplit(".", 1)[0] for f in files])
                 out.append((i, fb[1] if fb else [], f"Saved from {provider_name(fb[0].provider)} instead" if fb
                             else "no matching khinsider or archive.org album to save from"))
                 continue
-            if album.provider == "ytmusic" or any(f.url.startswith("ytstream:") for f in files):
+            if any(f.url.startswith("ytstream:") for f in files):
                 out.append((i, [], ARTIST_STREAM_ONLY))
                 continue
             new, problems = st.resolve_files(files, prefer)
@@ -2795,8 +2516,6 @@ class SoundtrackMixin:
 
     def _st_album_views(self):
         yield from self._st_rows
-        if self.artist_panel.row is not None:
-            yield self.artist_panel.row
 
     def _st_sync_icons(self) -> None:
         """Show which track (and album) is playing: its play button is a square, its row is highlighted."""
@@ -2828,24 +2547,17 @@ class SoundtrackMixin:
 
     def _st_set_volume(self, level: float, muted: bool) -> None:
         self._st_volume, self._st_muted = level, muted
-        if self._st_output is not None:
-            self._st_output.setVolume(self._st_output_level())
+        for output in (self._st_output, getattr(self, "_st_output_b", None)):
+            if output is not None:
+                output.setVolume(self._st_output_level())
         self._st_prefs_update({"volume": level, "muted": muted})
 
     def _st_player_get(self):
-        """The media player, made the first time a preview is asked for."""
+        """The media player, made the first time a preview is asked for. (A second one is made when a next track is got ready:
+        see resonance.py, gapless playback.)"""
         if self._st_player is None:
-            player = QMediaPlayer(self)
-            output = QAudioOutput(self)
-            output.setVolume(self._st_output_level())
-            player.setAudioOutput(output)
-            player.mediaStatusChanged.connect(self._st_media_status)
-            player.errorOccurred.connect(self._st_player_error)
-            player.playbackStateChanged.connect(lambda state: (self.now_playing.set_playing(
-                state == QMediaPlayer.PlaybackState.PlayingState), self._st_sync_icons()))
-            player.positionChanged.connect(self.now_playing.set_position)
-            player.positionChanged.connect(self._st_position_tick)
-            player.durationChanged.connect(self.now_playing.set_duration)
+            self._gp()
+            player, output = self._gp_make_player()
             self._st_player, self._st_output = player, output
             self._st_vinyl_get()  # the record sounds load now, so the first hold of the disc has no wait
         return self._st_player
@@ -2874,8 +2586,12 @@ class SoundtrackMixin:
             self._st_stop()
             return
         title, game, url, art = self.pq.items[index][:4]
+        item0 = self.pq.items[index]
+        game = homefeed.subtitle_of(game, item0.source, item0.ident, item0.detail)  # a song shows its artist under the title
         player = self._st_player_get()
-        player.stop()
+        pre = self._gp().take(self.pq, index)  # the idle player may already hold this very track, loaded
+        if pre is None:
+            player.stop()
         self._st_stream_token += 1
         token = self._st_stream_token
         np = self.now_playing
@@ -2894,7 +2610,10 @@ class SoundtrackMixin:
         self._st_cache_key = "" if self.pq.items[index].source == "ytmusic" else f"{prefer}|{url}"
         self._queue_refresh()
         self._st_save_queue()
-        self._st_prefetch_next()
+        if pre is not None:
+            if self._gp_swap_in(pre):  # the next track was already loaded: it starts with no gap
+                return
+            player.stop()
         if st.is_local_path(url):  # saved on this computer: no lookup, no cache
             self._st_start_stream(url, local=True)
             return
@@ -2905,23 +2624,6 @@ class SoundtrackMixin:
             threading.Thread(target=self._st_stream_worker, args=(token, index, url, prefer), daemon=True).start()
         else:
             self._st_start_stream(url)
-
-    def _st_prefetch_next(self) -> None:
-        """Look up the next track's file address while this one plays, so the gap between them stays short."""
-        nxt = self.pq.peek_next()
-        if nxt < 0:
-            return
-        url = self.pq.items[nxt].url
-        if st.is_khinsider_page(url) or url.startswith("ytstream:"):
-            prefer = self.st_quality.currentData()
-            threading.Thread(target=lambda: self._st_safe_resolve(url, prefer), daemon=True).start()
-
-    @staticmethod
-    def _st_safe_resolve(url: str, prefer: str) -> None:  # worker thread
-        try:
-            st.resolve_url(url, prefer)
-        except Exception:  # only a head start: playing it later will report any problem
-            pass
 
     def _st_stream_worker(self, token: int, index: int, url: str, prefer: str) -> None:  # worker thread
         try:
@@ -2944,6 +2646,7 @@ class SoundtrackMixin:
         player = self._st_player_get()
         player.setSource(QUrl.fromLocalFile(url) if local else QUrl(url))
         player.play()
+        self._st_prefetch_next()  # now that this one is under way, the next ones are got ready
         if not local and self._st_cache_key and self.media_store.audio_cache_limit() > 0:
             threading.Thread(target=self._st_cache_worker, args=(self._st_cache_key, url), daemon=True).start()
 
@@ -2993,6 +2696,10 @@ class SoundtrackMixin:
 
     def _st_on_art(self, url: str, data: bytes) -> None:
         self._st_art_loading.discard(url)
+        if not data:
+            if not hasattr(self, "_st_art_failed"):
+                self._st_art_failed: dict[str, float] = {}
+            self._st_art_failed[url] = time.monotonic()
         pix = QPixmap()
         if data and pix.loadFromData(data):
             if max(pix.width(), pix.height()) > ART_PIXELS:
@@ -3001,9 +2708,19 @@ class SoundtrackMixin:
             for row in self._st_album_views():
                 if row.album is not None and row.album.art == url:
                     self._st_row_cover(row)
-            for art, lib_row in getattr(self, "_lib_widgets", []):
+            for tile in self.st_artists.tiles():
+                if tile.art == url:
+                    tile.set_cover(pix)
+            for art, lib_row in [*getattr(self, "_lib_widgets", []), *getattr(self, "_lib_artist_tiles", [])]:
                 if art == url:
                     lib_row.set_cover(pix)
+            for row in [*getattr(self, "_st_song_rows", []), *getattr(self, "_ap_rows", []), *getattr(self, "_lib_song_rows", [])]:
+                if row.art == url:
+                    row.set_cover(pix)
+            if (card := getattr(self, "_st_top_card", None)) is not None and card.art == url:
+                card.set_cover(pix)
+            if url == getattr(self, "_ap_art", "") and hasattr(self, "ap_banner"):
+                self.ap_banner.set_pixmap(pix)
             self._home_cover(url, pix)
             for w in getattr(self, "_q_widgets", []) + getattr(self, "_pl_widgets", []):  # queue and playlist rows
                 if isinstance(w, QueueRow) and w.art == url:
@@ -3132,6 +2849,7 @@ class SoundtrackMixin:
         self._st_stream_token += 1
         if self._st_player is not None:
             self._st_player.stop()
+        self._gp_stop()
         if np := getattr(self, "now_playing", None):
             motion.slide(np, False)
         self._st_sync_icons()
@@ -3156,12 +2874,20 @@ class SoundtrackMixin:
         self._lib_refresh()
         self._toast("Play history cleared.", "ok", 4000)
 
-    def _st_media_status(self, status) -> None:
+    def _st_media_status(self, status, player=None) -> None:
+        if player is not None and player is not self._st_player:
+            if player is getattr(self, "_st_player_b", None) and status in (QMediaPlayer.MediaStatus.LoadedMedia,
+                                                                             QMediaPlayer.MediaStatus.BufferedMedia):
+                self._gp().loaded()  # the idle player has the next track and is waiting
+            return
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
             self._st_log_play()  # a track shorter than 30 s still counts when it ends
             self._st_step(1, auto=True)  # on to the next track (or the same again with repeat one), or stop after the last
 
-    def _st_player_error(self, _error, message: str) -> None:
+    def _st_player_error(self, _error, message: str, player=None) -> None:
+        if player is not None and player is not self._st_player:
+            self._gp().invalidate()  # the next track would not load: it is played the ordinary way when its turn comes
+            return
         self._st_play_error("Couldn't play that track" + (f": {message}" if message else "") + ".")
 
     def _st_play_error(self, text: str) -> None:

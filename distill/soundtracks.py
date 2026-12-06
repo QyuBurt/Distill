@@ -1584,10 +1584,9 @@ def files_for(game: str, album: Album, providers=DEFAULT_PROVIDERS, prefer: str 
 
 
 def search_providers() -> tuple[Provider, ...]:
-    """What the Media page's search asks: the download sources, plus YouTube (fast to search, for streaming) when
-    yt-dlp is installed. YouTube albums are saved from the download sources, never from YouTube."""
-    from . import ytmusic
-    return (ytmusic.YouTubeProvider(), *DEFAULT_PROVIDERS) if ytmusic.available() else DEFAULT_PROVIDERS
+    """What the Media page's search asks: the download sources. (YouTube Music albums are searched separately, by
+    ytartists, so plain YouTube's playlist search no longer mixes its own results in.)"""
+    return DEFAULT_PROVIDERS
 
 
 def _title_key(text: str) -> str:
@@ -1613,6 +1612,20 @@ def download_fallback(game: str, album_title: str, prefer: str = "best",
                 tracks = [t for t in tracks if _title_key(t.title) in wanted]
             if tracks:
                 return album, layout(game, tracks)
+    return None
+
+
+def find_download_source(album_title: str) -> Album | None:
+    """Where a streamed album could be saved from: the best khinsider (then archive.org) match for its title, or None. Only
+    the search is made (no track list), so it is cheap enough to ask for every streamed album on a page; the answer is
+    remembered by the caller. `download_fallback` is what saves."""
+    for provider in (KHInsiderProvider(), ArchiveOrgProvider()):
+        try:
+            hits = [a for a in provider.search(album_title) if a.score >= MATCH_MIN]
+        except LinkError:
+            continue
+        if hits:
+            return max(hits, key=lambda a: a.score)
     return None
 
 

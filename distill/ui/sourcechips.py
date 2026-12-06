@@ -14,9 +14,11 @@ YOUTUBE_COLOUR = "#E0393E"
 KHINSIDER_URL = "https://downloads.khinsider.com"
 ARCHIVE_URL = "https://archive.org"
 YOUTUBE_URL = "https://www.youtube.com"
+YTMUSIC_URL = "https://music.youtube.com"
 
 KHINSIDER_TIP = ("From KHInsider's Video Game Music database (downloads.khinsider.com): the album lists, covers, track lists "
                  "and the audio you stream or save. Click to open the site.")
+YTMUSIC_TIP = "From YouTube Music: artists, albums and the songs you stream. Click to open the site."
 YOUTUBE_TIP = "From YouTube: the songs and videos you stream or save. Click to open the site."
 ARCHIVE_TIP = "From the Internet Archive (archive.org): audio items shared there. Click to open the site."
 
@@ -40,6 +42,8 @@ def source_chip(provider: str) -> LinkSourceChip | None:
     a pasted link). Each call makes a new chip: a widget can only sit in one place."""
     if provider == "khinsider":
         return LinkSourceChip("KHInsider", KHINSIDER_TIP, KHINSIDER_COLOUR, KHINSIDER_URL)
+    if provider == "ytmusic":
+        return LinkSourceChip("YouTube Music", YTMUSIC_TIP, YOUTUBE_COLOUR, YTMUSIC_URL)
     if provider == "youtube":
         return LinkSourceChip("YouTube", YOUTUBE_TIP, YOUTUBE_COLOUR, YOUTUBE_URL)
     if provider == "archive.org":
@@ -48,4 +52,4 @@ def source_chip(provider: str) -> LinkSourceChip | None:
 
 
 def has_chip(provider: str) -> bool:
-    return provider in ("youtube", "khinsider", "archive.org")
+    return provider in ("ytmusic", "youtube", "khinsider", "archive.org")

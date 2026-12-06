@@ -435,7 +435,7 @@ class RunMixin:
                 case ("org_done", key, ok, failures):  # popups wait until this redraw is done
                     QTimer.singleShot(0, lambda k=key, o=ok, f=failures: self._org_finished(k, o, f))
                 case (str() as name, *_rest) if name.startswith("ar_"):
-                    self._safe_event(self.artist_panel.event_result, ev)
+                    self._safe_event(self._st_on_artist_event, ev)
                 case ("dl_files", token, files, errors) if token == self._dl_token:
                     for err in errors:
                         self._log_write(f"Link problem: {err}")
@@ -452,8 +452,6 @@ class RunMixin:
                     self._st_on_browse(kind, token, payload, pages, error)
                 case ("st_export", path, count, skipped, error):
                     self._st_on_export(path, count, skipped, error)
-                case ("ar_msg", kind, token, albums, error):
-                    self._ar_on_msg(kind, token, albums, error)
                 case ("st_home", key, albums, error):
                     self._st_on_home(key, albums, error)
                 case ("st_files", key, files, error):
@@ -464,6 +462,8 @@ class RunMixin:
                     self._st_on_stream(token, index, url, error)
                 case ("st_art", url, data):
                     self._st_on_art(url, data)
+                case ("st_warm", url, source, local, error):
+                    self._st_on_warm(url, source, local, error)
                 case ("st_finished", text, made):
                     self._st_on_finished(text, made)
                 case ("st_searched", token) if token == self._st_token:

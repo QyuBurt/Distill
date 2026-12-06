@@ -42,6 +42,14 @@ def artist_client(album_count):
 
 
 class TestArtistMetadata(TempDirTest):
+    def test_parse_albums_keeps_playable_releases_with_artist_in_detail(self):
+        rows = [{"playlistId": "OLAK1", "title": "Alpha", "type": "Album", "year": "2020", "artists": [{"name": "Djo"}], "thumbnails": []},
+                {"playlistId": "OLAK1", "title": "Alpha again", "type": "Album"},
+                {"playlistId": "PL2", "title": "A playlist", "type": "Album"},
+                {"playlistId": "OLAK3", "title": "Beta", "type": "Playlist"}]
+        out = ytartists.parse_albums(rows)
+        self.assertEqual([(a.ident, a.title, a.detail, a.provider) for a in out], [("OLAK1", "Alpha", "Djo  \u00b7  Album  \u00b7  2020", "ytmusic")])
+
     def test_parse_artist_matches_keeps_duplicate_names_and_missing_art(self):
         self.assertEqual(ytartists.parse_artists(ARTISTS), [
             ytartists.Artist("UCone", "Example", "https://example.invalid/artist.jpg", "10K subscribers"),
@@ -399,9 +407,8 @@ class TestArtistPanel(IsolatedSoundtrackFiles):
         album = ytartists.parse_releases([release(1)]).albums[0]
         win.media_store.add_to_library(album)
         with mock.patch.object(win.media_store, "recent_albums", return_value=[album, row.album]):
-            win._lib_recent_refresh()
-        self.assertEqual([button.toolTip() for button in win._lib_recent_buttons],
-                         ["Open Release 1", "Open Soundtrack and play it"])
+            win._home_recent_refresh()
+        self.assertEqual([tile.title.text() for tile in win._home_strips["recent"].tiles()], ["Release 1", "Soundtrack"])
         with (
             mock.patch.object(ytartists, "files_for", return_value=[track]),
             mock.patch.object(win, "_st_play_index") as play,
@@ -449,17 +456,21 @@ class TestArtistPanel(IsolatedSoundtrackFiles):
             mock.patch.object(st, "resolve_files") as resolve,
             mock.patch.object(st, "download_fallback", return_value=None) as fallback,
         ):
-            win._st_save([(row, [track])])
-            win._st_save([(row, [direct])], resolved=True)
-            self.assertEqual(toast.call_args_list, [mock.call(ARTIST_STREAM_ONLY, "info", 5000)] * 2)
+            song = st.Album("youtube", "v:aaaaaaaaaaa", "A song", "Song  \u00b7  Djo  \u00b7  3:20")
+            win._st_save([(SoundRow(song, song.title), [track])])
+            self.assertEqual(toast.call_args_list, [mock.call("A single song is streamed only. Save its album instead.", "info", 5000)])
             self.assertFalse(self.workers)
             self.assertFalse(win._st_pending)
-            win._st_resolve_worker(1, [(0, album.title, album, [direct], True), (1, other.title, other, [track], True)], "best")
-            self.assertEqual(win.ui_q.get_nowait(), ("st_resolved", 1, [(0, [], ARTIST_STREAM_ONLY), (1, [], ARTIST_STREAM_ONLY)]))
+            # a release is saved from a source that has it (khinsider, archive.org); a foreign source's ytstream job is refused
+            win._st_resolve_worker(1, [(0, other.title, other, [track], True)], "best")
+            self.assertEqual(win.ui_q.get_nowait(), ("st_resolved", 1, [(0, [], ARTIST_STREAM_ONLY)]))
             resolve.assert_not_called()
             fallback.assert_not_called()
             win._st_resolve_worker(2, [(0, soundtrack.title, soundtrack, [track], True)], "best")
             fallback.assert_called_once_with(soundtrack.title, soundtrack.title, "best", None)
+            fallback.reset_mock()
+            win._st_resolve_worker(3, [(0, album.title, album, [direct], True)], "best")
+            fallback.assert_called_once_with(album.title, album.title, "best", None)
 
     def test_normal_album_save_button_is_shown_only_after_parenting(self):
         from distill.ui import albumview

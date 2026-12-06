@@ -391,6 +391,7 @@ def discard_widget(w: QWidget) -> None:
     running on it (and calls setVisible(True) when it ends) would flash it up as a small Distill window: it is told never to show."""
     w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     w.hide()
+    w.hide()  # (a visible widget made parentless flashes up as a window)
     w.setParent(None)
     w.deleteLater()
 

@@ -96,7 +96,7 @@ class GamesMixin:
         self._gm_health: dict[str, gm.PlatformHealth] = {}  # platform -> whether its games would start (worked out when the page is shown; see `_gm_refresh_health`)
         self._gm_notes_gid = ""  # the game the notes box is showing (a save that is still pending goes to this one even after the page has moved on)
         self._gm_mine_dirty = False  # a rating or status was changed on the page: the grid's order and filters may be out of date
-        self._gm_group = True  # versions of one game share a poster (Filters menu; remembered between runs)
+        self._gm_group = True  # versions of one game share a poster (Library menu; remembered between runs)
         self._gm_groups: dict[str, list[gm.Game]] = {}  # shown game id -> all its versions (only where there is more than one)
         self._gm_group_of: dict[str, str] = {}  # any version's id -> the id shown for it
         self._gm_missing: set[str] = set()  # shown games whose file isn't there (checked in the background)
@@ -125,7 +125,7 @@ class GamesMixin:
         self._gm_is_empty = False  # the library has no games (the page's scrollbar goes while that is so)
         self._gm_list_scroll = 0
         self._gm_rev_at_open = -1  # the store's revision when a card was opened: if it is the same on the way back, the grid is still right
-        self._gm_view = "grid"  # 'grid' (posters) or 'list' (a table with sortable columns; Filters menu, remembered between runs)
+        self._gm_view = "grid"  # 'grid' (posters) or 'list' (a table with sortable columns; Library menu, remembered between runs)
         self._gm_col: tuple[str, bool] = ("name", False)  # the list's sort: a key of gm.LIST_COLUMNS and whether it runs high to low
         self._gm_random_last = ""  # the game Random game picked last, so it isn't picked twice running
         self._gm_verifying = False  # a DAT check of the selected games is running
@@ -210,10 +210,15 @@ class GamesMixin:
             self.gm_sort_box.addItem(label, key)
         self.gm_sort_box.activated.connect(self._gm_sort_changed)
         self.gm_filter_btn = QPushButton("Filters")
-        self.gm_filter_btn.setToolTip("Narrow the games by genre, decade, developer, publisher, region, your rating or progress, and choose whether versions of a game share a poster.")
+        self.gm_filter_btn.setToolTip("Narrow the games by genre, decade, developer, publisher, region, your rating or progress, source, and more.")
         fmenu = QMenu(self.gm_filter_btn)
         fmenu.aboutToShow.connect(lambda: self._gm_fill_filter_menu(fmenu))
         self.gm_filter_btn.setMenu(fmenu)
+        self.gm_library_btn = QPushButton("Library")
+        self.gm_library_btn.setToolTip("View options, the LaunchBox database, fetching pictures, library health, DAT tools and save backups.")
+        lmenu = QMenu(self.gm_library_btn)
+        lmenu.aboutToShow.connect(lambda: self._gm_fill_library_menu(lmenu))
+        self.gm_library_btn.setMenu(lmenu)
         self.gm_zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self.gm_zoom_slider.setRange(0, len(ZOOM_STEPS) - 1)
         self.gm_zoom_slider.setValue(ZOOM_STEPS.index(100))
@@ -228,6 +233,7 @@ class GamesMixin:
         bar.addWidget(self.gm_search, 1)
         bar.addWidget(self.gm_sort_box)
         bar.addWidget(self.gm_filter_btn)
+        bar.addWidget(self.gm_library_btn)
         bar.addSpacing(6)
         bar.addWidget(small)
         bar.addWidget(self.gm_zoom_slider)
@@ -933,8 +939,20 @@ class GamesMixin:
         self.gm_filter_btn.setText(f"Filters  ·  {n}" if n else "Filters")
 
     def _gm_fill_filter_menu(self, menu: QMenu) -> None:
+        """Filters: only things that narrow the games showing. Grouped as 'About the game' and 'My library'."""
         menu.clear()
         facets = self.gm_store.facets()
+
+        def choice_menu(key: str, title: str, options) -> None:
+            current = self._gm_filters.get(key, "")
+            sub_menu = menu.addMenu(title + (f":  {dict(options).get(current, current)}" if current else ""))
+            for value, label in options:
+                act = sub_menu.addAction(label)
+                act.setCheckable(True)
+                act.setChecked(current == value)
+                act.triggered.connect(lambda _c=False, k=key, v=value: self._gm_set_filter(k, v))
+
+        menu.addSection("About the game")
         for key, title in (("genre", "Genre"), ("tag", "Tag"), ("decade", "Decade"), ("developer", "Developer"), ("publisher", "Publisher"), ("region", "Region")):
             values = facets.get(key, [])
             current = self._gm_filters.get(key, "")
@@ -950,31 +968,30 @@ class GamesMixin:
             if len(values) > 30:
                 sub_menu.addSeparator()
                 sub_menu.addAction(f"{len(values) - 30} more: use the search box").setEnabled(False)
-        for key, title, options in (("rating", "Rating", (("5", "5 stars"), ("4", "4 stars or more"), ("3", "3 stars or more"), ("unrated", "Not rated"))),
-                                    ("status", "Progress", (*gm.STATUSES.items(), ("none", "No status")))):
-            current = self._gm_filters.get(key, "")
-            sub_menu = menu.addMenu(title + (f":  {dict(options).get(current, current)}" if current else ""))
-            for value, label in options:
-                act = sub_menu.addAction(label)
-                act.setCheckable(True)
-                act.setChecked(current == value)
-                act.triggered.connect(lambda _c=False, k=key, v=value: self._gm_set_filter(k, v))
-        for key, title, options in (("source", "Source", self._gm_source_filter_options()),
-                                    ("installed", "Installed", (("yes", "Installed"), ("no", "Not installed yet")))):
-            current = self._gm_filters.get(key, "")
-            sub_menu = menu.addMenu(title + (f":  {dict(options).get(current, current)}" if current else ""))
-            for value, label in options:
-                act = sub_menu.addAction(label)
-                act.setCheckable(True)
-                act.setChecked(current == value)
-                act.triggered.connect(lambda _c=False, k=key, v=value: self._gm_set_filter(k, v))
-        status = menu.addMenu("Status")
-        for key, value, label in (("played", "played", "Played"), ("played", "unplayed", "Unplayed"), ("missing", True, "Missing files")):
-            act = status.addAction(label)
-            act.setCheckable(True)
-            act.setChecked(self._gm_filters.get(key) == value)
-            act.triggered.connect(lambda _c=False, k=key, v=value: self._gm_set_filter(k, v))
+
+        menu.addSection("My library")
+        choice_menu("rating", "Rating", (("5", "5 stars"), ("4", "4 stars or more"), ("3", "3 stars or more"), ("unrated", "Not rated")))
+        choice_menu("status", "Progress", (*gm.STATUSES.items(), ("none", "No status")))
+        choice_menu("played", "Played", (("played", "Played"), ("unplayed", "Unplayed")))
+        choice_menu("source", "Source", self._gm_source_filter_options())
+        choice_menu("installed", "Installed", (("yes", "Installed"), ("no", "Not installed yet")))
+        missing = menu.addAction("Missing files")
+        missing.setCheckable(True)
+        missing.setChecked(bool(self._gm_filters.get("missing")))
+        missing.triggered.connect(lambda _c=False: self._gm_set_filter("missing", True))
+
         menu.addSeparator()
+        save = menu.addAction("Save as smart collection...")
+        save.setEnabled(bool(self._gm_current_rules()))
+        save.triggered.connect(lambda _c=False: self._gm_save_smart())
+        clear = menu.addAction("Clear filters")
+        clear.setEnabled(bool(self._gm_filters))
+        clear.triggered.connect(lambda _c=False: self._gm_set_filter("", None))
+
+    def _gm_fill_library_menu(self, menu: QMenu) -> None:
+        """Library: how the page looks and the things you do to the library, grouped by purpose."""
+        menu.clear()
+        menu.addSection("View")
         group = menu.addAction("Group versions of a game")
         group.setCheckable(True)
         group.setChecked(self._gm_group)
@@ -984,23 +1001,25 @@ class GamesMixin:
         as_list.setChecked(self._gm_view == "list")
         as_list.setToolTip("Rows with columns instead of posters. Click a heading to sort by it, again to turn it round.")
         as_list.triggered.connect(lambda _c=False: self._gm_set_view("grid" if self._gm_view == "list" else "list"))
+
+        menu.addSection("Discover")
         menu.addAction("Random game", self._gm_random)
         menu.addAction("Playtime by platform...", self._gm_stats)
         if self._gm_sources_configured() or any(g.source for g in self.gm_store.games()):
             menu.addAction(f"Installed {self._gm_sources_noun()} games...", lambda: self._gm_uninstall_window())
-        menu.addAction("Fetch pictures...", lambda: self._gm_fetch_pictures())
+
+        menu.addSection("Metadata and pictures")
         menu.addAction("Update LaunchBox database..." if lbdump.available() else "Download LaunchBox database...", self._gm_lb_database)
+        menu.addAction("Fetch pictures...", lambda: self._gm_fetch_pictures())
+
+        menu.addSection("Maintenance")
         menu.addAction("Library health...", self._gm_library_health)
         menu.addAction("Merged games...", self._gm_merged_games)
         menu.addAction("Stop checking dumps" if self._gm_dump_stop is not None else "Check dumps against my DATs", lambda: self._gm_check_dumps())
         menu.addAction("Rename files from my DATs...", self._gm_rename_from_dat)
+
+        menu.addSection("Saves")
         menu.addAction("Back up all saves...", self._gm_backup_all)
-        save = menu.addAction("Save as smart collection...")
-        save.setEnabled(bool(self._gm_current_rules()))
-        save.triggered.connect(lambda _c=False: self._gm_save_smart())
-        clear = menu.addAction("Clear filters")
-        clear.setEnabled(bool(self._gm_filters))
-        clear.triggered.connect(lambda _c=False: self._gm_set_filter("", None))
 
     def _gm_set_filter(self, key: str, value) -> None:
         """Choose a filter value (choosing the one that is chosen lets it go); an empty key clears every filter."""

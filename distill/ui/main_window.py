@@ -62,6 +62,7 @@ from .persist import PersistMixin
 from ..mediaqueue import PlayQueue
 from ..mediastore import MediaStore
 from .soundtrack_page import SoundtrackMixin
+from .resonance import ResonanceMixin
 from .switch_page import SwitchMixin
 from .run_panel import RunMixin
 from .settings_page import SettingsMixin
@@ -91,7 +92,7 @@ BUSY_LABELS = {
 }
 
 
-class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, DownloadMixin, SoundtrackMixin, GamesMixin, RecompMixin, EmulatorMixin, ConvertHubMixin, PreviewMixin, SwitchMixin, SettingsMixin, FeedbackMixin, PersistMixin, UpdatePromptMixin,
+class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, DownloadMixin, SoundtrackMixin, ResonanceMixin, GamesMixin, RecompMixin, EmulatorMixin, ConvertHubMixin, PreviewMixin, SwitchMixin, SettingsMixin, FeedbackMixin, PersistMixin, UpdatePromptMixin,
                      QMainWindow):
     MODES = ("chd", "rvz", "cso", "pkg", "pkg5", "zar", "ps3", "xbox")  # pkg5: the PS5 page, which runs the "pkg" engine mode
     SIDEBAR_WIDTH = 268
@@ -1073,14 +1074,16 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             for item in self.nav_items.values():
                 if item.state == "warn":
                     item.update()
-            self.markers.update()
+            if hasattr(self, "markers"):
+                self.markers.update()
 
     def _blink_dots(self) -> None:
         NavButton.blink_on = not NavButton.blink_on
         for item in self.nav_items.values():
             if item.state == "warn":
                 item.update()
-        self.markers.update()
+        if hasattr(self, "markers"):
+            self.markers.update()
 
     def _refresh_markers(self) -> None:
         """Footer markers: green when installed, blinking amber while being checked or downloaded, red when missing."""

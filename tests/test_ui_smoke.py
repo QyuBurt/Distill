@@ -435,14 +435,14 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win = self.make_window()
         self.addCleanup(win.close)
         tabs = [win.media_tabs.tabText(i) for i in range(win.media_tabs.count())]
-        self.assertEqual(tabs, ["Home", "Search", "Artists", "Browse", "Library", "Playlists", "Queue", "Settings"])
+        self.assertEqual(tabs, ["Home", "Search", "Explore", "Library", "Settings"])
         win.st_search.setText("celeste")
         with mock.patch("threading.Thread.start", lambda self: None):
             win._st_search()
         album = st.Album("khinsider", "celeste", "Celeste", "PC \u00b7 2018", 1.0)
         win._st_on_found(0, st.GameResult(st.GameRequest("Celeste"), [album]))
         win._st_on_tracks(0, album, [RemoteFile("Celeste/soundtrack/01 - A.mp3", "https://x/1", 5)], "")
-        self.assertEqual(win.lib_list.count() - 2, 0)  # empty: just the message and the stretch
+        self.assertEqual(len(win._lib_widgets), 0)  # empty
         win._st_toggle_library(win._st_rows[0])
         self.assertTrue(win.media_store.in_library(album))
         self.assertEqual(len(win._lib_widgets), 1)
@@ -478,8 +478,6 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
 
         win = self.make_window()
         self.addCleanup(win.close)
-        tabs = [win.media_tabs.tabText(i) for i in range(win.media_tabs.count())]
-        self.assertIn("Queue", tabs)
         items = [QueueItem(f"t{i}", "Album", f"u{i}", "", "khinsider", "x", i) for i in range(4)]
         win.pq.set(items, 0)
         win._queue_refresh()
@@ -543,7 +541,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
 
         win = self.make_window()
         self.addCleanup(win.close)
-        self.assertIn("Playlists", [win.media_tabs.tabText(i) for i in range(win.media_tabs.count())])
+        self.assertEqual(win.lib_stack.count(), 4)  # playlists are a filter of the Library
         win.st_search.setText("celeste")
         with mock.patch("threading.Thread.start", lambda self: None):
             win._st_search()
@@ -637,105 +635,142 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         local = win._st_add_album(st.Album(st.LOCAL_SOURCE, "/music/G", "G", "", 1.0))
         self.assertIsNone(local.view._source_chip)
 
-    def test_artists_tab_follows_and_lists_releases(self):
-        from distill import ytmusic
+    def test_artist_page_fills_from_one_answer_and_follows(self):
+        from distill import ytartists
         win = self.make_window()
         self.addCleanup(win.close)
-        artist = st.Album(ytmusic.ARTIST, "UC1", "Djo", "Artist", 1.0)
-        win._ar_artist = artist
-        win._ar_open_token = 3
-        releases = [st.Album("youtube", "OLAK1", "DECIDE", "Album \u00b7 13 tracks", 1.0),
-                    st.Album("youtube", "OLAK2", "Potion", "Single", 1.0)]
-        win._ar_on_msg("releases", 2, releases, "")  # an answer to an earlier choice: ignored
-        self.assertEqual(win._ar_strips["albums"].tiles(), [])
-        win._ar_on_msg("releases", 3, releases, "")
-        self.assertEqual(len(win._ar_strips["albums"].tiles()), 1)
-        self.assertEqual(len(win._ar_strips["small"].tiles()), 1)
-        win._ar_toggle_follow()
-        self.assertTrue(win.media_store.is_following(artist))
-        self.assertEqual(win.ar_follow.text(), "Unfollow")
-        self.assertEqual(len(win._ar_strips["following"].tiles()), 1)
-        win._ar_toggle_follow()
-        self.assertFalse(win.media_store.is_following(artist))
+        artist = ytartists.Artist("UC1", "Djo", "", "1M")
+        with mock.patch("distill.ui.resonance.threading.Thread"):
+            win._st_open_artist(artist)
+        self.assertEqual(win.media_stack.currentIndex(), 1)
+        self.assertTrue(win.st_bar.isVisibleTo(win))
+        page = ytartists.ArtistPage(
+            "UC1", "Djo", "A band.", "1M", "9M views", "",
+            songs=[st.Album("youtube", "v:aaaaaaaaaaa", "Chicago Style", "Song  \u00b7  Djo  \u00b7  3:20", 1.0)],
+            albums=[st.Album("ytmusic", "OLAK1", "Decide", "Djo  \u00b7  Album  \u00b7  2022", 1.0)],
+            singles=[st.Album("ytmusic", "OLAK2", "Potion", "Djo  \u00b7  Single", 1.0)],
+            similar=[ytartists.Artist("UC2", "Other", "", "10K")])
+        win._ap_on_page(page, "")
+        self.assertEqual(len(win._ap_rows), 1)
+        self.assertEqual(len(win.ap_albums.tiles()), 1)
+        self.assertEqual(len(win.ap_singles.tiles()), 1)
+        self.assertEqual(len(win.ap_similar.tiles()), 1)
+        self.assertEqual(win.ap_banner.name.text(), "Djo")
+        win._ap_toggle_follow()
+        self.assertTrue(win.media_store.is_following(ytartists.artist_album(artist)))
+        self.assertEqual(win.ap_follow.text(), "Following")
+        win._ap_toggle_follow()
+        self.assertFalse(win.media_store.is_following(ytartists.artist_album(artist)))
+        win._ap_back()
+        self.assertEqual(win.media_stack.currentIndex(), 0)
 
-    def test_artists_tab_shows_new_releases_until_the_artist_is_opened(self):
-        from distill import ytmusic
+    def test_an_artist_answer_for_an_earlier_choice_is_ignored(self):
+        from distill import ytartists
         win = self.make_window()
         self.addCleanup(win.close)
-        artist = st.Album(ytmusic.ARTIST, "UC1", "Djo", "Artist", 1.0)
-        win.media_store.follow_artist(artist)
-        fresh = st.Album("youtube", "OLAK9", "Fresh", "Single", 1.0)
-        win._ar_check_token = 4
-        win._ar_on_msg("new", 3, [fresh], "")  # a check that was replaced: ignored
-        self.assertFalse(win._ar_strips["new"].isVisibleTo(win))
-        win._ar_on_msg("new", 4, [fresh], "")
-        self.assertEqual(len(win._ar_strips["new"].tiles()), 1)
-        win._ar_artist, win._ar_open_token = artist, 7
-        win._ar_on_msg("releases", 7, [fresh], "")  # opening the artist shows it, so it is not new any more
-        self.assertEqual(len(win._ar_strips["new"].tiles()), 0)
+        with mock.patch("distill.ui.resonance.threading.Thread"):
+            win._st_open_artist(ytartists.Artist("UC1", "Djo", "", ""))
+            win._st_open_artist(ytartists.Artist("UC2", "Other", "", ""))
+        win._st_on_artist_event(("ar_page", win._ap_token - 1, ytartists.ArtistPage("UC1", "Djo"), ""))
+        self.assertEqual(win.ap_banner.name.text(), "Other")
 
-    def test_search_bar_follows_the_tab_and_opens_discover(self):
-        from unittest import mock
+    def test_new_releases_leave_home_once_the_artist_is_opened(self):
+        from distill import ytartists
         win = self.make_window()
         self.addCleanup(win.close)
-        for i in range(win.media_tabs.count()):  # the one bar sits at the top of whichever tab is showing
+        artist = ytartists.Artist("UC1", "Djo", "", "")
+        win.media_store.follow_artist(ytartists.artist_album(artist))
+        fresh = st.Album("ytmusic", "OLAK9", "Fresh", "Djo  \u00b7  Single", 1.0)
+        win._home_token = 4
+        win._st_on_artist_event(("ar_home_new", 3, [fresh], ""))  # a check that was replaced: ignored
+        self.assertEqual(win._home_strips["new"].tiles(), [])
+        win._st_on_artist_event(("ar_home_new", 4, [fresh], ""))
+        self.assertEqual(len(win._home_strips["new"].tiles()), 1)
+        with mock.patch("distill.ui.resonance.threading.Thread"):
+            win._st_open_artist(artist)
+        win._ap_on_page(ytartists.ArtistPage("UC1", "Djo", singles=[fresh]), "")
+        self.assertEqual(len(win._home_strips["new"].tiles()), 0)
+
+    def test_home_row_more_from_artists_and_welcome(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win._home_on_more([], "")
+        self.assertTrue(win._home_strips["more"].isHidden())
+        win._home_sync_welcome()
+        self.assertFalse(win.home_welcome.isHidden())
+        win._home_on_more([st.Album("ytmusic", "OLAK1", "Decide", "Djo  \u00b7  Album", 1.0)], "")
+        self.assertEqual(len(win._home_strips["more"].tiles()), 1)
+        self.assertTrue(win.home_welcome.isHidden())
+
+    def test_search_bar_is_always_there(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.show()
+        for i in range(win.media_tabs.count()):  # one bar above the tabs, whichever tab is showing
             win.media_tabs.setCurrentIndex(i)
-            page = win.media_tabs.currentWidget()
-            self.assertIs(win.st_bar.parentWidget(), page)
-            self.assertEqual(page.layout().indexOf(win.st_bar), 0)
             self.assertTrue(win.st_bar.isVisibleTo(win))
-        win.media_tabs.setCurrentIndex(0)
-        win.st_search.setText("Djo")
-        with mock.patch("distill.ui.artists_tab.threading.Thread"):
-            win._ar_search()
-        self.assertEqual(win.media_tabs.tabText(win.media_tabs.currentIndex()), "Discover")
-        self.assertTrue(win._ar_strips["r_games"].isVisibleTo(win))
+        from distill import ytartists
+        with mock.patch("distill.ui.resonance.threading.Thread"):
+            win._st_open_artist(ytartists.Artist("UC1", "Djo", "", ""))
+        self.assertTrue(win.st_bar.isVisibleTo(win))  # and on an artist's page
 
-    def test_album_results_split_into_albums_singles_and_playlists_and_songs_get_a_row(self):
+    def test_an_album_opened_from_search_results_has_a_way_back_to_them(self):
         win = self.make_window()
         self.addCleanup(win.close)
-        win._ar_search_token, win._ar_pending, win._ar_searched = 2, 2, True
-        win._ar_layout()
-        results = [st.Album("youtube", "OLAK1", "DECIDE", "Album", 1.0), st.Album("youtube", "OLAK2", "Potion", "Single", 1.0),
-                   st.Album("youtube", "PL1", "Fan mix", "Someone", 0.4)]
-        win._ar_on_msg("r_albums", 2, results, "")
-        win._ar_on_msg("r_songs", 2, [st.Album("youtube", "v:bbbbbbbbbbb", "Runner", "Song", 1.0)], "")
-        self.assertEqual([len(win._ar_strips[k].tiles()) for k in ("r_albums", "r_small", "r_lists", "r_songs")], [1, 1, 1, 1])
+        win._st_artist_query = "djo"
+        win._media_show_tab("Search")
+        with mock.patch("threading.Thread.start", lambda self: None):
+            win._st_open_album(st.Album("ytmusic", "OLAK1", "Decide", "Djo  \u00b7  Album", 1.0))
+        self.assertFalse(win.st_back.isHidden())
+        self.assertEqual(win.st_back.text(), "Search results")
+        self.assertEqual(win._st_prev_query, "djo")
 
-    def test_artist_page_leaves_out_empty_rows(self):
-        from distill import ytmusic
+    def test_search_shows_a_top_result_and_a_songs_list(self):
+        from distill import ytartists
         win = self.make_window()
         self.addCleanup(win.close)
-        artist = st.Album(ytmusic.ARTIST, "UC1", "Djo", "Artist", 1.0)
-        win._ar_artist, win._ar_open_token = artist, 5
-        win._ar_layout()
-        win._ar_on_msg("releases", 5, [st.Album("youtube", "v:bbbbbbbbbbb", "Runner", "Song", 1.0)], "")  # songs only
-        self.assertTrue(win._ar_strips["songs"].isVisibleTo(win))
-        self.assertFalse(win._ar_strips["albums"].isVisibleTo(win))
-        self.assertFalse(win._ar_strips["small"].isVisibleTo(win))
+        songs = [st.Album("youtube", f"v:{i:011d}", f"Song {i}", "Song  \u00b7  Djo  \u00b7  3:20", 1.0) for i in range(8)]
+        win._rs_on_songs(songs, "")
+        self.assertEqual(len(win._st_song_rows), 5)  # five first, the rest on demand
+        self.assertFalse(win.st_songs_more.isHidden())
+        win._rs_show_more_songs()
+        self.assertEqual(len(win._st_song_rows), 8)
+        top = ytartists.TopResult("artist", artist=ytartists.Artist("UC1", "Djo", "", "1M"))
+        win._rs_on_top(top, "")
+        self.assertIsNotNone(win._st_top_card)
+        win._rs_clear_search_extras()
+        self.assertEqual((win._st_song_rows, win._st_top_card), ([], None))
 
-    def test_artists_search_fills_rows_and_the_artist_page_replaces_them(self):
-        from distill import ytmusic
+    def test_a_song_plays_where_it_is_and_queues_the_songs_after_it(self):
         win = self.make_window()
         self.addCleanup(win.close)
-        win._ar_search_token, win._ar_pending, win._ar_searched = 5, 3, True
-        artist = st.Album(ytmusic.ARTIST, "UC1", "Djo", "Artist", 1.0)
-        album = st.Album("youtube", "OLAK1", "DECIDE", "Album", 1.0)
-        win._ar_on_msg("found", 4, [artist], "")  # an earlier search: ignored
-        self.assertEqual(win._ar_pending, 3)
-        win._ar_on_msg("found", 5, [artist], "")
-        win._ar_on_msg("r_albums", 5, [album], "")
-        win._ar_on_msg("r_games", 5, [], "")
-        self.assertEqual(win._ar_pending, 0)
-        self.assertEqual(len(win._ar_strips["found"].tiles()), 1)
-        self.assertEqual(len(win._ar_strips["r_albums"].tiles()), 1)
-        win._ar_artist = artist
-        win._ar_layout()
-        self.assertFalse(win._ar_strips["found"].isVisibleTo(win))
-        self.assertTrue(win._ar_strips["albums"].isVisibleTo(win))
-        win._ar_back()
-        self.assertTrue(win._ar_strips["found"].isVisibleTo(win))
-        self.assertFalse(win._ar_strips["albums"].isVisibleTo(win))
+        songs = [st.Album("youtube", f"v:{i:011d}", f"Song {i}", "Song  \u00b7  Djo  \u00b7  3:20", 1.0) for i in range(3)]
+        with mock.patch.object(win, "_st_play_index") as play:
+            win._rs_play_songs(songs, 1)
+        self.assertEqual([i.title for i in win.pq.items], ["Song 0", "Song 1", "Song 2"])
+        self.assertEqual(win.pq.current().title, "Song 1")
+        self.assertEqual(win.pq.current().url, "ytstream:00000000001")
+        play.assert_called_once()
+
+    def test_library_filters_share_one_page_and_playlists_live_in_it(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertEqual(win.lib_stack.count(), 4)
+        for key in ("artists", "songs", "playlists", "albums"):
+            win._lib_set_filter(key)
+            self.assertTrue(win._lib_buttons[key].isChecked())  # the current filter is the lit one
+            self.assertEqual(win.lib_gap.isHidden(), key != "playlists")  # no search box there: a gap keeps the buttons from stretching
+            self.assertEqual(win.lib_stack.currentIndex(), [k for k, _ in __import__("distill.libraryview", fromlist=["FILTERS"]).FILTERS].index(key))
+
+    def test_the_queue_is_a_panel_that_slides_out_not_a_tab(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertNotIn("Queue", [win.media_tabs.tabText(i) for i in range(win.media_tabs.count())])
+        self.assertFalse(win._q_open)
+        win._queue_toggle(True)
+        self.assertTrue(win._q_open)
+        win._queue_toggle(False)
+        self.assertFalse(win._q_open)
 
     def test_browse_tab_lists_a_platform_a_page_at_a_time(self):
         win = self.make_window()

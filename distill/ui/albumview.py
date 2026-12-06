@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPu
                                QVBoxLayout, QWidget)
 
 from . import icons, motion
+from .shimmer import Shimmer
+from .shimmermath import stagger
 from .theme import T
 from .trackrow import PlayToggle
 from .widgets import AnimCheckBox
@@ -49,8 +51,9 @@ class Cover(QWidget):
     """The cover, cropped square with rounded corners and a hairline edge. A soft tile with a note stands in until it
     arrives. Drawn at the screen's pixel ratio, so it stays sharp at 125 / 150 / 200 % scaling."""
 
-    def __init__(self, side: int = COVER):
+    def __init__(self, side: int = COVER, circle: bool = False):
         super().__init__()
+        self._circle = circle  # an artist's picture is round
         self._pix: QPixmap | None = None
         self._crop: tuple[tuple, QPixmap] | None = None  # (key, the cover cropped square at this size): a repaint doesn't rescale
         self.setFixedSize(side, side)
@@ -93,7 +96,10 @@ class Cover(QWidget):
         rect = QRectF(self.rect())
         radius = max(6.0, self.width() * 0.045)  # 11 px on the big cover, 6 on a thumbnail
         clip = QPainterPath()
-        clip.addRoundedRect(rect, radius, radius)
+        if self._circle:
+            clip.addEllipse(rect)
+        else:
+            clip.addRoundedRect(rect, radius, radius)
         p.setClipPath(clip)
         if self._pix is None or self._pix.isNull():
             tile = QLinearGradient(0, 0, 0, rect.height())
@@ -108,7 +114,10 @@ class Cover(QWidget):
         p.setClipping(False)  # the hairline that keeps a dark cover from melting into the dark page
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(QColor(255, 255, 255, 26) if T.dark else QColor(0, 0, 0, 30), 1))
-        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        if self._circle:
+            p.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+        else:
+            p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
 
 
 def _glide(owner: QWidget, name: str, goal: float, duration: int, apply) -> None:
@@ -679,6 +688,7 @@ class AlbumView(QWidget):
         """Credit the album's source with a clickable chip under its details (none for files on this computer: those keep the plain label)."""
         from .sourcechips import source_chip
         if self._source_chip is not None:
+            self._source_chip.hide()  # (a visible widget made parentless flashes up as a window)
             self._source_chip.setParent(None)
             self._source_chip.deleteLater()
             self._source_chip = None
@@ -747,6 +757,7 @@ class AlbumView(QWidget):
 
     def clear_tracks(self) -> None:
         for line in self._lines:
+            line.hide()  # (a visible widget made parentless flashes up as a window)
             line.setParent(None)
             line.deleteLater()
         self._lines, self._infos = [], []
@@ -793,10 +804,14 @@ class AlbumTile(QWidget):
     opened = Signal()
     played = Signal()
     moreClicked = Signal(object)  # the widget to pop the album's menu from
+    downloadClicked = Signal()  # the Download button on the cover (only shown once a source for the album is known)
 
-    def __init__(self, title: str, sub: str = "", meta: str = "", art: str = "", can_play: bool = True):
+    def __init__(self, title: str, sub: str = "", meta: str = "", art: str = "", can_play: bool = True, *,
+                 can_more: bool = True, round_cover: bool = False):
         super().__init__()
         self.art = art
+        self._downloadable = False
+        self._can_more = can_more  # an artist's tile has no menu
         self._title, self._sub, self._meta = title, sub, meta
         self._meta_lit = False  # the facts line in the accent colour (a status), not the muted one
         self.setFixedSize(TILE_W, TILE_H)
@@ -804,7 +819,7 @@ class AlbumTile(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(2)
-        self.cover = Cover(TILE_W)
+        self.cover = Cover(TILE_W, circle=round_cover)
         lay.addWidget(self.cover)
         lay.addSpacing(8)
         self.title, self.sub, self.meta = QLabel(), QLabel(), QLabel()
@@ -833,6 +848,11 @@ class AlbumTile(QWidget):
         self.more_btn.move(TILE_W - 30 - 8, 8)
         self.more_btn.clicked.connect(lambda: self.moreClicked.emit(self.more_btn))
         self.more_btn.hide()
+        self.dl_btn = IconButton("download", "Download", 30, 18, filled=True, scrim=True)
+        self.dl_btn.setParent(self.cover)
+        self.dl_btn.move(TILE_W - 30 - 8, TILE_W - 30 - 8)  # bottom right, across from the play button
+        self.dl_btn.clicked.connect(self.downloadClicked)
+        self.dl_btn.hide()
         ref = weakref.ref(self)
         T.bind(self, lambda: ref() is not None and ref()._style())
         self._fill()
@@ -862,8 +882,17 @@ class AlbumTile(QWidget):
         """The star on the cover: this album is kept in the library."""
         self.star.setVisible(on)
 
+    def set_downloadable(self, on: bool, tip: str = "") -> None:
+        """Offer a Download button on the cover (under the pointer): a source that has the album is known."""
+        self._downloadable = on
+        if tip:
+            self.dl_btn.setToolTip(tip)
+            self.dl_btn.setAccessibleName(tip)
+        if not on:
+            self.dl_btn.hide()
+
     def _hover(self, on: bool) -> None:
-        for b in (self.play_btn, self.more_btn):
+        for b in (self.play_btn, self.more_btn if self._can_more else None, self.dl_btn if self._downloadable else None):
             if b is not None:
                 b.setVisible(on)
 
@@ -881,7 +910,28 @@ class AlbumTile(QWidget):
         super().mouseReleaseEvent(event)
 
     def contextMenuEvent(self, event) -> None:
-        self.moreClicked.emit(self)
+        if self._can_more:
+            self.moreClicked.emit(self)
+
+
+class SkeletonTile(QWidget):
+    """The place of a tile whose albums are still on their way: its shape, with a light band sweeping over it (see shimmer.py).
+    Instead of 'Loading...' and then a row that appears all at once, the row is there from the start and fills in."""
+
+    def __init__(self, index: int = 0, round_cover: bool = False):
+        super().__init__()
+        self.art = ""  # (code that walks a row's tiles by cover address passes over this)
+        self.setFixedSize(TILE_W, TILE_H)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        delay = stagger(index)
+        cover = Shimmer(TILE_W / 2 if round_cover else 12.0, delay, self)
+        cover.setGeometry(0, 0, TILE_W, TILE_W)
+        for k, share in enumerate((0.72, 0.46)):
+            line = Shimmer(5.0, delay, self)
+            line.setGeometry(0, TILE_W + 10 + k * 22, int(TILE_W * share), 13)
+
+    def set_cover(self, _pix) -> None:  # a stand-in has no cover to set
+        pass
 
 
 class AlbumGrid(QWidget):
@@ -891,14 +941,34 @@ class AlbumGrid(QWidget):
     def __init__(self):
         super().__init__()
         self._tiles: list[AlbumTile] = []
+        self._skeletons: list[SkeletonTile] = []
         self.setMinimumWidth(0)
         self.setFixedHeight(0)
+
+    def show_skeletons(self, count: int = 8, round_cover: bool = False) -> None:
+        """Placeholder tiles while the real ones are on their way. They go as soon as a real tile is added or the grid is cleared."""
+        self.clear()
+        for i in range(count):
+            tile = SkeletonTile(i, round_cover)
+            tile.setParent(self)
+            tile.show()
+            self._skeletons.append(tile)
+        self._flow()
+
+    def _drop_skeletons(self) -> None:
+        for tile in self._skeletons:
+            tile.hide()  # (a visible widget made parentless flashes up as a window)
+            tile.setParent(None)
+            tile.deleteLater()
+        self._skeletons = []
 
     def tiles(self) -> list[AlbumTile]:
         return list(self._tiles)
 
     def add_tile(self, tile: AlbumTile, flow: bool = True) -> None:
         """Add a tile. When adding many, pass flow=False and call reflow() once after the last (one layout pass, not one per tile)."""
+        if self._skeletons:
+            self._drop_skeletons()
         tile.setParent(self)
         self._tiles.append(tile)
         tile.show()
@@ -906,7 +976,9 @@ class AlbumGrid(QWidget):
             self._flow()
 
     def clear(self) -> None:
+        self._drop_skeletons()
         for tile in self._tiles:
+            tile.hide()  # (a visible widget made parentless flashes up as a window)
             tile.setParent(None)
             tile.deleteLater()
         self._tiles = []
@@ -920,7 +992,7 @@ class AlbumGrid(QWidget):
 
     def _flow(self) -> None:
         cols = self.columns()
-        shown = [t for t in self._tiles if not t.isHidden()]  # (a removed album's tile is hidden and leaves no gap)
+        shown = [t for t in (self._skeletons or self._tiles) if not t.isHidden()]  # (a removed album's tile is hidden and leaves no gap)
         for i, tile in enumerate(shown):
             row, col = divmod(i, cols)
             tile.move(col * (TILE_W + GRID_GAP), row * (TILE_H + GRID_GAP))
@@ -1113,6 +1185,7 @@ class HomeStrip(QWidget):
     def __init__(self, title: str, can_see_all: bool = False, can_play: bool = True):
         super().__init__()
         self._tiles: list[AlbumTile] = []
+        self._skeletons: list[SkeletonTile] = []
         self._can_play = can_play
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 8, 0, 4)
@@ -1146,16 +1219,33 @@ class HomeStrip(QWidget):
         self.scroll.setWidget(body)
         lay.addWidget(self.scroll)
 
+    def _clear_tiles(self) -> None:
+        for tile in [*self._tiles, *self._skeletons]:
+            tile.hide()  # (a visible widget made parentless flashes up as a window)
+            tile.setParent(None)
+            tile.deleteLater()
+        self._tiles, self._skeletons = [], []
+
     def set_message(self, text: str) -> None:
+        self._clear_tiles()
         self.note.setText(text)
         self.note.setVisible(bool(text))
         self.scroll.setVisible(False)
 
-    def set_albums(self, albums: list, subtitle=lambda a: "", meta=lambda a: "", *, can_play=lambda a: True) -> None:
-        for tile in self._tiles:
-            tile.setParent(None)
-            tile.deleteLater()
-        self._tiles = []
+    def set_loading(self, count: int = 8, round_cover: bool = False) -> None:
+        """Placeholder tiles in place of the words 'Loading...': the row has its shape from the start and fills in."""
+        self._clear_tiles()
+        self.note.setVisible(False)
+        self.all_btn.setVisible(False)
+        self.scroll.setVisible(True)
+        for i in range(count):
+            tile = SkeletonTile(i, round_cover)
+            self._row.insertWidget(i, tile)
+            self._skeletons.append(tile)
+
+    def set_albums(self, albums: list, subtitle=lambda a: "", meta=lambda a: "", *, can_play=lambda a: True,
+                   round_cover: bool = False) -> None:
+        self._clear_tiles()
         if not albums:
             self.set_message("Nothing here yet.")
             return
@@ -1163,7 +1253,8 @@ class HomeStrip(QWidget):
         self.scroll.setVisible(True)
         self.all_btn.setVisible(self._can_see_all)
         for i, album in enumerate(albums):
-            tile = AlbumTile(album.title, subtitle(album), meta(album), album.art, self._can_play and can_play(album))
+            tile = AlbumTile(album.title, subtitle(album), meta(album), album.art,
+                             self._can_play and can_play(album) and not round_cover, can_more=not round_cover, round_cover=round_cover)
             tile.album = album  # so a cover that turns up later (MusicBrainz) finds its tile
             tile.opened.connect(lambda a=album: self.opened.emit(a))
             tile.played.connect(lambda a=album: self.played.emit(a))

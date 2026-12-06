@@ -49,8 +49,8 @@ PATHS: dict[str, str] = {
     "list": '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
     # media transport: solid shapes use the placeholder @c, which svg_bytes swaps for the colour asked for
     "play": '<path d=\"M8 5l11 7-11 7z\" fill=\"@c\"/>',
-    "pause": '<rect x=\"6.5\" y=\"5\" width=\"3.6\" height=\"14\" rx=\"1\" fill=\"@c\"/>'
-             '<rect x=\"13.9\" y=\"5\" width=\"3.6\" height=\"14\" rx=\"1\" fill=\"@c\"/>',
+    "pause": '<rect x=\"7.6\" y=\"5\" width=\"2.4\" height=\"14\" rx=\"1\" fill=\"@c\"/>'
+             '<rect x=\"14\" y=\"5\" width=\"2.4\" height=\"14\" rx=\"1\" fill=\"@c\"/>',
     "star": '<path d="M12 3.2l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 3.1 1-6.1-4.4-4.3 6.1-.9z" fill="@c"/>',
     "star-line": '<path d="M12 3.6l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z"/>',  # the outline of the star: 'not a favourite'
     "stop": '<rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\" fill=\"@c\"/>',

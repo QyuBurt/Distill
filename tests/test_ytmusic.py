@@ -428,7 +428,7 @@ class YouTubeTests(unittest.TestCase):
         self.assertTrue(st.is_local_path(r"C:\\music\\a.mp3"))
 
     def test_search_providers_needs_ytdlp(self):
-        self.assertEqual(st.search_providers()[0].name, "youtube")
+        self.assertEqual(st.search_providers(), st.DEFAULT_PROVIDERS)  # YouTube's own playlist search is no longer a source
         with mock.patch("distill.ytmusic.ytdlp.find_exe", return_value=None):
             self.assertEqual(st.search_providers(), st.DEFAULT_PROVIDERS)
 

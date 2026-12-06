@@ -516,6 +516,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         while lay.count():
             item = lay.takeAt(0)
             if (w := item.widget()) is not None:
+                w.hide()  # (a visible widget made parentless flashes up as a window)
                 w.setParent(None)
                 w.deleteLater()
         self.em_cards = {}
@@ -1204,6 +1205,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
             while lay.count():
                 item = lay.takeAt(0)
                 if (w := item.widget()) is not None:
+                    w.hide()  # (a visible widget made parentless flashes up as a window)
                     w.setParent(None)
                     w.deleteLater()
             self._em_fork_rows = {}
