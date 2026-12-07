@@ -1225,6 +1225,7 @@ class RomMatch:
     remote: bool = False  # the game is on one of the Games sources and has not been downloaded yet: `path` is where it would go
     source: str = ""  # that source's name, for the button ('RomM')
     auto: bool = False  # Distill was certain which game it is and matched it without being asked (the card's Change game undoes it)
+    confirmed: bool = False  # the player said this is the right game (chose it, or pressed "Mark as correct"): it counts as checked, whatever the check says
 
 
 try:  # an optional file beside this one (distill/local_keys.py, never shipped in an update) that holds the person's own keys
@@ -1308,14 +1309,14 @@ class Store:
         for rid, d in raw.items():
             try:
                 out[rid] = RomMatch(d["status"], d.get("path", ""), d.get("note", ""), str(d.get("game_id", "")), bool(d.get("remote", False)),
-                                    str(d.get("source", "")), bool(d.get("auto", False)))
+                                    str(d.get("source", "")), bool(d.get("auto", False)), bool(d.get("confirmed", False)))
             except (KeyError, TypeError, AttributeError):
                 pass
         return out
 
     def set_owned(self, matches: dict[str, RomMatch]) -> None:
         with self._lock:
-            self.data["owned"] = {k: {"status": m.status, "path": m.path, "note": m.note, "game_id": m.game_id, "remote": m.remote, "source": m.source, "auto": m.auto}
+            self.data["owned"] = {k: {"status": m.status, "path": m.path, "note": m.note, "game_id": m.game_id, "remote": m.remote, "source": m.source, "auto": m.auto, "confirmed": m.confirmed}
                                   for k, m in matches.items()}
             self.data["owned_at"] = time.time()
             self.save()

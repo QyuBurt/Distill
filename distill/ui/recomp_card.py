@@ -52,6 +52,8 @@ class CardView:
     addons_text: str = ""  # '' = no update / DLC button
     matched: bool = False  # the player chose this game (the change button then says so)
     auto: bool = False  # Distill was sure which game it is and matched it by itself (the change button says so)
+    can_confirm: bool = False  # the card offers "Mark as correct" (a file that is only probably the right game, or looks wrong to the check)
+    marked: bool = False  # the player marked it correct with that button (the same button then takes it back)
 
 
 class _Elided(QLabel):
@@ -79,6 +81,7 @@ class _Elided(QLabel):
 class GameCard(QFrame):
     actionRequested = Signal(str)  # the big button was pressed: its action key
     matchRequested = Signal()  # the swap button: choose another game
+    confirmRequested = Signal()  # the tick button: this is the right game (or, if it was marked, take that back)
     showRequested = Signal()  # the folder button: show the game's file
 
     def __init__(self) -> None:
@@ -110,7 +113,11 @@ class GameCard(QFrame):
         self.show_file.setMinimumHeight(34)
         self.show_file.clicked.connect(self.showRequested)
         symbolize(self.show_file, "folder-open", "Show the game's file in its folder", width=36)
-        head.addWidget(SegmentedStrip().add_all(self.swap, self.show_file))  # (Show game file folds in and out; the strip follows)
+        self.confirm = QPushButton("Mark as correct")  # (icon only, like its neighbours: the words are its tooltip)
+        self.confirm.setMinimumHeight(34)
+        self.confirm.clicked.connect(self.confirmRequested)
+        symbolize(self.confirm, "check", "This is the right game", width=36)
+        head.addWidget(SegmentedStrip().add_all(self.confirm, self.swap, self.show_file))  # (they fold in and out; the strip follows)
         col.addLayout(head)
 
         self.title = QLabel()
@@ -165,6 +172,7 @@ class GameCard(QFrame):
         self.chip_box.setVisible(False)
         self.addons.setVisible(False)
         self.show_file.setVisible(False)
+        self.confirm.setVisible(False)
 
     # ---- painting -------------------------------------------------------------------------------------------
     def paint(self, v: CardView, animate: bool = False) -> None:
@@ -205,6 +213,9 @@ class GameCard(QFrame):
         self.primary.setVisible(bool(v.action))
         self.set_progress(v.progress, v.progress_text, animate)
         motion.set_visible(self.show_file, v.can_show, axis="width", animate=animate)
+        motion.set_visible(self.confirm, v.can_confirm or v.marked, axis="width", animate=animate)
+        self.confirm.setToolTip("You marked this as the right game. Click to take that back." if v.marked
+                                else "Mark this as the right game (the chip on the poster turns to a green tick)")
         self.swap.setToolTip("You chose this game. Choose another." if v.matched else "Distill matched this game by itself. Wrong? Choose another." if v.auto
                              else "Choose another game for this project")
         motion.set_visible(self.addons, bool(v.addons_text) and v.progress is None, axis="width", animate=animate)

@@ -42,7 +42,7 @@ from .emu_cards import hairline
 from .state import LABEL_W
 from .theme import T
 from . import flight, icons, motion, msgbox, scratchmath
-from .widgets import accent_button, AnimCheckBox, Card, hint, PathRow, SegmentedStrip, StageSwitch, SwitchToggle, symbolize
+from .widgets import accent_button, AnimCheckBox, Card, centered, hint, PathRow, SegmentedStrip, StageSwitch, SwitchToggle, symbolize
 
 ART_CACHE_MAX = 64  # covers kept in memory
 ART_MAX_BYTES = st.COVER_MAX_BYTES
@@ -264,7 +264,7 @@ class SoundtrackMixin:
         settings_scroll = QScrollArea()  # three cards no longer fit a short window
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        settings_scroll.setWidget(settings)
+        settings_scroll.setWidget(centered(settings))  # (a column of a respectable width in the middle, not stretched across a full-screen window)
 
         prefs = st.load_prefs()
         self.st_tag.setChecked(prefs.get("tag", True))
@@ -327,9 +327,9 @@ class SoundtrackMixin:
         self._st_volume, self._st_muted = float(prefs.get("volume", 0.8)), bool(prefs.get("muted", False))
         self.now_playing.set_volume(self._st_volume, self._st_muted)
         self._st_mode_changed(save=False)
-        self.media_tabs.addTab(self._build_home_tab(), "Home")
+        self._home_tab = self._build_home_tab()  # (no longer a tab: Explore opens first and the library holds your own music. Its pieces are still what the helpers below write to, so it is built, kept, and never shown or loaded)
+        self.media_tabs.addTab(self._build_explore_tab(), "Explore")  # (first, so it is what the page opens on)
         self.media_tabs.addTab(search_tab, "Search")
-        self.media_tabs.addTab(self._build_explore_tab(), "Explore")
         self.media_tabs.addTab(self._build_library_tab(), "Library")
         self.media_tabs.addTab(settings_scroll, "Settings")
         self.media_tabs.currentChanged.connect(lambda i: self._media_tab_shown(i))

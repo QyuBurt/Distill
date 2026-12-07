@@ -582,7 +582,7 @@ class ResonanceMixin:
         a = self._ap_artist
         following = a is not None and self.media_store.is_following(ytartists.artist_album(a))
         self.ap_follow.setText("Following" if following else "Follow")
-        self.ap_follow.setToolTip("Stop following this artist" if following else "Follow this artist: Home shows their new releases")
+        self.ap_follow.setToolTip("Stop following this artist" if following else "Follow this artist")
 
     def _ap_toggle_follow(self) -> None:
         a = self._ap_artist
@@ -596,7 +596,7 @@ class ResonanceMixin:
             self.media_store.follow_artist(record)
             if self._ap_page is not None:  # what exists now is not new
                 ytmusic.mark_seen(self.media_store, record, self._ap_page.albums + self._ap_page.singles)
-            self.ap_status.setText(f"Following {a.name}. New releases show on Home.")
+            self.ap_status.setText(f"Following {a.name}.")
         self._ap_sync_follow()
         self._home_following_refresh()
 
@@ -705,9 +705,9 @@ class ResonanceMixin:
         return tab
 
     def _st_page_shown(self) -> None:
-        """The player page has just been opened: fill Home, and draw a queue that changed while it was away."""
-        if not self._home_loaded:
-            self._home_load()
+        """The player page has just been opened: fill Explore (the tab it opens on), and draw a queue that changed while it was away."""
+        if not self._ex_loaded and self.media_tabs.tabText(self.media_tabs.currentIndex()) == "Explore":
+            self._ex_load()
         if self._q_stale and self._queue_visible():
             self._queue_refresh()
 

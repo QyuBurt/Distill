@@ -48,7 +48,7 @@ from .models import DlModel, DlProxy
 from .monitor import ResourceMonitor
 from .now_playing import NowPlaying
 from .emu_cards import TwoColumn
-from .nav import NAV_GROUPS, PAGE_CHIP, PAGE_DETAIL, PAGE_INFO
+from .nav import CENTERED_PAGES, FILL_PAGES, NAV_GROUPS, PAGE_CHIP, PAGE_COLUMN_WIDTH, PAGE_DETAIL, PAGE_INFO
 from .organize_page import OrganizeMixin
 from .patch_view import PatchViewMixin
 from ..preview import TARGETS as PREVIEW_MODES
@@ -71,7 +71,7 @@ from .theme import T
 from .tooltips import TooltipWrapper
 from . import icons, motion
 from .widgets import (ThemeWipe, AuraButton, Banner, Card, EdgeHotZone, Expander, GearButton, hint, IconButton, Logo, NavButton,
-                      NavHeader, PathRow, PressButton, RunBar, SideCard, SideHost, SideShadow, SizedStack, ToolMarkers, ToolRow)
+                      NavHeader, PathRow, PressButton, RunBar, ScrollRefit, SideCard, SideHost, SideShadow, SizedStack, ToolMarkers, ToolRow)
 
 if TYPE_CHECKING:
     from ..batch import BatchRunner
@@ -500,11 +500,20 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._side.setParent(body)
         self._side_setup(body)
 
-        content = self._page_host = QWidget()  # the page column; the frosted sidebar blurs what this shows behind it
-        col = QVBoxLayout(content)
+        content = self._page_host = QWidget()  # the room for the page; the frosted sidebar blurs what this shows behind it
+        root.addWidget(content, 1)
+        # The page's own column sits in it: as wide as the room, except on the form pages (see nav.CENTERED_PAGES), which keep to a column of
+        # a respectable width in the middle (see _show_page).
+        self._page_row = QHBoxLayout(content)
+        self._page_row.setContentsMargins(0, 0, 0, 0)
+        self._page_row.setSpacing(0)
+        self._page_row.addStretch(0)
+        column = self._page_column = QWidget()
+        self._page_row.addWidget(column, 1000)
+        self._page_row.addStretch(0)
+        col = QVBoxLayout(column)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
-        root.addWidget(content, 1)
 
         # header: page title and blurb, and the settings fold-away
         header = QWidget()
@@ -572,6 +581,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self.settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.settings_scroll.setWidget(inner)
+        self._scroll_refit = ScrollRefit(self.settings_scroll)  # (no scrollbar for a height the page no longer needs)
         self.splitter.addWidget(self.settings_scroll)
         self.splitter.addWidget(self._build_run_panel())
         self.splitter.setStretchFactor(0, 3)
@@ -1139,11 +1149,17 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         # the old page drifts up when the new one is further down the sidebar, down when it is further up
         further_up = key in order and before in order and order.index(key) < order.index(before)
         self._place_perf(key)
+        capped = key in CENTERED_PAGES  # a form page: a column of a respectable width in the middle, not stretched across a full-screen window
+        self._page_column.setMaximumWidth(PAGE_COLUMN_WIDTH if capped else 16777215)
+        self._page_row.setStretch(0, 1 if capped else 0)
+        self._page_row.setStretch(2, 1 if capped else 0)
         sound = key == "sound"
-        self._inner_lay.setStretch(0, 1 if sound else 0)  # the page takes the whole height, or stays as tall as its content
-        self._inner_lay.setStretch(self._inner_lay.count() - 1, 0 if sound else 1)
+        fill = key in FILL_PAGES  # these hold a list or grid that scrolls by itself and should fill the window (not leave the window's own scrollbar to do it)
+        self._inner_lay.setStretch(0, 1 if fill else 0)  # the page takes the whole height, or stays as tall as its content
+        self._inner_lay.setStretch(self._inner_lay.count() - 1, 0 if fill else 1)
         T.flush(self.pages[key])  # a page that waited out a theme change takes the new look before it slides in
         self.stack.setCurrentWidget(self.pages[key], 1 if further_up else -1)
+        QTimer.singleShot(0, self._scroll_refit.refit)  # (the window's scrollbar follows the new page's height, not the last one's)
         if sound:
             QTimer.singleShot(0, self._st_page_shown)  # the Home lists, their covers and the queue rows load when the page is first opened
         motion.set_visible(self.markers, key == "dl", axis="width")  # only Files & Torrents uses yt-dlp, ffmpeg and a debrid service

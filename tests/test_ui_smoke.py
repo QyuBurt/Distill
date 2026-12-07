@@ -386,12 +386,48 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertEqual(started, [[0]])
         self.assertEqual(win.dl_files[0].url, "https://cdn.example/01.mp3")
 
+    def test_settings_pages_are_a_centred_column_not_stretched_across_the_window(self):
+        from distill.ui.widgets import SETTINGS_WIDTH
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.resize(2600, 1200)
+        tabs = {win.media_tabs.tabText(i): win.media_tabs.widget(i) for i in range(win.media_tabs.count())}
+        music = tabs["Settings"].widget().layout().itemAt(1).widget()  # (the column between the two stretches)
+        self.assertEqual(music.maximumWidth(), SETTINGS_WIDTH)
+        for i in range(win.settings_stack.count()):  # the Tools page and every other page of the Settings window
+            col = win.settings_stack.widget(i).widget().layout().itemAt(1).widget()
+            self.assertEqual(col.maximumWidth(), SETTINGS_WIDTH)
+
+    def test_tool_pages_keep_to_a_centred_column_and_list_pages_do_not(self):
+        from distill.ui.nav import PAGE_COLUMN_WIDTH
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.resize(2600, 1200)
+        for key, capped in (("chd", True), ("dl", True), ("games", False)):
+            win._show_page(key)
+            self.assertEqual(win._page_column.maximumWidth() == PAGE_COLUMN_WIDTH, capped, key)
+
+    def test_the_windows_scrollbar_does_not_outlive_the_height_it_was_for(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.resize(1700, 1000)
+        win.show()
+        for key in ("convert", "dl", "games"):
+            win._show_page(key)
+            win._scroll_refit.refit()
+            area, inner = win.settings_scroll, win.settings_scroll.widget()
+            self.assertEqual(inner.height(), max(area.viewport().height(), inner.minimumSizeHint().height()), key)
+            if inner.minimumSizeHint().height() <= area.viewport().height():
+                self.assertFalse(area.verticalScrollBar().isVisible(), key)
+
     def test_home_tab_fills_its_rows_and_opens_albums_on_the_search_tab(self):
         from distill import soundtracks as st
 
         win = self.make_window()
         self.addCleanup(win.close)
-        self.assertEqual(win.media_tabs.tabText(0), "Home")
+        self.assertEqual(win.media_tabs.tabText(0), "Explore")  # (the page opens on Explore; there is no Home tab)
         albums = [st.Album("khinsider", f"a{i}", f"Album {i}", "PC \u00b7 2020", 1.0) for i in range(3)]
         win._st_on_home("top40", albums, "")
         strip = win._home_strips["top40"]
@@ -435,7 +471,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win = self.make_window()
         self.addCleanup(win.close)
         tabs = [win.media_tabs.tabText(i) for i in range(win.media_tabs.count())]
-        self.assertEqual(tabs, ["Home", "Search", "Explore", "Library", "Settings"])
+        self.assertEqual(tabs, ["Explore", "Search", "Library", "Settings"])
         win.st_search.setText("celeste")
         with mock.patch("threading.Thread.start", lambda self: None):
             win._st_search()
@@ -3389,6 +3425,74 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             self.assertIsNotNone(platform_logo("SNES", True))
             self.assertIsNotNone(platform_logo("Mega Drive", False))
             self.assertIsNone(platform_logo("Not A Platform", True))
+            for name in ("Wii U", "Pokémon mini", "Super A'Can", "Videopac+ G7400", "Watara/QuickShot Supervision"):  # RomM's names, no LaunchBox prefix
+                self.assertIsNotNone(platform_logo(name, True), name)
+                self.assertIsNotNone(platform_logo(name, False), name)
+
+    def test_a_platform_can_get_a_logo_of_the_persons_own(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from PySide6.QtGui import QColor, QImage
+
+        from distill import platformlogos as pl
+        from distill.ui import games_widgets as gw
+        from distill.ui.logo_editor import LogoCanvas
+
+        folder = Path(tempfile.mkdtemp())
+
+        def bar(path, fmt):  # a dark bar on a white box with 60 empty pixels either side (a JPEG has no transparency)
+            picture = QImage(300, 120, QImage.Format.Format_RGB32)
+            picture.fill(QColor(255, 255, 255))
+            for x in range(60, 240):
+                for y in range(40, 80):
+                    picture.setPixelColor(x, y, QColor(20, 20, 160))
+            picture.save(str(path), fmt)
+
+        bar(folder / "box.jpg", "JPG")
+        with mock.patch.object(pl, "custom_dir", return_value=folder / "logos"):
+            gw.clear_logo_cache()
+            self.assertIsNone(gw.platform_logo("Switch 2", True))
+            original, error = gw.load_logo_picture(str(folder / "box.jpg"))
+            self.assertEqual(error, "")
+            cut = gw.cut_out_background(original)
+            self.assertEqual(cut.pixelColor(2, 2).alpha(), 0)  # the white box is gone
+            self.assertEqual(cut.pixelColor(150, 60).alpha(), 255)  # the bar is not
+            # the editor's '-' click on the bar takes that colour away everywhere
+            canvas = LogoCanvas(cut, original, True)
+            self.assertTrue(pl.remove_colour(canvas.px, canvas.w, canvas.h, canvas.stride, 150, 60))
+            canvas.tool = "magic-bg"  # the magic brush: paint over the white box and the whole box goes, and an undo brings it back
+            canvas.strokes.append(("magic-bg", [(2, 2)], 2, pl.disc(2, 2, 2, canvas.w, canvas.h)))
+            canvas.refresh_magic()
+            self.assertEqual(canvas.image().pixelColor(5, 5).alpha(), 0)
+            self.assertEqual(canvas.image().pixelColor(150, 60).alpha(), 255)
+            self.assertIsNone(canvas.visible_rect())  # zoomed out: all of it shows
+            canvas.zoom = 4.0  # zoomed in: only a part does, and 'fit' brings it all back
+            part = canvas.visible_rect()
+            self.assertLess(part.width(), canvas.w)
+            canvas.reset_view()
+            self.assertIsNone(canvas.visible_rect())
+            canvas.strokes.clear()
+            canvas.refresh_magic()
+            self.assertEqual(canvas.image().pixelColor(150, 60).alpha(), 255)
+            self.assertEqual(gw.save_platform_logo("Switch 2", cut, original), "")
+            self.assertIsNotNone(gw.platform_logo("Switch 2", True))
+            self.assertIsNotNone(gw.platform_logo("Switch 2", False))
+            pix = gw.platform_logo("Switch 2", True)
+            self.assertGreater(pix.width() / pix.height(), 3.5)  # drawn as the 180 x 40 bar, without the empty margins of the 300 x 120 picture
+            kept, source = gw.stored_logo_pictures("Switch 2", "")
+            self.assertEqual(kept.size(), source.size())  # the original is kept beside it, for '+' to draw back from
+            self.assertEqual(gw.custom_logo_theme("Switch 2", True), "")
+            self.assertNotEqual(gw.load_logo_picture(str(folder / "missing.png"))[1], "")
+            (folder / "notapicture.png").write_bytes(b"hello")
+            self.assertNotEqual(gw.load_logo_picture(str(folder / "notapicture.png"))[1], "")
+            empty = QImage(50, 20, QImage.Format.Format_ARGB32)
+            empty.fill(QColor(0, 0, 0, 0))
+            self.assertNotEqual(gw.save_platform_logo("Switch 2", empty, original), "")  # everything taken away: refused
+            gw.remove_platform_logo("Switch 2")
+            self.assertIsNone(gw.platform_logo("Switch 2", True))
+        gw.clear_logo_cache()
 
     def test_my_recomps_toggle_shows_only_what_the_person_added(self):
         from distill import recomps as rcmod

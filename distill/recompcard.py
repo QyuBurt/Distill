@@ -30,13 +30,42 @@ def phase(own, downloading: bool = False) -> str:
         return NONE
     if getattr(own, "remote", False):
         return DOWNLOADING if downloading else REMOTE
+    if getattr(own, "confirmed", False):
+        return READY  # the player said it is the right game: that settles it, the check's doubt or mismatch included
     return {"verified": READY, "likely": LIKELY, "mismatch": MISMATCH}.get(getattr(own, "status", ""), LIKELY)
+
+
+def badge(own) -> tuple[str, str] | None:
+    """The chip on the poster for the game's file: (text, tone), or None when there is nothing to say. Green tick: the right game is on this PC
+    (the checksum says so, or the player did). Yellow question mark: a file that is probably it, or one the project doesn't accept (nothing is red).
+    An arrow: it is on a source, not downloaded yet."""
+    if own is None:
+        return None
+    ph = phase(own)
+    if ph == REMOTE:
+        return "ROM \u2193", "accent"
+    return {READY: ("ROM \u2713", "ok"), LIKELY: ("ROM ?", "warn"), MISMATCH: ("ROM ?", "warn")}.get(ph)
+
+
+def installed_tone(own, needs_game: bool = True) -> str:
+    """The tone of the poster's Installed chip, which carries the game's state too (so installed projects need no ROM chip): 'ok' when the
+    project needs no game or the right game is on this PC, 'warn' when it is installed but the game isn't matched yet."""
+    if not needs_game:
+        return "ok"
+    return "ok" if (badge(own) or ("", ""))[1] == "ok" else "warn"
+
+
+def can_confirm(own) -> bool:
+    """The card offers "Mark as correct": there is a file on this PC, and nothing but the player's word could settle it."""
+    return own is not None and not getattr(own, "remote", False) and getattr(own, "status", "") != "verified" and not getattr(own, "confirmed", False)
 
 
 def status_text(ph: str, own=None) -> str:
     source = getattr(own, "source", "") or "a source"
     if ph == LIKELY and getattr(own, "auto", False):
         return "Matched automatically, on this PC"
+    if ph == READY and getattr(own, "confirmed", False) and getattr(own, "status", "") != "verified":
+        return "Right game, on this PC (you confirmed it)"
     return {
         NONE: "No game linked yet",
         REMOTE: f"On {source}, not downloaded yet",

@@ -6,13 +6,15 @@ import math
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QEasingCurve, QEvent, QIODevice, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QConicalGradient, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle,
                                QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
 
 from .. import dumpstatus
 from .. import games as gm
+from .. import platformlogos as pl
 from .. import mediashape as mshape
 from . import fillmath, framemath, icons, loadmath, motion, shimmermath, spinmath
 from .shimmer import paint_band
@@ -286,31 +288,148 @@ LOGO_NAMES = {"PC Engine": "NEC PC Engine", "Mega Drive": "Sega Mega Drive", "Sw
 _logos: dict[tuple, QPixmap | None] = {}
 
 
-def _slug(name: str) -> str:
-    return "".join(c if c.isalnum() else "-" for c in name.lower()).strip("-").replace("--", "-")
-
-
 def platform_logo(system: str, dark: bool, dpr: float = 2.0, box: QSize = LOGO_BOX) -> QPixmap | None:
-    """The bundled logo for a platform, fitted to `box` (LOGO_BOX: the sidebar's): the light-coloured set on the dark theme, the dark-coloured
-    set on the light one. None when there is no logo for it (the sidebar then shows the platform's name)."""
+    """The logo for a platform, fitted to `box` (LOGO_BOX: the sidebar's): one the user added, else a bundled one (the light-coloured set
+    on the dark theme, the dark-coloured set on the light one; platformlogos.find_logo says how a name finds its file). None when there
+    is no logo for it (the sidebar then shows the platform's name)."""
     key = (system, dark, dpr, box.width(), box.height())
     if key in _logos:
         return _logos[key]
     pix = None
-    folder = "on-dark" if dark else "on-light"
-    for name in (LOGO_NAMES.get(system), gm.LB_PLATFORM_NAMES.get(system), system):
-        if not name:
-            continue
-        path = asset("platforms", folder, _slug(name) + ".png")
-        if path.exists():
-            src = QPixmap(str(path))
-            if not src.isNull():
-                pix = src.scaled(int(box.width() * dpr), int(box.height() * dpr), Qt.AspectRatioMode.KeepAspectRatio,
-                                 Qt.TransformationMode.SmoothTransformation)
-                pix.setDevicePixelRatio(dpr)
-                break
+    path = pl.find_logo(system, dark, (LOGO_NAMES.get(system, ""), gm.LB_PLATFORM_NAMES.get(system, "")))
+    if path is not None:
+        src = QPixmap(str(path))
+        if not src.isNull() and pl.is_custom_file(path):  # the user's own: its empty margins don't count, so it fills its box like the bundled ones
+            trimmed = _trim_empty_margins(src.toImage().convertToFormat(QImage.Format.Format_ARGB32))
+            src = QPixmap.fromImage(trimmed) if not trimmed.isNull() else src
+        if not src.isNull():
+            pix = src.scaled(int(box.width() * dpr), int(box.height() * dpr), Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+            pix.setDevicePixelRatio(dpr)
     _logos[key] = pix
     return pix
+
+
+def clear_logo_cache() -> None:
+    """A logo was added or taken away: the next draw looks the files up again."""
+    _logos.clear()
+
+
+CUSTOM_LOGO_PX = 640  # a logo the user adds is kept at most this wide: plenty for the biggest place it is drawn
+
+
+def load_logo_picture(source: str) -> tuple[QImage, str]:
+    """The picture at `source` as a logo to work on: any picture Qt can read (PNG, JPEG, WebP, GIF, BMP, SVG), at most CUSTOM_LOGO_PX wide.
+    Returns (picture, '') or (empty picture, what went wrong in words)."""
+    try:
+        path = Path(source)
+        if not path.is_file():
+            return QImage(), "That file is not there any more."
+        if path.stat().st_size > pl.MAX_SOURCE_BYTES:
+            return QImage(), "That picture is too big to be a logo (over 20 MB)."
+        if path.suffix.lower() == ".svg":
+            renderer = QSvgRenderer(str(path))
+            if not renderer.isValid():
+                return QImage(), "That SVG file could not be read."
+            size = renderer.defaultSize()
+            size = QSize(CUSTOM_LOGO_PX, max(1, CUSTOM_LOGO_PX * size.height() // max(1, size.width()))) if size.width() else QSize(CUSTOM_LOGO_PX, 200)
+            image = QImage(size, QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            renderer.render(painter)
+            painter.end()
+        else:
+            image = QImage(str(path))
+        if image.isNull():
+            return QImage(), "That file is not a picture Distill can read."
+        image = image.convertToFormat(QImage.Format.Format_ARGB32)
+        if image.width() > CUSTOM_LOGO_PX:
+            image = image.scaledToWidth(CUSTOM_LOGO_PX, Qt.TransformationMode.SmoothTransformation)
+        if image.width() < 4 or image.height() < 4:
+            return QImage(), "That picture is too small to be a logo."
+        return image, ""
+    except Exception as exc:  # a bad file: say so, never crash the Games page
+        return QImage(), f"That picture could not be opened ({exc})."
+
+
+def cut_out_background(image: QImage) -> QImage:
+    """A logo saved as a JPEG (or a PNG on a white box) has its plain background made transparent, so only the logo is left."""
+    w, h, stride = image.width(), image.height(), image.bytesPerLine()
+    px = bytearray(bytes(image.constBits())[: stride * h])
+    if not pl.remove_background(px, w, h, stride):
+        return image
+    return QImage(bytes(px), w, h, stride, QImage.Format.Format_ARGB32).copy()
+
+
+def _png(image: QImage) -> bytes:
+    buf = QByteArray()
+    stream = QBuffer(buf)
+    stream.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(stream, "PNG")
+    stream.close()
+    return bytes(buf.data())
+
+
+def save_platform_logo(system: str, edited: QImage, original: QImage, theme: str = "") -> str:
+    """Keep `edited` as the logo for a platform (for both themes, or for 'on-dark' / 'on-light' only), and `original` (the picture it was made
+    from, the same size) beside it so the editor can bring parts back later. Returns '' when it worked, or what went wrong in words."""
+    try:
+        if not _has_content(edited):
+            return "That logo is empty: everything in it was taken away."
+        pl.save_custom(system, _png(edited), theme, original=_png(original))
+    except Exception as exc:  # an unwritable folder: say so
+        return f"The logo could not be saved ({exc})."
+    clear_logo_cache()
+    return ""
+
+
+def custom_logo_theme(system: str, dark: bool) -> str | None:
+    """Which of the user's logos for a platform is the one on show on this theme: 'on-dark' / 'on-light', '' (both themes), or None."""
+    mine = pl.custom_logos(system)
+    for theme in (("on-dark" if dark else "on-light"), "", ("on-light" if dark else "on-dark")):
+        if theme in mine:
+            return theme
+    return None
+
+
+def stored_logo_pictures(system: str, theme: str) -> tuple[QImage, QImage] | None:
+    """(the logo as it is kept, the picture it was made from) for editing it again; None where it can't be read. A logo kept with no original
+    (not made here) is its own original."""
+    edited = QImage(str(pl.custom_path(system, theme)))
+    if edited.isNull():
+        return None
+    edited = edited.convertToFormat(QImage.Format.Format_ARGB32)
+    original = QImage(str(pl.original_path(system, theme)))
+    if original.isNull() or original.size() != edited.size():
+        return edited, edited
+    return edited, original.convertToFormat(QImage.Format.Format_ARGB32)
+
+
+def _has_content(image: QImage) -> bool:
+    return not _trim_empty_margins(image.convertToFormat(QImage.Format.Format_ARGB32)).isNull()
+
+
+def remove_platform_logo(system: str) -> None:
+    pl.remove_custom(system)
+    clear_logo_cache()
+
+
+def _trim_empty_margins(image: QImage) -> QImage:
+    """The picture without the rows and columns around it that are (nearly) transparent."""
+    w, h = image.width(), image.height()
+    data = bytes(image.constBits())[: image.bytesPerLine() * h]
+    stride = image.bytesPerLine()
+    rows = [i for i in range(h) if max(data[i * stride + 3: i * stride + 4 * w: 4], default=0) > 8]
+    if not rows:
+        return QImage()
+    cols_alpha = [0] * w
+    for i in range(rows[0], rows[-1] + 1):
+        row = data[i * stride + 3: i * stride + 4 * w: 4]
+        for x, a in enumerate(row):
+            if a > cols_alpha[x]:
+                cols_alpha[x] = a
+    cols = [x for x, a in enumerate(cols_alpha) if a > 8]
+    return image.copy(cols[0], rows[0], cols[-1] - cols[0] + 1, rows[-1] - rows[0] + 1)
 
 
 class RailDelegate(QStyledItemDelegate):
@@ -607,6 +726,11 @@ class PlatformLogo(QWidget):
 
     def has_logo(self) -> bool:
         return bool(self._system) and platform_logo(self._system, T.dark, box=self.BOX) is not None
+
+    def refresh(self) -> bool:
+        """Draw again (the platform's logo may have changed); True when there is one to draw."""
+        self.update()
+        return self.has_logo()
 
     def paintEvent(self, _event) -> None:
         pix = platform_logo(self._system, T.dark, box=self.BOX) if self._system else None

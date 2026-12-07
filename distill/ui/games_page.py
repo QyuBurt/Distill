@@ -43,6 +43,9 @@ from .nav import PAGE_INFO
 from ..artqueue import ArtQueue
 from .recomp_page import ART_CACHE_MAX, DETAIL_H, DETAIL_W, ID_ROLE, CoverFrame, cover_pixmap, rounded_pixmap
 from .theme import T
+from . import games_widgets as gw
+from .logo_editor import LogoEditorDialog
+from .. import platformlogos as pl
 from .widgets import accent_button, Card, detail_shell, ModalStack, SegmentedStrip, hint, symbolize
 from .games_health_dialog import LibraryHealthDialog
 from .games_merge_dialog import MergedGamesDialog
@@ -778,7 +781,60 @@ class GamesMixin:
             menu.addAction("Delete smart collection", lambda: self._gm_delete_smart(sid))
         else:  # a platform, or the empty part of the list: the setup window (opened on the platform that was clicked)
             menu.addAction("Platform setup...", lambda: self._gm_platform_setup(key))
+            if key:
+                logo = menu.addMenu("Platform logo")
+                logo.addAction("Choose a logo...", lambda: self._gm_choose_logo(key, ""))
+                logo.addAction("Choose one for the dark theme only...", lambda: self._gm_choose_logo(key, "on-dark"))
+                logo.addAction("Choose one for the light theme only...", lambda: self._gm_choose_logo(key, "on-light"))
+                if pl.has_custom(key):
+                    logo.addSeparator()
+                    logo.addAction("Edit my logo...", lambda: self._gm_edit_logo_again(key))
+                    logo.addAction("Remove my logo", lambda: self._gm_remove_logo(key))
         menu.exec(self.gm_rail.viewport().mapToGlobal(pos))
+
+    def _gm_choose_logo(self, system: str, theme: str) -> None:
+        """Right-click a platform > Platform logo: use a picture of the user's own for it (a platform with no logo, or one they like better)."""
+        where = {"": "", "on-dark": " (dark theme)", "on-light": " (light theme)"}[theme]
+        path, _ = QFileDialog.getOpenFileName(self, f"Choose the logo for {system}{where}", "",
+                                              "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg);;All files (*)")
+        if not path:
+            return
+        original, error = gw.load_logo_picture(path)
+        if error:
+            msgbox.warning(self, "Platform logo", error)
+            return
+        self._gm_edit_logo(system, theme, gw.cut_out_background(original), original)  # (a plain background is already gone when the editor opens)
+
+    def _gm_edit_logo_again(self, system: str) -> None:
+        """Right-click a platform > Platform logo > Edit my logo: the one on show on this theme, in the editor again."""
+        theme = gw.custom_logo_theme(system, T.dark)
+        pictures = gw.stored_logo_pictures(system, theme) if theme is not None else None
+        if pictures is None:
+            msgbox.warning(self, "Platform logo", "That logo could not be opened.")
+            return
+        self._gm_edit_logo(system, theme or "", *pictures)
+
+    def _gm_edit_logo(self, system: str, theme: str, image, original) -> None:
+        """The editor on a picture: what is left of a background, or an 'O' that still has its hole, goes here. Using it keeps it as the logo."""
+        where = {"": "", "on-dark": " (dark theme)", "on-light": " (light theme)"}[theme]
+        dlg = LogoEditorDialog(self, system, image, original, where)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        error = gw.save_platform_logo(system, dlg.image(), dlg.original(), theme)  # (both cut to the logo, if that was ticked)
+        if error:
+            msgbox.warning(self, "Platform logo", error)
+            return
+        self._gm_logos_changed()
+
+    def _gm_remove_logo(self, system: str) -> None:
+        gw.remove_platform_logo(system)
+        self._gm_logos_changed()
+
+    def _gm_logos_changed(self) -> None:
+        """A platform's logo was added or taken away: draw the sidebar (and the open card's corner) again."""
+        self.gm_rail.viewport().update()
+        if hasattr(self, "gmd_logo"):
+            self.gmd_logo.setVisible(self.gmd_logo.refresh())
 
     def _gm_rename_collection(self, cid: int) -> None:
         text, ok = msgbox.get_text(self, "Rename collection", "Name:", self._gm_collection_names.get(cid, ""))

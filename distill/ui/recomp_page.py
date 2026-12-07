@@ -2,6 +2,7 @@
 shows only the projects the player added. All the work is in `distill.recomps`; this file lays it out."""
 from __future__ import annotations
 
+import dataclasses
 import html
 import math
 import threading
@@ -356,6 +357,7 @@ class PosterDelegate(QStyledItemDelegate):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(clip)
         badges = []
+        installed_chip = False  # the Installed chip says whether the game is matched, so the ROM chip is left out beside it
         if state.get("gone") == "takedown":
             badges.append(("Taken down", T.bad))  # installed, and its host took it down
         elif state.get("gone") == "delisted":
@@ -363,19 +365,16 @@ class PosterDelegate(QStyledItemDelegate):
         elif state.get("update"):
             badges.append(("Update", T.warn))
         elif state.get("installed"):
-            badges.append(("Installed", T.ok))
+            badges.append(("Installed", T.ok if state.get("installed_tone") == "ok" else T.warn))  # green: its game is matched (or it needs none); yellow: it is not
+            installed_chip = True
         elif state.get("news"):
             badges.append(("New", T.accent_text))  # a bookmarked project with a release newer than the one last seen
         if state.get("setup") == "set":
             badges.append(("Set up ✓", T.ok))
         elif state.get("setup") == "changed":
             badges.append(("Check again", T.warn))  # marked set up, but the project or what it asks for has changed
-        if (own := state.get("owned")) == "verified":
-            badges.append(("ROM ✓", T.ok))
-        elif own == "remote":
-            badges.append(("ROM ↓", T.accent_text))  # in the library, on a source, not downloaded yet
-        elif own == "likely":
-            badges.append(("ROM?", T.warn))
+        if (rom := state.get("rom")) is not None and not installed_chip:  # one chip for the game's file: green ✓ (right game), yellow ? (probably), red ✗ (not a dump the project takes), ↓ (not downloaded yet)
+            badges.append((rom[0], {"ok": T.ok, "warn": T.warn, "bad": T.bad}.get(rom[1], T.accent_text)))
         x = poster.right() - 8
         small = QFont(p.font())
         small.setPointSizeF(9.0)  # the badge on a poster: nothing in the app is set smaller than 9pt
@@ -740,6 +739,7 @@ class RecompMixin:
         self.rcd_card = GameCard()  # the game this plays: found or not, where it is, download / make copy / update + DLC
         self.rcd_card.actionRequested.connect(self._rc_card_action)
         self.rcd_card.matchRequested.connect(self._rc_open_match)
+        self.rcd_card.confirmRequested.connect(lambda: self._rc_toggle_confirmed(self._rc_current))
         self.rcd_card.showRequested.connect(self._rc_show_rom)
         self.rcd_addons_menu = self.rcd_card.addons_menu
         self.rcd_card.setVisible(False)
@@ -1088,7 +1088,7 @@ class RecompMixin:
             update = news = False
         own = self._rc_owned.get(r.id)
         kids = self._rc_group_kids(r.id)
-        return {"group": len(kids) + 1 if kids else 0, "installed": inst is not None, "update": bool(update), "owned": ("remote" if own.remote else own.status) if own else "", "bookmarked": r.id in bookmarks,
+        return {"group": len(kids) + 1 if kids else 0, "installed": inst is not None, "update": bool(update), "owned": ("remote" if own.remote else own.status) if own else "", "rom": cc.badge(own), "installed_tone": cc.installed_tone(own, self._rc_needs_game(r)), "bookmarked": r.id in bookmarks,
                 "news": bool(news), "ai": r.ai, "gone": rc.gone_state(r) if inst is not None else "", "archived": bool(r.archived and inst is not None),
                 "setup": recompstate.state(self.rc_store, r.id, recompstate.signature(inst.version, needs.for_recomp(r))) if inst is not None else ""}
 
@@ -1932,6 +1932,12 @@ class RecompMixin:
         menu = QMenu(self)
         menu.addAction("Open", lambda: self._rc_show_detail(r.id))
         menu.addAction("Remove bookmark" if self.rc_store.is_bookmarked(r.id) else "Bookmark", lambda: self._rc_toggle_bookmark(r.id))
+        own = self._rc_owned.get(r.id)
+        if own is not None and not own.remote and own.status != "verified":
+            if recompmatch.marks(self.rc_store).get(r.id) is not None:
+                menu.addAction("Take back \"ROM is correct\"", lambda: self._rc_toggle_confirmed(r.id))
+            elif cc.can_confirm(own):
+                menu.addAction("Mark ROM as correct", lambda: self._rc_toggle_confirmed(r.id))
         inst = self.rc_store.installed(r.id)
         if inst is not None and not inst.linked and r.id not in self._rc_busy:
             menu.addSeparator()
@@ -2157,6 +2163,8 @@ class RecompMixin:
         v.chips, v.chips_tip = cc.need_chips(want), cc.need_tip(want)
         v.matched = bool(gid) and recompmatch.confirmed(self.rc_store).get(r.id) == gid
         v.auto = bool(own is not None and getattr(own, "auto", False)) and not v.matched
+        v.can_confirm = cc.can_confirm(own)
+        v.marked = bool(own is not None and own.confirmed and own.status != "verified" and not v.matched and recompmatch.marks(self.rc_store).get(r.id) is not None)
         if v.auto and game is not None and game.installed and library_games.cover_path(game) is None:
             self._gm_ensure_art(game)  # matched by itself: find its cover too (the card redraws when it arrives)
         if own is not None and own.path:
@@ -2230,6 +2238,21 @@ class RecompMixin:
         self._rc_card_art.clear()
         self._rc_refresh_item(rid)
         self._rc_refresh_detail()
+
+    def _rc_toggle_confirmed(self, rid: str) -> None:
+        """"Mark as correct\": the player knows the game on this PC is the right one, so the chip turns green. Pressed again it takes that back."""
+        own = self._rc_owned.get(rid)
+        if own is None or own.remote:
+            return
+        if recompmatch.marks(self.rc_store).get(rid) is not None:
+            recompmatch.unmark_ok(self.rc_store, rid)
+            self._rc_owned[rid] = dataclasses.replace(own, confirmed=False)
+        elif cc.can_confirm(own):
+            recompmatch.mark_ok(self.rc_store, rid, own.path)
+            self._rc_owned[rid] = dataclasses.replace(own, confirmed=True)
+        else:
+            return
+        self._rc_owned_changed(rid)
 
     def _rc_forget_match(self) -> None:
         rid = self._rc_current
@@ -2631,7 +2654,7 @@ class RecompMixin:
             if match is None:
                 self._rc_owned.pop(rid, None)
             else:
-                self._rc_owned[rid] = match
+                self._rc_owned[rid] = recompmatch.apply_marks({rid: match}, recompmatch.marks(self.rc_store))[rid]
             self._rc_owned_changed(rid)
         elif name == "recomp_owned":
             self.rc_check_btn.setEnabled(True)
@@ -2640,11 +2663,11 @@ class RecompMixin:
                 if ev[2]:
                     self.rc_status.setText(ev[2])
                 return
-            self._rc_owned = ev[1]
+            self._rc_owned = recompmatch.apply_marks(ev[1], recompmatch.marks(self.rc_store))  # (what the player marked as correct stays so)
             self._rc_games_cache = (0.0, [])  # (the library may have changed under the check)
             self._rc_card_art.clear()  # (a cover may have arrived)
             self._rc_disk_stale()
-            self.rc_store.set_owned(ev[1])
+            self.rc_store.set_owned(self._rc_owned)
             self._rc_fill()
             self._rc_refresh_detail()
             if not ev[1] and not quiet:

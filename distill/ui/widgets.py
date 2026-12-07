@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QGradient, QIcon, QImage, QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPolygonF,
                            QFontMetrics, QFontMetricsF, QKeySequence, QPixmap, QShortcut, QWheelEvent)
 from PySide6.QtWidgets import (
@@ -56,6 +56,24 @@ def detail_shell(view: QWidget) -> QVBoxLayout:
     lay.setContentsMargins(0, 0, 0, 0)
     lay.setSpacing(14)
     return lay
+
+
+SETTINGS_WIDTH = 860  # a settings page is never wider than this: cards stretched across a full-screen window are hard to read
+
+
+def centered(content: QWidget, max_width: int = SETTINGS_WIDTH) -> QWidget:
+    """`content` in a column at most `max_width` wide, centred however wide the window is (like a page on a website). Put the returned
+    widget where `content` would have gone; it is always exactly as wide as the room it is given, never wider, so nothing runs off the side."""
+    host = QWidget()
+    host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    row = QHBoxLayout(host)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(0)
+    row.addStretch(1)
+    content.setMaximumWidth(max_width)
+    row.addWidget(content, 1000)
+    row.addStretch(1)
+    return host
 
 
 def hint(text: str, tip: str = "", live: bool = False) -> QLabel:
@@ -2900,6 +2918,39 @@ class ModalStack(QStackedWidget):
         if self._open:
             QTimer.singleShot(0, lambda: self._open and self.isVisible() and self._show_overlay(animate=False))
 
+
+
+class ScrollRefit(QObject):
+    """Keeps a resizable scroll area's widget exactly as tall as its content needs, whenever that changes.
+
+    A QScrollArea works out its widget's height when the area or the widget is resized, not when what is inside changes its minimum height
+    by itself (a grid that re-flows into more columns, a page that swaps a tall view for a short one, a card that folds). The widget then
+    stays as tall as it once had to be and the area shows a scrollbar nothing needs, on top of the scrolling lists inside the page. On
+    every layout change the height is compared with what the content needs now and, if different, the area is told to work it out again."""
+
+    def __init__(self, area):
+        super().__init__(area)
+        self._area = area
+        self._pending = False
+        area.widget().installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.LayoutRequest and not self._pending:
+            self._pending = True
+            QTimer.singleShot(0, self.refit)
+        return False
+
+    def refit(self) -> None:
+        self._pending = False
+        try:
+            widget = self._area.widget()
+            if widget is None:
+                return
+            need = max(self._area.viewport().height(), widget.minimumSizeHint().height())
+            if abs(widget.height() - need) > 1:
+                widget.resize(widget.width(), 1)  # (the area's own handling of that resize sets it right, and the scrollbar with it)
+        except RuntimeError:  # (the window is closing)
+            pass
 
 
 class SizedStack(QStackedWidget):

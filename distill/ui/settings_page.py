@@ -40,7 +40,7 @@ from .review_bar import ReviewBar
 from .theme import T
 from .rules_panel import RulesPanel
 from .ytdlp_card import YtdlpCard
-from .widgets import (AnimCheckBox, AnimRadio, Card, Expander, hint, PathRow, StageSwitch, StepSwitch, ToolRow)
+from .widgets import (AnimCheckBox, AnimRadio, Card, centered, Expander, hint, PathRow, StageSwitch, StepSwitch, ToolRow)
 
 
 TOOL_TONES = {OK: lambda: T.ok, WARN: lambda: T.warn, BAD: lambda: T.bad, ACCENT: lambda: T.accent}  # a tool tag's tone -> the theme colour it is drawn in
@@ -311,7 +311,7 @@ class SettingsMixin:
             head = QLabel(title)
             head.setObjectName("dialogHead")
             lay.addWidget(head)
-            scroll.setWidget(inner)
+            scroll.setWidget(centered(inner))  # (a column of a respectable width in the middle, not stretched across a full-screen window)
             stack.addWidget(scroll)
             return lay, inner
 

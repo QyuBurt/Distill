@@ -2,11 +2,14 @@
 
     suggest(recomp, games, dismissed)     games of the project's console whose name is close to the game's, best first
     confirm / dismiss / forget (store)    what the player said ("Use this game", "Not this", undo)
+    mark_ok / unmark_ok / apply_marks     "Mark as correct": the game on this PC is the right one, whatever the check made of it
     apply_confirmed(found, store, games)  lays the confirmed matches over what the library check found
     auto_picks(...) / apply_auto(...)     the game Distill is certain a project needs, matched without being asked
 """
 from __future__ import annotations
 
+import dataclasses
+import os
 from typing import Callable, Iterable
 
 from . import fuzzy, needs, regionorder
@@ -70,7 +73,8 @@ def forget(store, rid: str) -> None:
     with store._lock:
         a = _table(store, "game_picks").pop(rid, None)
         b = _table(store, "game_not").pop(rid, None)
-        if a is not None or b is not None:
+        c = _table(store, "rom_ok").pop(rid, None)
+        if a is not None or b is not None or c is not None:
             store.save()
 
 
@@ -108,7 +112,39 @@ def apply_confirmed(found: dict, picks: dict[str, str], games: Iterable, label: 
             continue
         remote = not getattr(g, "installed", True)
         out[rid] = rc.RomMatch("likely", g.path, "Not downloaded yet." if remote else "You chose this game.", g.id, remote,
-                               label(getattr(g, "source", "")) if remote else "")
+                               label(getattr(g, "source", "")) if remote else "", False, True)  # (choosing the game is saying it is the right one)
+    return out
+
+
+def marks(store) -> dict[str, str]:
+    """The projects whose game the player marked as correct: rid -> the file that was marked ('' = any)."""
+    with store._lock:
+        return dict(store.data.get("rom_ok") or {})
+
+
+def mark_ok(store, rid: str, path: str) -> None:
+    with store._lock:
+        _table(store, "rom_ok")[rid] = path
+        store.save()
+
+
+def unmark_ok(store, rid: str) -> None:
+    with store._lock:
+        if _table(store, "rom_ok").pop(rid, None) is not None:
+            store.save()
+
+
+def apply_marks(found: dict, marked: dict[str, str]) -> dict:
+    """`found` with the player's "this is the right game" laid over each match that is only a guess or a wrong-looking dump. A mark belongs to the
+    file it was made on: another file in its place is checked afresh. Checked-by-checksum matches and games still to download are left alone."""
+    out = dict(found)
+    for rid, path in marked.items():
+        m = out.get(rid)
+        if m is None or m.remote or m.confirmed or m.status == "verified":
+            continue
+        if path and m.path and os.path.normcase(os.path.normpath(path)) != os.path.normcase(os.path.normpath(m.path)):
+            continue
+        out[rid] = dataclasses.replace(m, confirmed=True)
     return out
 
 

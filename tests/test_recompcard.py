@@ -27,6 +27,46 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(cc.where_text(None), "")
 
 
+class BadgeTests(unittest.TestCase):
+    """The chip on a poster: green tick, yellow question mark, red cross (and the arrow for a game still to download)."""
+
+    def test_three_states(self):
+        self.assertEqual(cc.badge(rc.RomMatch("verified", "/a")), ("ROM \u2713", "ok"))
+        self.assertEqual(cc.badge(rc.RomMatch("likely", "/a")), ("ROM ?", "warn"))
+        self.assertEqual(cc.badge(rc.RomMatch("mismatch", "/a")), ("ROM ?", "warn"))  # nothing is red
+        self.assertIsNone(cc.badge(None))
+        self.assertEqual(cc.badge(rc.RomMatch("likely", "/a", "", "g", True, "RomM")), ("ROM \u2193", "accent"))
+
+    def test_the_players_word_turns_a_guess_or_a_mismatch_green(self):
+        for status in ("likely", "mismatch"):
+            own = rc.RomMatch(status, "/a", confirmed=True)
+            self.assertEqual(cc.badge(own), ("ROM \u2713", "ok"))
+            self.assertEqual(cc.phase(own), cc.READY)
+            self.assertIn("you confirmed", cc.status_text(cc.READY, own))
+        self.assertEqual(cc.status_text(cc.READY, rc.RomMatch("verified", "/a")), "Right game, on this PC")
+
+    def test_installed_chip_carries_the_games_state(self):
+        self.assertEqual(cc.installed_tone(rc.RomMatch("verified", "/a")), "ok")
+        self.assertEqual(cc.installed_tone(rc.RomMatch("likely", "/a", confirmed=True)), "ok")
+        self.assertEqual(cc.installed_tone(rc.RomMatch("likely", "/a")), "warn")
+        self.assertEqual(cc.installed_tone(rc.RomMatch("mismatch", "/a")), "warn")
+        self.assertEqual(cc.installed_tone(rc.RomMatch("likely", "/a", "", "g", True, "RomM")), "warn")  # not downloaded yet
+        self.assertEqual(cc.installed_tone(None), "warn")
+        self.assertEqual(cc.installed_tone(None, needs_game=False), "ok")  # an engine remake needs no game
+
+    def test_a_game_still_to_download_stays_an_arrow_even_when_chosen(self):
+        own = rc.RomMatch("likely", "/a", "", "g", True, "RomM", False, True)
+        self.assertEqual(cc.badge(own), ("ROM \u2193", "accent"))
+
+    def test_when_the_card_offers_mark_as_correct(self):
+        self.assertTrue(cc.can_confirm(rc.RomMatch("likely", "/a")))
+        self.assertTrue(cc.can_confirm(rc.RomMatch("mismatch", "/a")))
+        self.assertFalse(cc.can_confirm(rc.RomMatch("verified", "/a")))  # the checksum already says so
+        self.assertFalse(cc.can_confirm(rc.RomMatch("likely", "/a", confirmed=True)))
+        self.assertFalse(cc.can_confirm(rc.RomMatch("likely", "/a", "", "g", True)))  # not on this PC yet
+        self.assertFalse(cc.can_confirm(None))
+
+
 class ChipTests(unittest.TestCase):
     def test_bloodborne_like(self):
         g = needs.Game("Bloodborne", kinds=("folder",), regions=("US", "EU"), serials=("CUSA-00900", "CUSA-00207", "CUSA-03173", "CUSA-03179"), dlc="optional")
