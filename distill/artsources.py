@@ -226,6 +226,7 @@ CONSOLES: dict[str, Console] = {
     "GameCube": Console(("Nintendo - GameCube",), "wii", ".png", (21,), "GameCube"),
     "Wii": Console(("Nintendo - Wii",), "wii", ".png", (5,), "Wii"),
     "Switch": Console((), "switch", ".jpg", (130,), "Nintendo Switch"),
+    "Switch 2": Console((), igdb=(508,), wiki="Nintendo Switch 2"),
     "Virtual Boy": Console(("Nintendo - Virtual Boy",), igdb=(87,), wiki="Virtual Boy"),
     "Master System": Console(("Sega - Master System - Mark III",), igdb=(64,), wiki="Master System"),
     "Mega Drive": Console(("Sega - Mega Drive - Genesis",), igdb=(29,), wiki="Sega Genesis"),

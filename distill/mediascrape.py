@@ -15,11 +15,14 @@ from typing import Callable, Iterable
 
 from . import gamemedia as mm
 from . import games as gm
+from . import lbdump
 
 KINDS = ("cover", "back", "disc", "shots")  # 'disc' stands for whichever of disc or cartridge the game's platform has
 LABELS = {"cover": "cover", "back": "background", "disc": "disc or cartridge", "shots": "screenshots"}
 WORKERS = 2  # games fetched at once: gentle on the sites asked
 PAUSE = 0.12  # seconds a worker waits between pictures
+LOCAL_WORKERS = 6  # ...with the local LaunchBox database the lookups cost nothing and only the picture servers are asked (they are paced by lbthrottle)
+LOCAL_PAUSE = 0.02
 
 
 @dataclass(slots=True)
@@ -115,9 +118,12 @@ def fetch_one(job: Job, kind: str, sgdb_key: str, retry: bool) -> bool:
 
 
 def scrape(jobs: list[Job], sgdb_key: str, retry: bool, on_progress: Callable[[Progress], None], cancelled: Callable[[], bool],
-           workers: int = WORKERS, pause: float = PAUSE, covers: CoverHooks | None = None) -> Tally:
+           workers: int | None = None, pause: float | None = None, covers: CoverHooks | None = None) -> Tally:
     """Fetch what the jobs ask for. Blocks until done or cancelled; `on_progress` is called (from worker threads) before each picture and
     after each game. A picture that can't be fetched is counted and the rest carry on."""
+    local = lbdump.available()
+    workers = workers if workers is not None else LOCAL_WORKERS if local else WORKERS
+    pause = pause if pause is not None else LOCAL_PAUSE if local else PAUSE
     tally = Tally()
     lock = threading.Lock()
     total_pictures = sum(len(j.wants) for j in jobs)

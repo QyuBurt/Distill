@@ -25,6 +25,7 @@ from .. import recompcard as cc
 from .. import recompcopy
 from .. import recompmatch
 from .. import recompstate
+from .. import lbdump
 from .. import recomps as rc
 from .. import sources as game_sources
 from ..systems import SYSTEM_NAMES
@@ -50,6 +51,8 @@ POSTER_CARD = QSize(92, 130)  # the cover on the Game card
 ID_ROLE, STATE_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
 ART_CACHE_MAX = 400
 PIN_BOX = 26  # the round pin badge on a poster
+PREFETCH = 48  # posters asked for ahead of being painted, when the local database makes them cheap
+ART_WORKERS_LOCAL = 12  # ...with the local LaunchBox database the posters only come off the picture servers (paced by lbthrottle), so more at once
 ART_WORKERS = 6  # posters fetched at once, only for what is on screen; a rate-limit answer from SteamGridDB is waited out, never taken for a miss
 
 
@@ -447,9 +450,9 @@ class RecompMixin:
         self._rc_latest: dict[str, object] = {}  # id -> (Release, asset) | error text
         self._rc_art: LruDict = LruDict()
         self._rc_art_tried: set[str] = set()  # asked for this session (queued, fetched, or settled)
-        self._rc_art_q = ArtQueue(lambda r, key, token: rc.fetch_cover(r, token, False, key),
+        self._rc_art_q = ArtQueue(lambda r, key, token: rc.fetch_cover(r, token, False, key, on_first=lambda p, rid=r.id: self.ui_q.put(("recomp_art", rid, p))),
                                   lambda r, found: self.ui_q.put(("recomp_art", r.id, found)),
-                                  workers=ART_WORKERS, busy=rc.SgdbBusy, on_busy=lambda r: self._rc_art_tried.discard(r.id))  # rate-limited: ask again next time it is drawn
+                                  workers=ART_WORKERS_LOCAL if lbdump.available() else ART_WORKERS, busy=rc.SgdbBusy, on_busy=lambda r: self._rc_art_tried.discard(r.id))  # rate-limited: ask again next time it is drawn
         self._rc_busy: dict[str, threading.Event] = {}  # installs in progress (the Event cancels)
         self._rc_inspected: dict[str, tuple[float, list, list, list]] = {}  # rid -> (when, READMEs, their game lines, game files in its folder)
         self._rc_copying: dict[str, threading.Event] = {}  # "Make copy" / "Add update" runs in progress (the Event stops them)
@@ -487,6 +490,7 @@ class RecompMixin:
     def rc_store(self) -> rc.Store:
         if self._rc_store is None:
             self._rc_store = rc.Store()
+            rc.PREFER_SGDB = bool(self._rc_store.data.get("prefer_sgdb"))  # (set "prefer_sgdb": true in the recomps settings file to look for SteamGridDB's poster first)
         return self._rc_store
 
     # ---- building -------------------------------------------------------------------------------------------
@@ -1151,6 +1155,7 @@ class RecompMixin:
         self._rc_group_close()
         self.rc_list.clear()
         shown = 0
+        ahead: list[rc.Recomp] = []
         # by game title, A to Z (a game's own projects are behind its poster, in the list that opens from it)
         pool = self._rc_all()
         if only_bookmarked:  # (a bookmarked project folded behind another is found here: that is what bookmarking it is for)
@@ -1191,6 +1196,10 @@ class RecompMixin:
             item.setToolTip(f"{r.name}: {r.game} ({r.system})" + (f". {state['group']} projects play this game: click to choose" if state.get("group") else ""))
             self.rc_list.addItem(item)
             shown += 1
+            if lbdump.available() and shown <= PREFETCH and r.id not in self._rc_art and rc.cached_cover(r) is None:
+                ahead.append(r)  # (queued below, after the list is built, so what is painted first still goes first)
+        for r in reversed(ahead):  # (the queue takes the newest first: the first posters of the grid are asked for first)
+            self._rc_ensure_art(r)
         self._rc_refresh_status(shown)
 
     def _rc_refresh_status(self, shown: int | None = None) -> None:

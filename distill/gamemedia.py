@@ -8,6 +8,7 @@ API keys > Games & artwork). A game is matched by the hash of its file where Ret
 ROMs), so a rename doesn't matter; otherwise, and when the hash is unknown to RetroAchievements, by name."""
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import html as html_lib
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from . import artsources
 from . import lbdump
+from . import lbthrottle
 from . import recomps as rc
 from .constants import APP_DIR
 
@@ -264,6 +266,27 @@ def lb_game_id(title: str, system: str) -> str:
     return found
 
 
+def local_lb_id(title: str, system: str) -> str:
+    """The LaunchBox id of a game from what is already known on this computer (the pinned match, else the local database); '' when neither
+    knows it. Never reads a web page, so it is instant."""
+    memo = _dir() / f"lbid2_{hashlib.md5(f'{title}|{system}'.encode()).hexdigest()[:16]}.txt"
+    try:
+        if memo.is_file() and (pinned := memo.read_text(encoding="utf-8").strip()):
+            return pinned
+    except OSError:
+        pass
+    if local := lbdump.best(title, system):
+        with contextlib.suppress(OSError):
+            memo.write_text(local, encoding="utf-8")
+        return local
+    return ""
+
+
+def local_images(title: str, system: str) -> dict[str, list[str]]:
+    """The game's pictures from the local database alone ({} when it does not know the game)."""
+    return (lbdump.images(lid) if (lid := local_lb_id(title, system)) else None) or {}
+
+
 def launchbox_images(lb_id: str) -> dict[str, list[str]]:
     """The pictures of a LaunchBox entry. Its page lists them all under Media; the separate images page is only asked when that has none."""
     if not lb_id:
@@ -282,7 +305,7 @@ def cached_backdrop(game_id: str) -> Path | None:
     return p if p.is_file() else None
 
 
-def fetch_backdrop(game_id: str, title: str, lb_platform: str, sgdb_key: str = "", retry: bool = False) -> Path | None:
+def fetch_backdrop(game_id: str, title: str, lb_platform: str, sgdb_key: str = "", retry: bool = False, lb_id: str = "", local_only: bool = False) -> Path | None:
     """A wide picture for the top of a game's page: SteamGridDB's best hero for it, else LaunchBox fan art. None when there is none."""
     dest, miss = _dir() / f"back_{game_id}.jpg", _dir() / f"back_{game_id}.miss"
     if _art_marker(game_id, "back", "off").is_file():  # the player said no background
@@ -290,6 +313,13 @@ def fetch_backdrop(game_id: str, title: str, lb_platform: str, sgdb_key: str = "
     if dest.is_file():
         return dest
     if not retry and _missed(miss):
+        return None
+    mark = lbthrottle.mark()
+    local = (lbdump.images(lb_id) if lb_id else None) or local_images(title, lb_platform)
+    for url in local.get("fanart", [])[:3]:  # the local database lists LaunchBox's fan art: no search, no page, no SteamGridDB round trips
+        if _download(url, dest):
+            return dest
+    if local_only:  # (the caller asks SteamGridDB and the pages itself if this found nothing)
         return None
     if sgdb_key:
         try:
@@ -304,7 +334,8 @@ def fetch_backdrop(game_id: str, title: str, lb_platform: str, sgdb_key: str = "
     for url in images["fanart"][:3]:
         if _download(url, dest):
             return dest
-    miss.write_text(MISS_MARK, encoding="utf-8")
+    if not lbthrottle.troubled_since(mark):  # (LaunchBox refusing to answer is not "no background")
+        miss.write_text(MISS_MARK, encoding="utf-8")
     return None
 
 
@@ -328,6 +359,8 @@ def fetch_recomp_banner(r: rc.Recomp, sgdb_key: str = "", retry: bool = False) -
     if not retry and _missed(_dir() / f"back_{key}.miss"):
         return None
     platform = rc.lb_platform(r.system)
+    if (gid := rc.local_lb_id(r, platform)) and (hit := fetch_backdrop(key, r.game, platform, retry=True, lb_id=gid, local_only=True)):  # (the local database first, for every spelling of the title at once)
+        return hit
     for title in rc._title_fallbacks(r.game) or [r.game]:
         if hit := fetch_backdrop(key, title, platform, sgdb_key, retry=True):  # (the miss was checked above, once, for all the titles)
             return hit
@@ -338,7 +371,7 @@ def fetch_recomp_banner(r: rc.Recomp, sgdb_key: str = "", retry: bool = False) -
 DISC_SYSTEMS = frozenset({"3DO", "Dreamcast", "GameCube", "PC Engine CD", "PlayStation", "PlayStation 2", "PlayStation 3", "PlayStation 4",
                           "PlayStation 5", "PSP", "Sega CD", "Sega Saturn", "Wii", "Wii U", "Xbox", "Xbox 360", "Xbox One"})  # (PSP: a UMD, drawn as a still shell with a turning disc)
 CART_SYSTEMS = frozenset({"Atari 2600", "Atari 7800", "Atari Lynx", "Game Boy", "Game Boy Advance", "Game Boy Color", "Game Gear", "Master System",
-                          "Mega Drive", "NES", "Neo Geo Pocket", "Nintendo 3DS", "Nintendo 64", "Nintendo DS", "PC Engine", "SNES", "Switch",
+                          "Mega Drive", "NES", "Neo Geo Pocket", "Nintendo 3DS", "Nintendo 64", "Nintendo DS", "PC Engine", "SNES", "Switch", "Switch 2",
                           "Virtual Boy", "WonderSwan"})
 
 
@@ -365,10 +398,12 @@ def fetch_media_art(game_id: str, kind: str, title: str, lb_platform: str, retry
         return dest
     if not retry and _missed(miss):
         return None
+    mark = lbthrottle.mark()
     for url in launchbox_images(lb_game_id(title, lb_platform)).get(kind, [])[:3]:
         if _download(url, dest):
             return dest
-    miss.write_text(MISS_MARK, encoding="utf-8")
+    if not lbthrottle.troubled_since(mark):
+        miss.write_text(MISS_MARK, encoding="utf-8")
     return None
 
 
@@ -751,6 +786,7 @@ def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int = 8
         return have[:limit] + mine()
     if not have and not retry and _missed(miss):
         return mine()
+    mark = lbthrottle.mark()
     found = launchbox_images(lb_game_id(title, lb_platform))
     thumbs: dict[str, str] = found.get("thumbs", {})  # type: ignore[assignment]
     urls = [u for u in found["screenshots"] if u not in thumbs.values()]
@@ -769,7 +805,7 @@ def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int = 8
         if on_update:
             on_update(cached_screenshots(game_id))
     ahead = [(url, _dir() / f"shot_{game_id}_{i:02d}.jpg") for i, url in enumerate((urls if thumbs else found["screenshots"])[:limit])]
-    _in_parallel(lambda job: _download(*job), [job for job in ahead if not job[1].is_file()], workers=3)  # (big pictures a few at a time: the loop below finds them in place)
+    _in_parallel(lambda job: _download(*job), [job for job in ahead if not job[1].is_file()], workers=6)  # (big pictures a few at a time: the loop below finds them in place)
     kept, prev = 0, None
     for i, url in enumerate(urls if thumbs else found["screenshots"]):
         if kept >= limit or i >= CUSTOM_SHOT_FROM:
@@ -784,7 +820,7 @@ def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int = 8
         if on_update:
             on_update(cached_screenshots(game_id))
     autos = found_here()[:limit]
-    if not autos and not busy:  # (a site that was only busy has not said there is nothing)
+    if not autos and not busy and not lbthrottle.troubled_since(mark):  # (a site that was only busy has not said there is nothing)
         miss.write_text(MISS_MARK, encoding="utf-8")
     return autos + mine()
 

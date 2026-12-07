@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
+import urllib.error
 from collections.abc import Callable, Iterator
 
 START = 3  # requests in flight at first
@@ -22,6 +23,41 @@ MIN_GAP = 0.08  # seconds between two requests starting (so a burst of workers d
 COOL_DOWN = 4.0  # how long everything waits after a "slow down" that said nothing about how long
 MAX_COOL_DOWN = 30.0  # ...and the longest it ever waits, whatever the site asks
 HOSTS = ("launchbox-app.com", "launchbox.gg")  # the Games Database's pages and its picture servers
+
+
+SLOW_CODES = frozenset({408, 425, 429, 502, 503, 504, 520, 521, 522, 523, 524})  # "slow down", or the site / its CDN is struggling
+_BLOCK_MARKS = (b"Just a moment", b"cf-chl-", b"Attention Required! | Cloudflare")
+
+
+class Busy(urllib.error.URLError):
+    """LaunchBox would not answer (it is slowing us down or blocking): not the same as 'there is nothing here'."""
+
+
+_events = 0  # every slow-down, from any throttle, ever (see mark / troubled_since)
+_events_lock = threading.Lock()
+
+
+def mark() -> int:
+    """A point to ask troubled_since about: take it before looking something up."""
+    with _events_lock:
+        return _events
+
+
+def troubled_since(point: int) -> bool:
+    """Was LaunchBox refusing at any time since `point`? Then an empty answer is not to be remembered as 'nothing found'."""
+    with _events_lock:
+        return _events > point
+
+
+def is_slowdown(code: int, image: bool = False) -> bool:
+    """Is this HTTP status a slow-down? A 403 counts on the Games Database's pages (a block), not on a picture server (a missing picture)."""
+    return code in SLOW_CODES or (code == 403 and not image)
+
+
+def is_block_page(data: bytes) -> bool:
+    """A Cloudflare challenge served with a 200: a block, not a page."""
+    head = data[:6000]
+    return any(m in head for m in _BLOCK_MARKS)
 
 
 def is_launchbox(host: str | None) -> bool:
@@ -38,6 +74,7 @@ class Throttle:
         self._limit = max(floor, min(start, ceiling))
         self._in_flight = 0
         self._good = 0
+        self._streak = 0  # slow-downs in a row (each waits twice as long: 4, 8, 16, 30 s) until a good answer
         self._resume_at = 0.0  # nothing starts before this (a cool-down after "slow down")
         self._next_start = 0.0
         self.slowed = 0  # how many times the site has said "slow down" (for the progress line and the tests)
@@ -85,6 +122,7 @@ class Throttle:
     def good(self) -> None:
         """A request was answered properly: a long enough run of these earns one more place."""
         with self._cond:
+            self._streak = 0
             self._good += 1
             if self._good >= self._good_run and self._limit < self._ceiling:
                 self._limit += 1
@@ -93,11 +131,19 @@ class Throttle:
 
     def busy(self, wait: float = 0.0) -> float:
         """The site said "slow down": halve what is allowed, and hold every request back for `wait` seconds (or a default). Returns how long."""
-        wait = min(MAX_COOL_DOWN, wait if wait and wait > 0 else COOL_DOWN)
+        global _events
+        with _events_lock:
+            _events += 1
         with self._cond:
+            cooling = self._clock() < self._resume_at  # refused in the same breath as another worker: it is one slow-down, not two
+            if not cooling and not (wait and wait > 0):  # (a wait the site asked for is obeyed as given; only our own guesses escalate)
+                self._streak += 1
+            default = COOL_DOWN * 2 ** max(0, self._streak - 1)
+            wait = min(MAX_COOL_DOWN, wait if wait and wait > 0 else default)
             self.slowed += 1
             self._good = 0
-            self._limit = max(self._floor, self._limit // 2)
+            if not cooling:
+                self._limit = max(self._floor, self._limit // 2)
             self._resume_at = max(self._resume_at, self._clock() + wait)
             self._cond.notify_all()
         return wait

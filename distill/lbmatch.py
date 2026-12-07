@@ -23,6 +23,7 @@ from typing import Callable
 
 from . import gamemedia as mm
 from . import lbdump
+from . import lbthrottle
 from . import games as gm
 from . import recomps as rc
 
@@ -142,6 +143,7 @@ def ensure_match(game: gm.Game, store: gm.GameStore, *, force: bool = False, str
     if game.lb_match == CONFIRMED or (not force and not needs_match(game, now())):
         return False
     search, read = search or _search_any, read or _read_any
+    mark = lbthrottle.mark()
     title = game.name.strip()
     system = "" if game.system == gm.UNKNOWN else game.system
     with _gate:
@@ -179,6 +181,8 @@ def ensure_match(game: gm.Game, store: gm.GameStore, *, force: bool = False, str
                     decision = Decision(REVIEW, other, (other,), "LaunchBox's first answer, under another name")
         if ids and not reached:
             return False  # the entries could not be read: not an answer
+        if decision.state == NONE and lbthrottle.troubled_since(mark):
+            return False  # LaunchBox was refusing while it looked: "nothing" is not an answer
     stamp = now()
     if decision.state == AUTO and decision.match is not None:
         _link(game, store, decision.match, AUTO, stamp)
@@ -187,6 +191,30 @@ def ensure_match(game: gm.Game, store: gm.GameStore, *, force: bool = False, str
         store.set_match(game.id, "", state, stamp)
         game.lb_id, game.lb_match, game.lb_tried = "", state, stamp
     return True
+
+
+def match_all(games, store: gm.GameStore, *, retry_none: bool = False, cancelled: Callable[[], bool] = lambda: False,
+              on_change: Callable[[gm.Game], None] | None = None) -> int:
+    """Match every game that has no answer yet, one after another, from the local LaunchBox database (nothing is read from the web: with no
+    local database this does nothing). A whole library takes seconds, so the covers and details are right before a game is even looked at.
+    `retry_none` asks again for games an earlier lookup found nothing for (after the database was updated). Returns how many changed."""
+    if not lbdump.available():
+        return 0
+    changed = 0
+    for g in games:
+        if cancelled():
+            break
+        again = retry_none and g.lb_match == NONE
+        if not (again or needs_match(g)):
+            continue
+        try:
+            if ensure_match(g, store, force=again, search=lambda t, s: lbdump.search(t, gm.LB_PLATFORM_NAMES.get(s, s)) or ([], {})):
+                changed += 1
+                if on_change is not None:
+                    on_change(g)
+        except Exception:  # noqa: BLE001 - one game that cannot be matched must not stop the rest
+            continue
+    return changed
 
 
 def _link(game: gm.Game, store: gm.GameStore, m: gm.Match, state: str, stamp: float) -> None:

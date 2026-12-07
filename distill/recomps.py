@@ -18,6 +18,7 @@ from __future__ import annotations
 import html as html_lib
 
 import filecmp
+import http.client
 import hashlib
 import ipaddress
 import json
@@ -1495,21 +1496,77 @@ def _get(url: str, token: str = "", accept: str = "", timeout: int = 20, headers
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
             _LAST.headers = getattr(resp, "headers", None)
             return resp.read()
-    # The LaunchBox Games Database: only as many requests at once as it is putting up with (see lbthrottle), and a "slow down" is waited out
-    # and asked again, not taken for "no such game".
+    # The LaunchBox Games Database: only as many requests at once as it is putting up with (see lbthrottle), and a "slow down" (a 429 or 5xx,
+    # a 403 or a Cloudflare page on its pages, a dropped or timed-out connection) is waited out and asked again, never taken for "no such game".
+    image = bool(host) and host.startswith(("images.", "gamesdb-images."))
     for attempt in range(3):
+        wait, failure = 0.0, None
         try:
-            with throttle.slot(), urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
-                data = resp.read()
+            with throttle.slot():
+                data = _pooled_get(url, headers, timeout) if image else None  # (pictures: one connection kept open per thread and server)
+                if data is None:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+                        data = resp.read()
+            if not image and lbthrottle.is_block_page(data):
+                raise lbthrottle.Busy("LaunchBox sent a block page")
             throttle.good()
             return data
         except urllib.error.HTTPError as exc:
-            if exc.code not in (429, 503):
+            if not lbthrottle.is_slowdown(exc.code, image):
                 raise
-            throttle.busy(lbthrottle.retry_after(exc.headers))  # everything holds back; the next try waits for that in `slot()`
-            if attempt == 2:
-                raise
+            wait, failure = lbthrottle.retry_after(exc.headers), exc
+        except lbthrottle.Busy as exc:
+            failure = exc
+        except (TimeoutError, ConnectionError) as exc:
+            failure = lbthrottle.Busy(str(exc) or "connection dropped")
+        except urllib.error.URLError as exc:
+            if not isinstance(exc.reason, (TimeoutError, ConnectionError)):
+                raise  # (no network, a name that does not resolve: not a slow-down, it fails at once)
+            failure = lbthrottle.Busy(str(exc.reason))
+        throttle.busy(wait)  # everything holds back; the next try waits for that in `slot()`
+        if attempt == 2:
+            raise failure
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+_POOL = threading.local()  # (per thread: server -> an open connection)
+
+
+def _pooled_get(url: str, headers: dict, timeout: int) -> bytes | None:
+    """GET over a connection that is kept open for the next picture from the same server (a new TLS handshake for every one is most of the
+    time a small picture takes). None when this cannot be done here (not https, a redirect, any trouble): the caller then asks the usual way.
+    An HTTP error status is raised as urllib's HTTPError, as the usual way does."""
+    parts = urllib.parse.urlparse(url)
+    if parts.scheme != "https" or not parts.netloc:
+        return None
+    conns = getattr(_POOL, "conns", None)
+    if conns is None:
+        conns = _POOL.conns = {}
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    for attempt in (0, 1):
+        conn = conns.get(parts.netloc)
+        fresh = conn is None
+        if conn is None:
+            conn = conns[parts.netloc] = http.client.HTTPSConnection(parts.netloc, timeout=timeout)
+        try:
+            conn.request("GET", path, headers={**headers, "Accept-Encoding": "identity"})
+            resp = conn.getresponse()
+            body = resp.read()
+        except (http.client.HTTPException, OSError):
+            conn.close()
+            conns.pop(parts.netloc, None)
+            if fresh or attempt:
+                return None  # (the usual way will say what is wrong)
+            continue  # (the server closed an idle connection: once more on a new one)
+        if resp.will_close:
+            conn.close()
+            conns.pop(parts.netloc, None)
+        if 300 <= resp.status < 400:
+            return None
+        if resp.status >= 400:
+            raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+        return body
+    return None
 
 
 def _release_of(d: dict) -> Release:
@@ -3173,13 +3230,55 @@ def _lb_posters_for(ids: list[str], platform: str = "") -> list[str]:
     return []
 
 
+PREFER_SGDB = False  # True: a SteamGridDB poster is looked for before LaunchBox's (slower, and its look); False: LaunchBox's from the local database shows at once and SteamGridDB's replaces it when it has one
+_ID_MEMO: dict[tuple, str] = {}
+
+
+def local_lb_id(rc: Recomp, platform: str | None = None) -> str:
+    """The LaunchBox id of the game a project plays, from the catalog's own id or the local database ('' when neither knows it): the full
+    title, then without its subtitle. No page is read. A game found only by its title is not taken on another of the consoles whose boxes
+    differ (see _LB_STRICT). Remembered until the database is replaced."""
+    if rc.launchbox_id:
+        return rc.launchbox_id
+    from . import lbdump  # noqa: PLC0415  (late: lbdump imports this module when it builds covers)
+    if not lbdump.available():
+        return ""
+    platform = lb_platform(rc.system) if platform is None else platform
+    memo = (lbdump.generation(), rc.game, platform)
+    if memo in _ID_MEMO:
+        return _ID_MEMO[memo]
+    found = ""
+    for title in _title_fallbacks(rc.game) or [rc.game]:
+        gid = lbdump.best(title, platform)
+        if gid and platform in _LB_STRICT:
+            have = (lbdump.entry(gid) or {}).get("platform", "")
+            if have and _squash(have) != _squash(platform):
+                gid = ""
+        if gid:
+            found = gid
+            break
+    if len(_ID_MEMO) > 4096:
+        _ID_MEMO.clear()
+    _ID_MEMO[memo] = found
+    return found
+
+
+def _local_covers(rc: Recomp, platform: str) -> list[str]:
+    """Box art from the local LaunchBox database (no page read at all); [] when it has none or does not know the game."""
+    from . import lbdump  # noqa: PLC0415
+    gid = local_lb_id(rc, platform)
+    return (lbdump.covers(gid) or []) if gid else []
+
+
 def launchbox_covers(rc: Recomp) -> list[str]:
     """Poster candidates for the game from the LaunchBox Games Database, best first, by scraping its public pages:
     search (title and console checked), then each likely game's images page, then its details page. Best effort: when
     the site's layout changes this finds nothing and the grid shows a plain placeholder instead."""
+    platform = lb_platform(rc.system)
+    if local := _local_covers(rc, platform):  # the local database lists its pictures: no page, no search
+        return local
     if rc.launchbox_id:
         return _lb_posters_for([rc.launchbox_id])  # (an entry that was picked, or matched, is trusted)
-    platform = lb_platform(rc.system)
     for title in _title_fallbacks(rc.game):
         for q in ([f"{title} {platform}"] if platform else []) + _search_queries(title):  # (the console in the words first: the entry on it comes up top)
             try:
@@ -3232,9 +3331,14 @@ def launchbox_overview(rc: Recomp, store: Store | None = None, force: bool = Fal
     """The LaunchBox Games Database Overview of the game a project plays, or '' when it has none (an engine remake of a
     game nobody listed, say). Found the way covers are: the catalog's id, else a search checked for title and console.
     Cached for a week, a miss too."""
+    from . import lbdump  # noqa: PLC0415
     key = f"lbov2:{rc.id}"
-    if store and not force and (hit := store.cache_get(key, OVERVIEW_TTL)) is not None:
+    if store and not force and (hit := store.cache_get(key, OVERVIEW_TTL)) is not None and not (not str(hit) and lbdump.available()):  # (an empty answer from before the local database is asked again: it is instant now)
         return str(hit)
+    if (gid := local_lb_id(rc)) and (entry := lbdump.entry(gid)) and (local := (entry.get("overview") or "").strip()):  # the local database has it: no page
+        if store:
+            store.cache_put(key, local)
+        return local
 
     def read(ids: list[str]) -> str:
         for gid in ids[:3]:
@@ -3388,7 +3492,27 @@ def cover_settled(rc: Recomp, sgdb_key: str = "") -> bool:
     return cached_cover(rc) is not None and (not sgdb_key or source in ("steamgriddb", "steamgriddb-miss", CUSTOM_SRC))
 
 
-def fetch_cover(rc: Recomp, token: str = "", retry: bool = False, sgdb_key: str = "") -> Path | None:
+def _store_cover(rc: Recomp, source: str, data: bytes) -> Path:
+    """Keep `data` as the project's poster (`source` is noted beside it). The window reads this folder while it is being written (a cover is
+    looked for every time its card is drawn), so the new picture is written whole under another name and swapped in, never seen
+    half-written, and an older one in another format is cleared only after."""
+    dest = art_dir() / f"{rc.id}{_ext_of(data)}"
+    tmp = dest.with_name(dest.name + ".part")
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    invalidate_art_index()
+    for f in art_dir().glob(f"{rc.id}.*"):
+        if f != dest and f.suffix.lower() != ".src":  # (the .src note is rewritten just below)
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:  # (Windows: the window has that old picture open this moment; it goes next time)
+                pass
+    _src_file(rc).write_text(source)
+    invalidate_art_index()
+    return dest
+
+
+def fetch_cover(rc: Recomp, token: str = "", retry: bool = False, sgdb_key: str = "", on_first: Callable[[Path], None] | None = None) -> Path | None:
     """The cached poster, or find and cache one. Tries, in order: SteamGridDB (with the person's key), LaunchBox's poster
     (else front box art), the catalog's own address, a file in the repo. A portrait picture always beats a landscape one.
     With a key and an older non-SteamGridDB poster cached, only SteamGridDB is tried, to upgrade it. Returns None when
@@ -3405,6 +3529,13 @@ def fetch_cover(rc: Recomp, token: str = "", retry: bool = False, sgdb_key: str 
                 return None
         except OSError:
             return None
+    if sgdb_key and not old and not PREFER_SGDB:  # LaunchBox's poster from the local database first: it is there at once (`on_first` hears of it), then SteamGridDB's, if it has one, replaces it
+        for url in _local_covers(rc, lb_platform(rc.system))[:3]:
+            if data := _image(url):
+                first = _store_cover(rc, "other", data)
+                if on_first is not None:
+                    on_first(first)
+                return fetch_cover(rc, token, retry, sgdb_key)
     sources: list[tuple[str, Callable[[], list[str]]]] = []
     if sgdb_key:
         sources.append(("steamgriddb", lambda: sgdb_posters(rc, sgdb_key)))
@@ -3439,22 +3570,7 @@ def fetch_cover(rc: Recomp, token: str = "", retry: bool = False, sgdb_key: str 
         return old
     chosen = chosen or spare
     if chosen:
-        dest = art_dir() / f"{rc.id}{_ext_of(chosen[1])}"
-        # The window reads this folder while it is being written (a cover is looked for every time its card is drawn), so the new picture is
-        # written whole under another name and swapped in, never seen half-written, and an older one in another format is cleared only after.
-        tmp = dest.with_name(dest.name + ".part")
-        tmp.write_bytes(chosen[1])
-        tmp.replace(dest)
-        invalidate_art_index()
-        for f in art_dir().glob(f"{rc.id}.*"):
-            if f != dest and f.suffix.lower() != ".src":  # (the .src note is rewritten just below)
-                try:
-                    f.unlink(missing_ok=True)
-                except OSError:  # (Windows: the window has that old picture open this moment; it goes next time)
-                    pass
-        _src_file(rc).write_text(chosen[0])
-        invalidate_art_index()
-        return dest
+        return _store_cover(rc, chosen[0], chosen[1])
     miss.write_text(rc.game, encoding="utf-8")
     if sgdb_key:
         _src_file(rc).write_text("steamgriddb-miss")

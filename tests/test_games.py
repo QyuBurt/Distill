@@ -314,6 +314,28 @@ class FolderTests(unittest.TestCase):
         self.assertEqual([g.title for g in self.store.games()], ["One"])
         self.assertEqual(self.store.library_roots(), ["/a"])
 
+    def test_a_folders_breakdown_counts_games_by_platform_and_leaves_out_hidden_and_other_folders(self):
+        self.store.sync([entry("/a/One.sfc"), entry("/a/Two.sfc"), entry("/a/Three.gba", system="Game Boy Advance", size=500),
+                         entry("/a/Four.nup", system="Switch 2", size=4000), entry("/a/Five.nsp", system="Switch", size=3000)], "/a")
+        self.store.sync([entry("/b/Six.sfc")], "/b")
+        by_name = {g.title: g for g in self.store.games()}
+        self.assertEqual(self.store.root_breakdown()["/a"], [("SNES", 2, 2048), ("Game Boy Advance", 1, 500), ("Switch", 1, 3000), ("Switch 2", 1, 4000)])
+        self.assertEqual(self.store.root_breakdown()["/b"], [("SNES", 1, 1024)])
+        self.store.set_system_many([by_name["Three"].id], "Switch 2")  # the platform the player chose counts, not the one the scan found
+        self.store.hide([by_name["One"].id])  # a game taken out of the library is not counted
+        self.assertEqual([(s, n) for s, n, _b in self.store.root_breakdown()["/a"]], [("Switch 2", 2), ("SNES", 1), ("Switch", 1)])
+        self.assertEqual(self.store.root_breakdown().get("/nowhere", []), [])
+
+    def test_a_sources_breakdown_counts_its_games_by_platform_and_keeps_folders_out(self):
+        from distill import romm
+        remote = [romm.RemoteEntry("1", "Alpha", "SNES", "/r/Alpha.sfc", size=10), romm.RemoteEntry("2", "Beta", "SNES", "/r/Beta.sfc", size=20),
+                  romm.RemoteEntry("3", "Gamma", "Switch 2", "/r/Gamma.nup", size=30)]
+        self.store.sync_remote(remote, "romm:host:80", "src1")
+        self.store.sync([entry("/a/One.sfc")], "/a")
+        self.assertEqual(self.store.source_breakdown(), {"src1": [("SNES", 2, 30), ("Switch 2", 1, 30)]})
+        self.assertNotIn("src1", self.store.root_breakdown().get("/a", []))
+        self.assertEqual(self.store.root_breakdown()["/a"], [("SNES", 1, 1024)])
+
 
 class LaunchAndTimeTests(unittest.TestCase):
     def setUp(self):

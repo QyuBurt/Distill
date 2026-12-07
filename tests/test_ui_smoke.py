@@ -4226,6 +4226,53 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.addCleanup(empty.close)
         self.assertEqual(empty.items, [])
 
+    def test_a_folder_card_shows_its_game_count_and_opens_a_platform_breakdown(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from PySide6.QtWidgets import QFrame, QLabel
+
+        from distill import games as gm
+        from distill.ui.games_dialog import LibrariesDialog
+        from distill.ui.games_folder_dialog import FolderBreakdownDialog
+
+        td = tempfile.TemporaryDirectory(prefix="distill_folder_card_")
+        self.addCleanup(td.cleanup)
+        folder = Path(td.name) / "Games"
+        folder.mkdir()
+        store = gm.GameStore(Path(td.name) / "games.db")
+        store.add_library_root(str(folder))
+        store.sync([SimpleNamespace(name=n, system=s, kind=k, region="", size=100, modified=1.0, folder="", path=str(folder / n))
+                    for n, s, k in (("A.sfc", "SNES", "SFC"), ("B.sfc", "SNES", "SFC"), ("C.nup", "Switch 2", "NUP"), ("D.nsp", "Switch", "NSP"))], str(folder))
+        win = self.make_window()
+        self.addCleanup(win.close)
+        libs = LibrariesDialog(win, store)
+        self.addCleanup(libs.close)
+        card = libs.findChild(QFrame, "libRow")
+        self.assertIsNotNone(card)
+        self.assertEqual(sorted(w.text() for w in card.findChildren(QLabel) if w.text() in ("4", "games", "FOLDER", "Ready")), ["4", "FOLDER", "Ready", "games"])
+        chips = {w.text(): w for w in card.findChildren(QLabel) if w.text() in ("FOLDER", "Ready")}
+        self.assertEqual((chips["FOLDER"].height() or 22, chips["Ready"].height() or 22), (22, 22))  # one height for both chips
+        self.assertGreaterEqual((chips["FOLDER"].minimumWidth(), chips["Ready"].minimumWidth()), (84, 104))  # and a width they never go under
+        opened = []
+        with mock.patch.object(FolderBreakdownDialog, "exec", lambda self: opened.append(self)):
+            card.clicked.emit()
+        (dlg,) = opened
+        self.addCleanup(dlg.close)
+        self.assertEqual([(r[0], r[1]) for r in dlg.rows], [("SNES", 2), ("Switch", 1), ("Switch 2", 1)])
+        self.assertEqual(len(dlg.lines), 3)
+        empty = FolderBreakdownDialog(win, str(folder), [], found=False)
+        self.addCleanup(empty.close)
+        self.assertIn("folder not found", empty.summary.text())
+        self.assertEqual([w.text() for w in card.findChildren(QLabel) if "SNES" in w.text()], [])  # the platforms are in the breakdown, not on the card
+        about_source = FolderBreakdownDialog(win, "Reidia Media", [("SNES", 5, 0), ("Switch 2", 2, 0)], True, title="Source contents", icon="gamepad",
+                                             note="https://romm.example")
+        self.addCleanup(about_source.close)
+        self.assertEqual((about_source.note.text(), len(about_source.lines)), ("https://romm.example", 2))
+        self.assertIn("7 games", about_source.summary.text())
+        self.assertNotIn("B", about_source.summary.text().split("·")[-1])  # no size: those games are not on this computer
+
     def test_sources_are_added_changed_and_removed_in_the_libraries_window(self):
         import tempfile
         from pathlib import Path

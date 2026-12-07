@@ -802,7 +802,7 @@ MATCH_MODES = ("Same name", "Same title, ignoring region / version tags", "Same 
 OTHER_GAME_EXTENSIONS = frozenset({
     ".gba", ".gbc", ".gb", ".nes", ".fds", ".sfc", ".smc", ".n64", ".z64", ".v64", ".nds", ".dsi", ".3ds", ".cia",
     ".gen", ".md", ".smd", ".sms", ".gg", ".pce", ".a26", ".a78", ".lnx", ".ws", ".wsc", ".ngp", ".ngc", ".vb",
-    ".xci", ".nsp", ".wad", ".dol", ".elf", ".exe", ".zip", ".7z", ".rar"})
+    ".xci", ".nsp", ".xcz", ".nsz", ".nup", ".wad", ".dol", ".elf", ".exe", ".zip", ".7z", ".rar"})
 
 
 def _duplicate_candidates(root: Path, recursive: bool, stop: threading.Event, other: bool) -> list[Path]:

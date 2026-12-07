@@ -38,6 +38,11 @@ class ArtQueue:
         with self._lock:
             return self._running
 
+    def set_workers(self, n: int) -> None:
+        """Allow `n` threads from now on (more start as items are added; none are stopped)."""
+        with self._lock:
+            self._workers = max(1, n)
+
     def add(self, item: Any, *args: Any) -> None:
         dropped: list[Any] = []
         with self._lock:

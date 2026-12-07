@@ -22,12 +22,14 @@ EXT_SYSTEMS = {
     ".gen": "Mega Drive", ".md": "Mega Drive", ".smd": "Mega Drive", ".sms": "Master System", ".gg": "Game Gear",
     ".pce": "PC Engine", ".a26": "Atari 2600", ".a78": "Atari 7800", ".lnx": "Atari Lynx", ".ws": "WonderSwan",
     ".wsc": "WonderSwan", ".ngp": "Neo Geo Pocket", ".ngc": "Neo Geo Pocket", ".vb": "Virtual Boy",
-    ".xci": "Switch", ".nsp": "Switch", ".wad": "Wii", ".cso": "PSP", ".zso": "PSP", ".pbp": "PSP",
+    ".xci": "Switch", ".nsp": "Switch", ".xcz": "Switch", ".nsz": "Switch", ".wad": "Wii", ".cso": "PSP", ".zso": "PSP", ".pbp": "PSP",
     ".gdi": "Dreamcast", ".wbfs": "Wii", ".gcm": "GameCube",
 }
 
 # Folder names people use for each system, compared after lower-casing and dropping punctuation.
 _HINT_NAMES = {
+    "Switch": ("switch", "nintendo switch", "nsw"),
+    "Switch 2": ("switch 2", "switch2", "nintendo switch 2", "ns2", "nsw2"),
     "PlayStation": ("ps1", "psx", "ps one", "psone", "playstation", "playstation 1", "sony playstation"),
     "PlayStation 2": ("ps2", "playstation 2", "sony playstation 2"),
     "PlayStation 3": ("ps3", "playstation 3", "sony playstation 3"),
@@ -241,6 +243,8 @@ def detect_system(path: Path, root: Path | None = None) -> str:
     ext = path.suffix.lower()
     if system := EXT_SYSTEMS.get(ext):
         return system
+    if ext == ".nup":  # a NUP can hold a Switch 1 or a Switch 2 title: Switch 2, unless the folder it sits in says Switch
+        return "Switch" if folder_hint(path, root) == "Switch" else "Switch 2"
     system = ""
     if ext in (".rvz", ".wia", ".gcz"):
         system = _detect_dolphin(path)

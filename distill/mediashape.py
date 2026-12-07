@@ -39,6 +39,7 @@ _SPECS: dict[str, MediaSpec] = {
     "PC Engine": MediaSpec("cart", 0.48),  # a HuCard is a thin card
     "Nintendo DS": MediaSpec("cart", 0.32), "Nintendo 3DS": MediaSpec("cart", 0.32),  # ~33 mm card in a ~135 mm case
     "Switch": MediaSpec("cart", 0.21),  # 21 mm card in a ~104 mm case
+    "Switch 2": MediaSpec("cart", 0.21),  # the same card and case size as the Switch
 }
 
 

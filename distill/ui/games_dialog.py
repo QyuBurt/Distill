@@ -27,6 +27,7 @@ from . import icons, msgbox
 from .emu_cards import chip_css, clear_layout
 from .frameless import FramelessDialog, hairline
 from .games_edit_tabs import EmulatorTab, MediaTab, tabs_css
+from .games_folder_dialog import FolderBreakdownDialog, games_word
 from .games_widgets import ROMM_COLOUR, ElideLabel, StarRating
 from .recomp_dialog import EMPTY_NOTE, REMOVED_NOTE, CoverSearchDialog, PosterBox, _caption, _icon_button, _stack, pick_picture
 from .tabs import MediaTabs
@@ -713,6 +714,33 @@ class PlatformSetupDialog(FramelessDialog):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
+class _ClickCard(QFrame):
+    """A folder's or a source's card: clicking anywhere on it that is not one of its buttons (or pressing Enter / Space on it) says `clicked`."""
+    clicked = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self._down = False
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        self._down = event.button() == Qt.MouseButton.LeftButton
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if self._down and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        self._down = False
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit()
+            return
+        super().keyPressEvent(event)
+
+
 class LibrariesDialog(FramelessDialog):
     """The folders that hold the player's games: add one, take one off, and whether to scan them when the Games page is opened."""
 
@@ -795,38 +823,9 @@ class LibrariesDialog(FramelessDialog):
     def _fill(self) -> None:
         clear_layout(self.rows)
         roots = self.store.library_roots()
-        counts = self.store.root_counts()
-        if roots or not src.all_sources():
-            self.rows.addWidget(self._section("Folders", len(roots)))
-        if not roots:
-            self.rows.addWidget(hint("No folders yet. Add the folder that holds your games."))
+        breakdown = self.store.root_breakdown()
         for root in roots:
-            row = QFrame()
-            row.setObjectName("libRow")
-            T.bind_css(row, lambda: f"QFrame#libRow {{ background: {T.card.name()}; border: 1px solid {T.card_border.name()}; border-radius: 12px; }}")
-            lay = QHBoxLayout(row)
-            lay.setContentsMargins(14, 10, 10, 10)
-            lay.setSpacing(10)
-            text = QVBoxLayout()
-            text.setSpacing(2)
-            path = QLabel(root)
-            path.setWordWrap(True)
-            T.bind_css(path, lambda: f"color: {T.title.name()}; font-weight: 600; background: transparent;")
-            n = counts.get(root, 0)
-            bits = [f"{n} game{'s' if n != 1 else ''}"]
-            if not Path(root).is_dir():
-                bits.append("folder not found: its games stay listed until it is back")
-            elif plat := gm.folder_platform(root):
-                bits.append(f"games it can't place go on {plat}")
-            sub = QLabel("  ·  ".join(bits))
-            T.bind_css(sub, lambda: f"color: {T.fg3.name()}; background: transparent;")
-            text.addWidget(path)
-            text.addWidget(sub)
-            lay.addLayout(text, 1)
-            drop = _icon_button("trash", "Take this folder off the list", danger=True)
-            drop.clicked.connect(lambda _c=False, r=root: self._remove(r))
-            lay.addWidget(drop, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.rows.addWidget(row)
+            self.rows.addWidget(self._folder_row(root, breakdown.get(root, [])))
         have = src.all_sources()
         if have:
             self.rows.addWidget(self._section("Sources", len(have)))
@@ -834,11 +833,102 @@ class LibrariesDialog(FramelessDialog):
             for g in self.store.games():
                 if g.source:
                     made[g.source] = made.get(g.source, 0) + 1
+            by_source = self.store.source_breakdown()
             for source in have:
-                self.rows.addWidget(self._source_row(source, made.get(source.id, 0)))
+                self.rows.addWidget(self._source_row(source, made.get(source.id, 0), by_source.get(source.id, [])))
         self.rows.addWidget(self._section("Dump check", 1))
         self.rows.addWidget(self._dat_row())
         self.rows.addStretch(1)
+
+    def _folder_row(self, root: str, rows: list[tuple[str, int, int]]) -> QFrame:
+        """One game folder as a card, laid out like a source's: a tile, the folder's path with how it is doing, the platforms it holds most of,
+        how many games it has (big, on the right) and the buttons. Under a hairline: what happens to a game it can't place, and a nudge that the
+        card opens a platform-by-platform breakdown (clicking anywhere on it does)."""
+        n = sum(r[1] for r in rows)
+        found = Path(root).is_dir()
+        card = _ClickCard()
+        card.setObjectName("libRow")
+        card.setToolTip("Click to see which platforms this folder's games are on, and how many of each.")
+        card.setAccessibleName(f"{root}: {games_word(n)}")
+        T.bind_css(card, lambda: f"QFrame#libRow {{ background: {T.card.name()}; border: 1px solid {T.card_border.name()}; border-radius: 14px; }}"
+                                 f"QFrame#libRow:hover, QFrame#libRow:focus {{ border-color: {T.fg3.name()}; }}")
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(14, 12, 12, 10)
+        outer.setSpacing(8)
+        badge_text, badge_colour = (("Not found", "bad") if not found else ("No games yet", "warn") if not n else ("Ready", "ok"))
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        tile = QLabel()
+        tile.setFixedSize(42, 42)
+        tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        def style_tile() -> None:
+            c = QColor(T.accent_text)
+            tile.setStyleSheet(f"background: rgba({c.red()}, {c.green()}, {c.blue()}, 34); border-radius: 12px;")
+            tile.setPixmap(icons.pixmap("folder", c, 22))
+
+        T.bind(tile, style_tile)
+        top.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        title = ElideLabel()
+        title.set_full_text(root)
+        title.setToolTip(root)
+        T.bind_css(title, lambda: f"color: {T.title.name()}; font-weight: 700; font-size: 11pt; background: transparent;")
+        text.addLayout(self._chip_row("FOLDER", lambda: QColor(T.accent_text), badge_text, badge_colour))
+        text.addWidget(title)
+        if not found or not n:  # (what each platform holds is in the breakdown the card opens: here only what is wrong)
+            where_text = "Folder not found: its games stay listed until it is back" if not found else "Nothing found here yet: press Scan library"
+            where = ElideLabel()
+            where.set_full_text(where_text)
+            where.setToolTip(where_text)
+            T.bind_css(where, lambda: f"color: {T.fg3.name()}; background: transparent;")
+            text.addWidget(where)
+        top.addLayout(text, 1)
+
+        stat = QVBoxLayout()
+        stat.setSpacing(0)
+        number = QLabel(f"{n:,}")
+        number.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        T.bind_css(number, lambda: f"color: {T.title.name()}; font-weight: 700; font-size: 15pt; background: transparent;")
+        caption = QLabel("game" if n == 1 else "games")
+        caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        T.bind_css(caption, lambda: f"color: {T.fg3.name()}; font-size: 9pt; background: transparent;")
+        stat.addWidget(number)
+        stat.addWidget(caption)
+        holder = QWidget()
+        holder.setLayout(stat)
+        holder.setMinimumWidth(64)
+        top.addWidget(holder, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        show = _icon_button("folder-open", "Open this folder", size=(34, 32))
+        show.setEnabled(found)
+        show.clicked.connect(lambda _c=False, r=root: QDesktopServices.openUrl(QUrl.fromLocalFile(r)))
+        drop = _icon_button("trash", "Take this folder off the list", danger=True, size=(34, 32))
+        drop.clicked.connect(lambda _c=False, r=root: self._remove(r))
+        for button in (show, drop):
+            top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        outer.addLayout(top)
+
+        rule = QFrame()
+        rule.setFixedHeight(1)
+        T.bind_css(rule, lambda: f"background: {T.card_border.name()}; border: none;")
+        outer.addWidget(rule)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(10)
+        plat = gm.folder_platform(root)
+        placing = QLabel(f"Games it can't place go on {plat}" if plat else "Each game's platform is worked out from the file")
+        T.bind_css(placing, lambda: f"color: {T.fg3.name()}; font-size: 9pt; background: transparent;")
+        more = QLabel("Platform breakdown  ›")
+        T.bind_css(more, lambda: f"color: {T.fg3.name()}; font-size: 9pt; background: transparent;")
+        foot.addWidget(placing, 1)
+        foot.addWidget(more, 0)
+        outer.addLayout(foot)
+        card.clicked.connect(lambda r=root, data=rows, ok=found: FolderBreakdownDialog(self, r, data, ok).exec())
+        return card
 
     def _dat_row(self) -> QFrame:
         """The DAT folder: where the player keeps No-Intro / Redump DAT files. With it set, the Games menu can check every file against them (a badge on
@@ -915,13 +1005,15 @@ class LibrariesDialog(FramelessDialog):
             return "Ready", "ok", ""
         return "Not read yet", "fg3", ""
 
-    def _source_row(self, source: src.Source, count: int) -> QFrame:
+    def _source_row(self, source: src.Source, count: int, rows: list[tuple[str, int, int]] | None = None) -> QFrame:
         """One source as a card. Top: a tile for what kind it is, its name with the kind and how it is doing, its address, how many games it has
         brought, and the buttons (read again, move the install folder, change, take off). Under a hairline: where its games are installed, and
         a line about the last read, in red with the reason when it failed."""
-        row = QFrame()
+        row = _ClickCard()
         row.setObjectName("libRow")
-        T.bind_css(row, lambda: f"QFrame#libRow {{ background: {T.card.name()}; border: 1px solid {T.card_border.name()}; border-radius: 14px; }}")
+        row.setToolTip("Click to see which platforms this source's games are on, and how many of each.")
+        T.bind_css(row, lambda: f"QFrame#libRow {{ background: {T.card.name()}; border: 1px solid {T.card_border.name()}; border-radius: 14px; }}"
+                               f"QFrame#libRow:hover, QFrame#libRow:focus {{ border-color: {T.fg3.name()}; }}")
         outer = QVBoxLayout(row)
         outer.setContentsMargins(14, 12, 12, 10)
         outer.setSpacing(8)
@@ -945,25 +1037,17 @@ class LibrariesDialog(FramelessDialog):
 
         text = QVBoxLayout()
         text.setSpacing(3)
-        head = QHBoxLayout()
-        head.setSpacing(8)
         title = ElideLabel()
         title.set_full_text(source.name)
         T.bind_css(title, lambda: f"color: {T.title.name()}; font-weight: 700; font-size: 11pt; background: transparent;")
-        kind = QLabel(src.KINDS[source.kind].upper())
-        T.bind_css(kind, lambda: chip_css(kind_colour()))
-        badge = QLabel(badge_text)
-        T.bind_css(badge, lambda: self._badge_css(getattr(T, badge_colour)))
-        head.addWidget(title, 1)
-        head.addWidget(kind, 0)
-        head.addWidget(badge, 0)
         where_text = (linksource.summary(source.url) if source.kind == "links" else torrentsource.summary(source.url) if source.kind == "torrent"
                       else (source.url or "no address"))
         where = ElideLabel()
         where.set_full_text(where_text)
         where.setToolTip(source.url)
         T.bind_css(where, lambda: f"color: {T.fg3.name()}; background: transparent;")
-        text.addLayout(head)
+        text.addLayout(self._chip_row(src.KINDS[source.kind].upper(), kind_colour, badge_text, badge_colour))
+        text.addWidget(title)
         text.addWidget(where)
         top.addLayout(text, 1)
 
@@ -1014,12 +1098,38 @@ class LibrariesDialog(FramelessDialog):
             line = QLabel(detail)
             T.bind_css(line, lambda: f"color: {getattr(T, badge_colour).name()}; font-size: 9pt; background: transparent;")
             foot.addWidget(line, 0)
+        more = QLabel("Platform breakdown  ›")
+        T.bind_css(more, lambda: f"color: {T.fg3.name()}; font-size: 9pt; background: transparent;")
+        foot.addWidget(more, 0)
         outer.addLayout(foot)
+        row.clicked.connect(lambda s=source, data=[(a, b, 0) for a, b, _c in rows or []]: FolderBreakdownDialog(
+            self, s.name, data, True, title="Source contents", icon="gamepad" if s.kind == "romm" else "link", note=where_text,
+            empty="No games from this source are listed yet. Read it again with the refresh button on its card.").exec())
         if detail and failed:  # the reason, in full, where it can be read
             why = QLabel(detail)
             why.setWordWrap(True)
             T.bind_css(why, lambda: f"color: {T.bad.name()}; font-size: 9.5pt; background: transparent;")
             outer.addWidget(why)
+        return row
+
+    CHIP_SIZES = (84, 104)  # the width the kind chip and the status badge never go under, so every card's chips line up
+
+    def _chip_row(self, kind_text: str, kind_colour: Callable[[], QColor], badge_text: str, badge_colour: str) -> QHBoxLayout:
+        """The two chips at the top left of a card, above its title: what it is (FOLDER, ROMM) and how it is doing (Ready...). Both have one
+        height and a minimum width with the text centred, so they sit in the same place and the same size on every card."""
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        kind = QLabel(kind_text)
+        T.bind_css(kind, lambda: chip_css(kind_colour()))
+        badge = QLabel(badge_text)
+        T.bind_css(badge, lambda: self._badge_css(getattr(T, badge_colour)))
+        for chip, least in zip((kind, badge), self.CHIP_SIZES):
+            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chip.setFixedHeight(22)
+            chip.setMinimumWidth(max(least, chip.fontMetrics().horizontalAdvance(chip.text()) + 34))
+            chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            row.addWidget(chip, 0)
+        row.addStretch(1)
         return row
 
     @staticmethod
@@ -1198,7 +1308,7 @@ class LibrariesDialog(FramelessDialog):
         msgbox.information(self, f"Import from {source}", report.summary())
 
     def _remove(self, root: str) -> None:
-        n = self.store.root_counts().get(root, 0)
+        n = sum(r[1] for r in self.store.root_breakdown().get(root, []))
         answer = msgbox.question(self, "Take folder off the list", f"Take {root} off the list?\n\n{n} game{'s' if n != 1 else ''} found in it will leave your "
                                  "library. The files stay where they are, and adding the folder again brings the games back.")
         if answer != QMessageBox.StandardButton.Yes:

@@ -22,8 +22,21 @@ class DetectSystemTests(unittest.TestCase):
 
     def test_extensions(self):
         for name, system in (("a.gba", "Game Boy Advance"), ("a.sfc", "SNES"), ("a.cso", "PSP"), ("a.nsp", "Switch"),
+                             ("a.xci", "Switch"), ("a.nsz", "Switch"), ("a.xcz", "Switch"), ("a.nup", "Switch 2"),
                              ("a.gdi", "Dreamcast"), ("a.wbfs", "Wii")):
             self.assertEqual(detect_system(self.tmp / name), system)
+
+    def test_nup_is_switch_2_unless_its_folder_says_switch(self):
+        root = self.tmp
+        (root / "Switch").mkdir()
+        (root / "Switch 2").mkdir()
+        self.assertEqual(detect_system(root / "Switch 2" / "Game.nup", root), "Switch 2")
+        self.assertEqual(detect_system(root / "Switch" / "Game.nup", root), "Switch")  # a Switch 1 title packed into a NUP
+        self.assertEqual(detect_system(root / "Switch" / "Game.nsp", root), "Switch")
+        self.assertEqual(detect_system(root / "Switch 2" / "Game.nsp", root), "Switch")  # the file's own format beats the folder
+        self.assertEqual(detect_system(root / "Game.nup", root), "Switch 2")
+        for name in ("Switch", "Switch 2", "Switch2", "Nintendo Switch 2"):
+            self.assertEqual(folder_hint(root / name / "x.nup", root), "Switch 2" if "2" in name else "Switch")
 
     def test_discs_by_content(self):
         cases = {

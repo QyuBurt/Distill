@@ -735,6 +735,31 @@ class GameStore:
         with self._db() as db:
             return {r: n for r, n in db.execute("SELECT root, COUNT(*) FROM games GROUP BY root")}
 
+    def root_breakdown(self) -> dict[str, list[tuple[str, int, int]]]:
+        """What each folder holds, platform by platform: {folder: [(platform, games, bytes), ...]}, the platform with the most games first.
+        A platform is the one the player chose for a game, else the one the scan found; a game taken out of the library is not counted."""
+        sql = (f"SELECT g.root, {_SYS}, COUNT(*), COALESCE(SUM(g.size), 0) FROM games g LEFT JOIN user u ON u.id = g.id "
+               f"WHERE {_VISIBLE} GROUP BY g.root, {_SYS}")
+        out: dict[str, list[tuple[str, int, int]]] = {}
+        with self._db() as db:
+            for root, system, n, size in db.execute(sql):
+                out.setdefault(root, []).append((system or UNKNOWN, int(n), int(size)))
+        for rows in out.values():
+            rows.sort(key=lambda r: (-r[1], r[0].casefold()))
+        return out
+
+    def source_breakdown(self) -> dict[str, list[tuple[str, int, int]]]:
+        """The same for each source (RomM, web links...): {source id: [(platform, games, bytes), ...]}, the platform with the most games first."""
+        sql = (f"SELECT g.source, {_SYS}, COUNT(*), COALESCE(SUM(g.size), 0) FROM games g LEFT JOIN user u ON u.id = g.id "
+               f"WHERE {_VISIBLE} AND COALESCE(g.source, '') != '' GROUP BY g.source, {_SYS}")
+        out: dict[str, list[tuple[str, int, int]]] = {}
+        with self._db() as db:
+            for source, system, n, size in db.execute(sql):
+                out.setdefault(source, []).append((system or UNKNOWN, int(n), int(size)))
+        for rows in out.values():
+            rows.sort(key=lambda r: (-r[1], r[0].casefold()))
+        return out
+
     def library_root(self) -> str:
         roots = self.library_roots()
         return roots[0] if roots else ""
@@ -1695,7 +1720,7 @@ LB_PLATFORM_NAMES = {
     "NES": "Nintendo Entertainment System", "Famicom Disk System": "Nintendo Famicom Disk System", "SNES": "Super Nintendo Entertainment System",
     "Game Boy": "Nintendo Game Boy", "Game Boy Color": "Nintendo Game Boy Color", "Game Boy Advance": "Nintendo Game Boy Advance",
     "Nintendo 64": "Nintendo 64", "Nintendo DS": "Nintendo DS", "Nintendo 3DS": "Nintendo 3DS", "GameCube": "Nintendo GameCube",
-    "Wii": "Nintendo Wii", "Switch": "Nintendo Switch", "Virtual Boy": "Nintendo Virtual Boy", "Mega Drive": "Sega Genesis",
+    "Wii": "Nintendo Wii", "Switch": "Nintendo Switch", "Switch 2": "Nintendo Switch 2", "Virtual Boy": "Nintendo Virtual Boy", "Mega Drive": "Sega Genesis",
     "Master System": "Sega Master System", "Game Gear": "Sega Game Gear", "Sega CD": "Sega CD", "Sega Saturn": "Sega Saturn",
     "Dreamcast": "Sega Dreamcast", "PlayStation": "Sony Playstation", "PlayStation 2": "Sony Playstation 2", "PlayStation 3": "Sony Playstation 3",
     "PSP": "Sony PSP", "PC Engine": "NEC TurboGrafx-16", "PC Engine CD": "NEC TurboGrafx-CD", "Neo Geo Pocket": "SNK Neo Geo Pocket",
@@ -1923,9 +1948,13 @@ def launchbox_details(game: Game, store: rc.Store | None = None, force: bool = F
     """The LaunchBox Games Database entry for a game: found by searching its title and console, read from its page. Cached for a week,
     a miss too when the site answered. Best effort: when the page layout changes this comes back empty, and the page shows what the scan knows."""
     key = f"lbg1:{game.id}"
+    local_ok = lbdump.available()
     if store and not force and (hit := store.cache_get(key, rc.OVERVIEW_TTL)) is not None and isinstance(hit, dict):
-        return Details(**{k: str(hit.get(k, "")) for k in Details.__slots__})
-    if game.lb_id and (e := lbdump.entry(game.lb_id)) is not None:  # the local LaunchBox database knows it: no page to read
+        cached = Details(**{k: str(hit.get(k, "")) for k in Details.__slots__})
+        if not (cached.empty() and local_ok):  # (an empty answer from before the local database was there is asked again, now it is instant)
+            return cached
+    lb_id = game.lb_id or (lbdump.best(game.name, LB_PLATFORM_NAMES.get(game.system, "" if game.system == UNKNOWN else game.system)) if local_ok else "")
+    if lb_id and (e := lbdump.entry(lb_id)) is not None:  # the local LaunchBox database knows it: no page to read
         local = Details(e["overview"], e["developer"], e["publisher"], e["genres"], e["released"] or e["year"])
         if not local.empty():
             if store:

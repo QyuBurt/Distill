@@ -260,7 +260,12 @@ class GamesMixin:
         self.gm_folder_btn.setToolTip("The folders that hold your games: add more, or take one off the list.")
         self.gm_folder_btn.clicked.connect(self._gm_libraries)
         symbolize(self.gm_folder_btn, "folder-open", "Libraries: " + self.gm_folder_btn.toolTip())
-        actions.addWidget(SegmentedStrip().add_all(self.gm_folder_btn, self.gm_scan_btn))
+        self.gm_installed_btn = QPushButton("Installed...")
+        self.gm_installed_btn.setToolTip("How much room the games you installed from a source (RomM, web links...) take on this computer, with a way to uninstall one or several at once. "
+                                         "Games in your own folders are never touched.")
+        self.gm_installed_btn.clicked.connect(lambda: self._gm_uninstall_window())
+        symbolize(self.gm_installed_btn, "trash", "Installed games: " + self.gm_installed_btn.toolTip())
+        actions.addWidget(SegmentedStrip().add_all(self.gm_folder_btn, self.gm_installed_btn, self.gm_scan_btn))
         tools.addLayout(actions)
         lay.addWidget(self.gm_tools)
         self.gm_status = hint("", live=True)
@@ -650,8 +655,29 @@ class GamesMixin:
             return f"@s:{self._gm_smart}"
         return f"@c:{self._gm_collection}" if self._gm_collection else self._gm_platform
 
+    def _gm_match_library(self, retry_none: bool = False) -> None:
+        """Match the whole library to the local LaunchBox database in the background (seconds, no web): a game is then already linked, with
+        its details filled in, before it is opened or its cover is asked for. Does nothing without the local database."""
+        if getattr(self, "_gm_bulk_busy", False) or not lbdump.available():
+            return
+        self._gm_bulk_busy = True
+        q = self.ui_q
+
+        def work() -> None:
+            try:
+                n = lbm.match_all(self.gm_store.games(), self.gm_store, retry_none=retry_none)
+                if n:
+                    q.put(("games_bulk_matched", n))
+            except Exception:  # a bonus: games that were not matched are matched as they are shown
+                pass
+            finally:
+                q.put(("games_bulk_done",))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _gm_reload(self) -> None:
         """Re-read the saved library: the pills' counts, the sidebar's platforms and collections, then the grid."""
+        self._gm_match_library()
         self._gm_dumps = self.gm_store.dump_statuses()
         total, fav, played = self.gm_store.totals()
         self._gm_total_files = total  # the pills count files; the grid shows one poster per game (versions are folded together)
@@ -2269,10 +2295,19 @@ class GamesMixin:
                     self._gm_show_detail(self._gm_current)
             else:
                 self.gm_status.setText(f"Getting info... {done} of {total}")
+        elif name == "games_bulk_done":
+            self._gm_bulk_busy = False
+        elif name == "games_bulk_matched":
+            self._gm_details.clear()  # (read again, from the matched entries, as games are opened)
+            self.gm_list.viewport().update()
         elif name == "games_lbdb":
             self.gm_status.setText(ev[1])
             if ev[2]:
                 self._gm_lbdb_busy = False
+                if ev[1].startswith("LaunchBox database ready"):
+                    if getattr(self, "_rc_art_q", None) is not None:
+                        self._rc_art_q.set_workers(12)  # (the recomp posters now come off the picture servers alone)
+                    self._gm_match_library(retry_none=True)  # (games it found nothing for before may be in the new copy)
         elif name == "games_art":
             self._gm_art_pending.discard(ev[1])
             if ev[2] is not None and motion.on() and self.gm_list.isVisible():
@@ -2627,6 +2662,8 @@ class GamesMixin:
             self._gm_refetch.discard(gid)
 
             def work() -> None:
+                if lbdump.available() and lbm.needs_match(g):
+                    self._gm_match_now(g)  # (instant from the local database: the entry's own facts are used below, not a search)
                 try:
                     found = gm.launchbox_details(g, self.rc_store, force=force)
                 except Exception:
@@ -3025,23 +3062,43 @@ class GamesMixin:
             sgdb, q = self.rc_store.sgdb_key(), self.ui_q
             stop = self._gm_media_stop[key] = threading.Event()
 
-            def work() -> None:
+            # The background and the screenshots are fetched side by side (and the disc or cartridge by its own thread, above), not one after
+            # the other: the last one to finish says "done".
+            jobs = [j for j, want in (("back", not saved), ("shots", not shots or any(not p.is_file() for p in shots))) if want]
+            left, left_lock = [len(jobs)], threading.Lock()
+
+            def finished() -> None:
+                with left_lock:
+                    left[0] -= 1
+                    last = left[0] <= 0
+                if last:
+                    q.put(("games_media", key, "done", ""))
+
+            def work_back() -> None:
                 try:
-                    if not saved and not stop.is_set():
+                    if not stop.is_set():
                         back = mm.fetch_backdrop(key, title, platform, sgdb)
                         q.put(("games_media", key, "backdrop", str(back) if back else ""))
-                    if (not shots or any(not p.is_file() for p in shots)) and not stop.is_set():  # (previews arrive first, then the full-size pictures swap in)
+                except Exception:  # pictures that can't be fetched just aren't shown
+                    pass
+                finally:
+                    finished()
+
+            def work_shots() -> None:
+                try:
+                    if not stop.is_set():  # (previews arrive first, then the full-size pictures swap in)
                         def on_shots(paths) -> None:
                             q.put(("games_media", key, "shots", [str(x) for x in paths]))
 
                         on_shots(mm.fetch_screenshots(key, title, platform, on_update=on_shots))
                         q.put(("games_media", key, "shots_done", ""))
-                except Exception:  # pictures that can't be fetched just aren't shown
+                except Exception:
                     pass
                 finally:
-                    q.put(("games_media", key, "done", ""))
+                    finished()
 
-            threading.Thread(target=work, daemon=True).start()
+            for fn in (work_back if j == "back" else work_shots for j in jobs):
+                threading.Thread(target=fn, daemon=True).start()
         self._gm_load_ra(g, key)
 
     def _gm_show_media_art(self, g: gm.Game, key: str, platform: str) -> None:

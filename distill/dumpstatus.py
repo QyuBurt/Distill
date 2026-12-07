@@ -32,7 +32,7 @@ GOOD, INCOMPLETE, BAD, UNKNOWN = "good", "incomplete", "bad", "unknown"
 LABELS = {GOOD: "Good dump", INCOMPLETE: "Incomplete", BAD: "Doesn't match", UNKNOWN: "Not in the DAT"}
 SHOWN = (GOOD, INCOMPLETE, BAD)  # the ones that get a badge: 'not in the DAT' is the normal state of a hack or a homebrew game
 
-NOT_CHECKABLE = frozenset({".m3u", ".chd", ".rvz", ".wia", ".gcz", ".cso", ".zso", ".pbp", ".wbfs", ".ciso", ".nsz", ".xcz", ".wux", ".wua",
+NOT_CHECKABLE = frozenset({".m3u", ".chd", ".rvz", ".wia", ".gcz", ".cso", ".zso", ".pbp", ".wbfs", ".ciso", ".nsz", ".xcz", ".nup", ".wux", ".wua",
                            ".7z", ".rar", ".pkg", ".vpk"})  # compressed or rebuilt: the bytes a DAT hashed are gone
 SHEETS = frozenset({".cue", ".gdi"})
 _SHEET_ROM = (".cue", ".gdi", ".m3u")  # DAT entries for the sheet itself

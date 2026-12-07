@@ -169,9 +169,17 @@ def update(force: bool = False, progress: Callable[[str], None] | None = None) -
 
 
 # ---- reading it ------------------------------------------------------------------------------------------------------------
+_generation = 0  # counts the times the index was let go of (replaced or closed): what is remembered about it is only good for one
+
+
+def generation() -> int:
+    return _generation
+
+
 def close() -> None:
-    global _conn, _conn_path
+    global _conn, _conn_path, _generation
     with _lock:
+        _generation += 1
         if _conn is not None:
             with contextlib.suppress(sqlite3.Error):
                 _conn.close()
@@ -195,6 +203,9 @@ def _db() -> sqlite3.Connection | None:
             conn = sqlite3.connect(f"file:{DB_FILE.as_posix()}?mode=ro", uri=True, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("SELECT 1 FROM games LIMIT 1")
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("PRAGMA mmap_size = 268435456")  # (read-only and hit by many threads: let the OS page cache serve it)
+                conn.execute("PRAGMA cache_size = -65536")
         except sqlite3.Error:
             return None
         _conn, _conn_path = conn, str(DB_FILE)
@@ -244,8 +255,8 @@ def search(title: str, platform: str = "", limit: int = 12) -> tuple[list[str], 
         rows = db.execute(
             "SELECT id, name, platform, 0 AS rank FROM games WHERE norm = ? "
             "UNION SELECT g.id, g.name, g.platform, 0 FROM alt a JOIN games g ON g.id = a.id WHERE a.norm = ? "
-            "UNION SELECT id, name, platform, 1 FROM games WHERE norm LIKE ? ESCAPE '\\' LIMIT 400",
-            (want, want, want.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + " %")).fetchall()
+            "UNION SELECT id, name, platform, 1 FROM games WHERE norm >= ? AND norm < ? LIMIT 400",  # (a range, not LIKE: LIKE cannot use the index and read every game)
+            (want, want, want + " ", want + "!")).fetchall()
     except sqlite3.Error:
         return None
     rows = sorted(rows, key=lambda r: (r["rank"], (r["platform"] or "").casefold() != plat if plat else False, len(r["name"]), r["name"]))
@@ -306,6 +317,33 @@ def images(lb_id: str) -> dict[str, list[str]] | None:
         if found := [u for o in order for u in sides[o]]:
             out[kind] = found
     return out
+
+
+def covers(lb_id: str) -> list[str] | None:
+    """The entry's box art as addresses, best first (Box - Front, then its reconstruction, Poster, Flyer - Front; the player's region order
+    first), the same choice recomps._lb_posters makes from the web page. Fan art, spines, backs, discs, logos are left out. None when the
+    index does not know the game (so the caller reads its pages); [] when it knows it and has no box art."""
+    db = _db()
+    if db is None or _row(lb_id) is None:
+        return None
+    from . import recomps as rc  # (late: recomps imports this module)
+    try:
+        rows = db.execute("SELECT file, type, region FROM images WHERE id = ?", (str(lb_id),)).fetchall()
+    except sqlite3.Error:
+        return None
+    ranked: dict[str, tuple[int, int]] = {}
+    for r in rows:
+        kind = r["type"] or ""
+        if rc._LB_NOT_COVER.search(kind):
+            continue
+        rank = next((i for i, (_n, rx) in enumerate(rc._LB_TYPES) if rx.search(kind)), None)
+        if rank is None:
+            continue
+        key = (rank, rc._region_rank(f"({r['region'] or ''})"))
+        url = IMAGE_BASE + r["file"]
+        if url not in ranked or key < ranked[url]:
+            ranked[url] = key
+    return [u for u, _k in sorted(ranked.items(), key=lambda kv: kv[1])]
 
 
 def best(title: str, platform: str = "") -> str:
