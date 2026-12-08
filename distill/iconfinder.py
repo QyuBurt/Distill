@@ -37,6 +37,8 @@ _TAG_RE = re.compile(r"<[^>]+>")
 SGDB_API = "https://www.steamgriddb.com/api/v2"
 SOURCE_SHOWDOWN, SOURCE_SGDB = "Switch Icon Showdown", "SteamGridDB"
 SGDB_ICON_QUERY = "types=static&mimes=image/png&nsfw=false&humor=false"  # /icons takes png or .ico only: image/jpeg is a 400
+SGDB_ICON_QUERY_ICO = "types=static&mimes=image/png,image/vnd.microsoft.icon&nsfw=false&humor=false"  # for callers that can turn an .ico into a png
+ICO_MAGIC = b"\x00\x00\x01\x00"
 MIN_SGDB_SIDE = 128  # an icon smaller than this is only taken when nothing bigger exists
 
 
@@ -199,12 +201,22 @@ def _sgdb(path: str, key: str, timeout: float) -> list[dict]:
     return [d for d in out if isinstance(d, dict)] if isinstance(out, list) else []
 
 
+_EMU_TAG_RE = re.compile(r"\s*\(emulator\)\s*$", re.I)
+
+
+def _game_score(wanted: str, found: str) -> float:
+    """score(), but SteamGridDB's 'SameBoy (Emulator)' counts as 'SameBoy', and a wanted 'SameBoy (Emulator)' as 'SameBoy'."""
+    return max(score(wanted, found), score(_EMU_TAG_RE.sub("", wanted), _EMU_TAG_RE.sub("", found)))
+
+
 def _square(icon: dict) -> bool:
     w, h = icon.get("width") or 0, icon.get("height") or 0
     return bool(w and h and abs(w - h) <= max(2, 0.03 * max(w, h)))
 
 
-def _is_picture(data: bytes) -> bool:
+def _is_picture(data: bytes, allow_ico: bool = False) -> bool:
+    if allow_ico and data[:4] == ICO_MAGIC:
+        return True
     return data[:8] == b"\x89PNG\r\n\x1a\n" or data[:3] == b"\xff\xd8\xff"
 
 
@@ -240,7 +252,7 @@ def _find_showdown(names: list[str], cancel: threading.Event | None, deadline: f
 
 
 def _find_sgdb(names: list[str], key: str, cancel: threading.Event | None, deadline: float,
-               min_score: float = MIN_SCORE) -> tuple[bytes, IconHit] | None:
+               min_score: float = MIN_SCORE, allow_ico: bool = False) -> tuple[bytes, IconHit] | None:
     """SteamGridDB's icons for the first name that finds a game alike enough. Square png icons, the community's best-scored
     first, and a real size over a tiny one. A refused key or a busy server stops the search; any other failed request is
     skipped (and raised only when nothing was found)."""
@@ -269,14 +281,14 @@ def _find_sgdb(names: list[str], key: str, cancel: threading.Event | None, deadl
         if stop():
             return None
         games = call("/search/autocomplete/" + urllib.parse.quote(name, safe=""))
-        ranked = sorted(((score(name, str(g.get("name", ""))), g) for g in games if isinstance(g.get("id"), int)),
+        ranked = sorted(((_game_score(name, str(g.get("name", ""))), g) for g in games if isinstance(g.get("id"), int)),
                         key=lambda sg: (-sg[0], not sg[1].get("verified")))
         for sc, game in [r for r in ranked if r[0] >= min_score][:3]:
             if stop():
                 return None
-            icons = call(f"/icons/game/{game['id']}?{SGDB_ICON_QUERY}")
+            icons = call(f"/icons/game/{game['id']}?{SGDB_ICON_QUERY_ICO if allow_ico else SGDB_ICON_QUERY}")
             icons = [x for x in icons if isinstance(x.get("url"), str) and isinstance(x.get("id"), int)]
-            icons.sort(key=lambda x: (not _square(x), min(x.get("width") or 0, x.get("height") or 0) < MIN_SGDB_SIDE,
+            icons.sort(key=lambda x: (not _square(x), "icon" in str(x.get("mime") or ""), min(x.get("width") or 0, x.get("height") or 0) < MIN_SGDB_SIDE,
                                       -(x.get("score") or 0)))
             for icon in icons[:3]:
                 if stop():
@@ -285,7 +297,7 @@ def _find_sgdb(names: list[str], key: str, cancel: threading.Event | None, deadl
                     data = _get(icon["url"], end - time.monotonic(), "SteamGridDB")
                 except IconLookupError:
                     continue  # one bad picture: the next best
-                if _is_picture(data):
+                if _is_picture(data, allow_ico):
                     return data, IconHit(icon["id"], str(game.get("name", name)), sc, SOURCE_SGDB, icon["url"])
     if error is not None:
         raise error

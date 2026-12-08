@@ -27,7 +27,8 @@ except ImportError:  # pragma: no cover - depends on the install
 from .. import organize as org
 from .. import soundtrack_tags as tags
 from .. import soundtracks as st
-from .. import homefeed, ytartists, ytmusic
+import re
+from .. import homefeed, musicbrainz, ytartists, ytmusic
 from .perf import debounce_text
 from ..covercache import CoverCache
 from ..downloads import DownloadRunner, http_open, LinkError, RemoteFile
@@ -567,7 +568,7 @@ class SoundtrackMixin:
             self._st_game_ctx = None  # opened by hand: not for any game
         self.st_search_btn.setEnabled(True)  # a search it interrupted never reports back (its token is stale)
         self.st_empty.setVisible(False)
-        r = self._st_add_album(album)
+        r = self._st_add_album(album, artist=self._ap_artist if origin == "Artist" else None)  # from an artist's page: that artist
         self._st_show_detail(r)
         self._st_sync_back()
         self._st_autoplay = album.ident if play else None
@@ -575,6 +576,19 @@ class SoundtrackMixin:
         if not r.listing:  # (a YouTube Music release lists its own tracks as it opens)
             threading.Thread(target=self._st_list_worker, args=(token, 0, [album], album.title, self.st_quality.currentData()),
                              daemon=True).start()
+
+    def _st_link_artist(self, view: AlbumView, album: st.Album, artist=None) -> None:
+        """Put the album's artist under its title as a link to their page: the artist it was opened from, else the one its detail line names."""
+        if album.provider != "ytmusic" or album.ident.startswith(ytmusic.SONG):
+            return
+        name = artist.name if artist is not None else ""
+        if not name:
+            names = [n for n in musicbrainz.artists_in(album.detail) if not re.fullmatch(r"\d{4}", n)]
+            name = names[0].split(",")[0].strip() if names else ""
+        if not name:
+            return
+        view.set_artist(name.removesuffix(" - Topic"))
+        view.artistClicked.connect(lambda a=artist, n=name: self._st_open_artist(a) if a is not None else self._rs_open_artist_named(n))
 
     def _st_origin_tab(self) -> str:
         """The tab being looked at now, unless it is the Search tab itself (then there is nothing to go back to)."""
@@ -1719,7 +1733,7 @@ class SoundtrackMixin:
         return files
 
     # ---- results --------------------------------------------------------------------------------
-    def _st_add_album(self, album: st.Album) -> SoundRow:
+    def _st_add_album(self, album: st.Album, artist=None) -> SoundRow:
         r = SoundRow(album, self._st_query)
         stream_only = album.ident.startswith(ytmusic.SONG)  # a single song is played, not saved (a release can be, from a source that has it)
         view = AlbumView(AUDIO_OK, can_save=not stream_only)
@@ -1728,6 +1742,7 @@ class SoundtrackMixin:
         r.view = view
         view.set_info(album.title, album.detail, "", meta_source(album.provider))
         view.set_source(album.provider)
+        self._st_link_artist(view, album, artist)
         view.playAlbum.connect(lambda rr=r: self._st_play_album(rr))
         view.saveAlbum.connect(lambda rr=r: self._st_save([(rr, list(rr.files))]))
         view.playTrack.connect(lambda i, rr=r: self._st_play_track(rr, i))

@@ -17,11 +17,11 @@ from .theme import T
 
 
 GROUP_COLOURS = {"Sony": "#4d9bff", "Nintendo": "#8a7cf5", "Microsoft": "#5fd4a0", "Sega": "#3f74e8", "Arcade": "#b585f4", "Frontend": "#f2f4f8", "Atari": "#f5a742",
-                 "PC": "#22c1dc", "Mobile": "#ee6fb5"}
+                 "PC": "#22c1dc"}
 
 
 GROUP_LOGOS = {"Sony": "playstation", "Nintendo": "gamecube", "Microsoft": "xbox", "Sega": "dreamcast", "Atari": "atari",
-               "Arcade": "multi", "PC": "pc", "Mobile": "mobile", "Frontend": "retroarch"}  # group -> bundled mark
+               "Arcade": "multi", "PC": "pc", "Frontend": "retroarch"}  # group -> bundled mark
 
 
 def group_colour(group: str) -> QColor:

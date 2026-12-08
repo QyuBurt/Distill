@@ -1155,6 +1155,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._page_row.setStretch(2, 1 if capped else 0)
         sound = key == "sound"
         fill = key in FILL_PAGES  # these hold a list or grid that scrolls by itself and should fill the window (not leave the window's own scrollbar to do it)
+        self._scroll_refit.set_fit_to_window(key in ("convert", "dl"))  # All Tools and Files & Torrents: no scrollbar until the window is too short for them
         self._inner_lay.setStretch(0, 1 if fill else 0)  # the page takes the whole height, or stays as tall as its content
         self._inner_lay.setStretch(self._inner_lay.count() - 1, 0 if fill else 1)
         T.flush(self.pages[key])  # a page that waited out a theme change takes the new look before it slides in

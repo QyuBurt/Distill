@@ -2932,13 +2932,36 @@ class ScrollRefit(QObject):
         super().__init__(area)
         self._area = area
         self._pending = False
+        self.fit_to_window = False  # a page that only scrolls when the window is too short for what it truly needs
         area.widget().installEventFilter(self)
+        area.viewport().installEventFilter(self)
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        if event.type() == QEvent.Type.LayoutRequest and not self._pending:
+        kind = event.type()
+        if (kind == QEvent.Type.LayoutRequest or (kind == QEvent.Type.Resize and obj is self._area.viewport())) and not self._pending:
             self._pending = True
             QTimer.singleShot(0, self.refit)
         return False
+
+    def set_fit_to_window(self, on: bool) -> None:
+        self.fit_to_window = on
+        self._apply_fit()
+        QTimer.singleShot(0, self.refit)
+
+    def _apply_fit(self) -> None:
+        """With `fit_to_window`: while the page's real minimum fits the window it is made exactly the window's height (so a list on it
+        fills the room) and has no scrollbar; once the window is too short the page keeps its minimum and scrolls."""
+        area, widget = self._area, self._area.widget()
+        if widget is None:
+            return
+        if not self.fit_to_window:
+            if widget.maximumHeight() != 16777215:
+                widget.setMaximumHeight(16777215)
+            return
+        room = area.viewport().height()
+        fits = widget.minimumSizeHint().height() <= room
+        widget.setMaximumHeight(room if fits else 16777215)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if fits else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
     def refit(self) -> None:
         self._pending = False
@@ -2946,6 +2969,7 @@ class ScrollRefit(QObject):
             widget = self._area.widget()
             if widget is None:
                 return
+            self._apply_fit()
             need = max(self._area.viewport().height(), widget.minimumSizeHint().height())
             if abs(widget.height() - need) > 1:
                 widget.resize(widget.width(), 1)  # (the area's own handling of that resize sets it right, and the scrollbar with it)

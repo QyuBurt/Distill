@@ -535,6 +535,7 @@ class AlbumView(QWidget):
     favouriteToggled = Signal(int)
     moreMenu = Signal(object)  # the more button, for the owner to pop a menu from
     libraryToggled = Signal()
+    artistClicked = Signal()  # the artist's name under the title was pressed
 
     def __init__(self, can_play: bool, first_shown: int = FIRST_SHOWN, *, can_save: bool = True):
         super().__init__()
@@ -561,6 +562,15 @@ class AlbumView(QWidget):
         self.title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         T.bind_css(self.title, lambda: f"color: {T.title.name()}; font-size: 15pt; font-weight: 700;")
         ll.addWidget(self.title)
+        self.artist = QPushButton("")  # who made it: a link to their page (hidden when the album has no artist to go to)
+        self.artist.setFlat(True)
+        self.artist.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.artist.setToolTip("Open this artist's page")
+        T.bind_css(self.artist, lambda: f"QPushButton {{ color: {T.accent_text.name()}; font-weight: 600; border: none; background: transparent; padding: 0 4px; }} "
+                                        f"QPushButton:hover {{ text-decoration: underline; }}")
+        self.artist.clicked.connect(self.artistClicked)
+        self.artist.hide()
+        ll.addWidget(self.artist, 0, Qt.AlignmentFlag.AlignHCenter)
         self.subtitle = QLabel("")
         self.subtitle.setWordWrap(True)
         self.subtitle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
@@ -683,6 +693,11 @@ class AlbumView(QWidget):
         self.meta.setVisible(bool(meta))
         self.source.setText(source)
         self.source.setVisible(bool(source))
+
+    def set_artist(self, name: str) -> None:
+        """Show the artist's name as a link under the title ('' hides it)."""
+        self.artist.setText(name.replace("&", "&&"))
+        self.artist.setVisible(bool(name))
 
     def set_source(self, provider: str) -> None:
         """Credit the album's source with a clickable chip under its details (none for files on this computer: those keep the plain label)."""

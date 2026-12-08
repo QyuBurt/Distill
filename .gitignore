@@ -48,3 +48,7 @@ keys/
 zip_project.bat
 
 distill-project-20261207-1015.zip
+
+devtools/emulator_audit_report.md
+
+devtools/emulator_audit.py

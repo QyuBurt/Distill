@@ -7,7 +7,7 @@ import html
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QProgressBar, QPushButton,
@@ -18,7 +18,7 @@ from .. import emulators as em
 from .. import recomps as rc
 from . import flight, icons, motion, msgbox
 from .perf import debounce_text
-from .emu_images import normalize_icons
+from .emu_images import normalize_icons, square_png
 from .emu_cards import (
     caps_label, CardGrid, Callout, chip_css, clear_layout, break_path, EmulatorCard, EmulatorTile, FactList, ForkRow, group_chip, group_colour, LogoTile,
     pill_css, section_header, segment_css, SourceChip, StatTile, tint, TwoColumn,
@@ -274,15 +274,24 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.emd_unfork = QPushButton("Remove fork")
         self.emd_unfork.setToolTip("Take this fork off the list. An installed copy has to be uninstalled first.")
         self.emd_unfork.clicked.connect(self._em_remove_fork)
+        self.emd_logo_btn = QPushButton("Edit")  # the logo is found automatically; this is for putting a better one in its place
+        logo_menu = QMenu(self.emd_logo_btn)
+        logo_menu.addAction("Choose a picture...", self._em_choose_logo)
+        self.emd_logo_reset = logo_menu.addAction("Look for the automatic logo again", self._em_reset_logo)
+        self.emd_logo_btn.setMenu(logo_menu)
+        self.emd_logo_btn.setMinimumHeight(40)
         danger = (f"QPushButton:hover {{ background: {T.btn_danger[0].name()}; border-color: {T.btn_danger[1].name()}; color: {T.bad.name()}; }}")
         for w in (self.emd_launch, self.emd_folder, self.emd_locate, self.emd_remove, self.emd_unfork):
             w.setMinimumHeight(40)
         symbolize(self.emd_launch, "play", "Launch")
+        symbolize(self.emd_logo_btn, "edit", "Edit the logo. The logo is found automatically: choose a picture of your own instead, or look for the automatic one again.")
+        self.emd_logo_btn.setStyleSheet("QPushButton { padding: 0; } QPushButton::menu-indicator { image: none; width: 0px; }")
         symbolize(self.emd_folder, "folder-open", "Open folder")
         for w in (self.emd_remove, self.emd_unfork):
             w.setStyleSheet(danger)  # only the hover is red: the destructive buttons sit apart and stay quiet until pointed at
         row.addWidget(self.emd_main)
         row.addWidget(SegmentedStrip().add_all(self.emd_launch, self.emd_folder, self.emd_locate))  # one joined control; the ends round themselves
+        row.addWidget(self.emd_logo_btn)
         row.addStretch(1)
         row.addWidget(self.emd_remove)
         row.addWidget(self.emd_unfork)
@@ -847,6 +856,42 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         on = self.emd_notes_toggle.isChecked()
         self.emd_notes_toggle.setText("Hide release notes" if on else "Show release notes")
         self.emd_notes_toggle.setIcon(icons.icon("chevron-down" if on else "chevron-right", T.fg3, icons.CHEVRON_PX))
+
+    def _em_logo_owner(self) -> em.Emulator | None:
+        """The emulator whose logo the open page shows (a fork shows its emulator's)."""
+        e = self._em_by_id.get(self._em_current)
+        return None if e is None else (self._em_by_id.get(e.parent, e) if e.parent else e)
+
+    def _em_choose_logo(self) -> None:
+        src = self._em_logo_owner()
+        if src is None:
+            return
+        start = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+        path, _ = QFileDialog.getOpenFileName(self, f"Choose a logo for {src.name}", start, "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.ico)")
+        if not path:
+            return
+        image = square_png(Path(path))  # fitted into one square so it sits like the others
+        data = QByteArray()
+        buf = QBuffer(data)
+        if image is None or not buf.open(QIODevice.OpenModeFlag.WriteOnly) or not image.save(buf, "PNG") or not em.set_custom_logo(src, bytes(data)):
+            self.emd_msg.setText("That file couldn't be used as a logo. Try a PNG, JPEG, WebP or GIF picture.")
+            return
+        self.ui_q.put(("emu_logo", src.id, str(em.logo_file(src))))
+        self.emd_msg.setText(f"{src.name}'s logo is now your picture.")
+
+    def _em_reset_logo(self) -> None:
+        src = self._em_logo_owner()
+        if src is None:
+            return
+        em.clear_custom_logo(src)
+        from ..iconfinder import sgdb_key
+        key = sgdb_key()
+
+        def work() -> None:
+            path = em.fetch_logo_best(src, key)
+            self.ui_q.put(("emu_logo", src.id, str(path) if path is not None else ""))
+        threading.Thread(target=work, daemon=True).start()
+        self.emd_msg.setText("Looking for the automatic logo...")
 
     def _em_detail_logo(self, e: em.Emulator) -> None:
         """The picture on the page: the cached one when there is one (a fork uses its emulator's), else two letters."""

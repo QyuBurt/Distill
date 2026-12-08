@@ -188,62 +188,6 @@ class ReleaseSourceTests(Isolated):
             rels = em.fetch_releases(e, self.store)
         self.assertEqual([r.tag for r in rels], ["v0.2"])
 
-    BS_YAML = """PackageIdentifier: BlueStack.BlueStacks
-PackageVersion: {ver}
-InstallerType: exe
-ReleaseDate: 2025-11-25
-Installers:
-- Architecture: x64
-  InstallerUrl: https://ak-build.bluestacks.com/public/app-player/windows/nxt/{ver}/abc/FullInstaller/x64/BlueStacksFullInstaller_{ver}_amd64_native.exe
-  InstallerSha256: 5AD80B2B1D63095D593D81F364247CBD14B2B1ACD266218B62303388375E5DA7
-ManifestType: installer
-"""
-
-    def bluestacks(self):
-        return next(e for e in em.load_catalog([em.bundled_manifest()], "windows") if e.id == "bluestacks")
-
-    def test_bluestacks_reads_its_newest_installer_from_the_winget_manifests(self):
-        e = self.bluestacks()
-        listing = json.dumps([{"name": n, "type": "dir"} for n in ("4.280.1.1002", "5.22.9.1001", "5.22.166.1003", "5.9.0.1062")]
-                             + [{"name": "README.md", "type": "file"}, {"name": "notaversion", "type": "dir"}]).encode()
-        asked = []
-
-        def get(url, token="", accept="", timeout=20):
-            asked.append(url)
-            return listing if "api.github.com" in url else self.BS_YAML.format(ver=url.split("/")[-2]).encode()
-        with mock.patch.object(rc, "_get", get):
-            rels = em.fetch_releases(e, self.store, force=True)
-        self.assertEqual([r.tag for r in rels], ["5.22.166.1003"])  # numeric order: 5.22 beats 5.9 and 4.x
-        a = rels[0].assets[0]
-        self.assertEqual(a["name"], "BlueStacksInstaller_5.22.166.1003_windows-x64.exe")
-        self.assertEqual(a["digest"], "sha256:5ad80b2b1d63095d593d81f364247cbd14b2b1acd266218b62303388375e5da7")
-        self.assertEqual(rels[0].published, "2025-11-25")
-        self.assertEqual(len(asked), 2)  # the listing, then the one installer file
-        picked = em.choose(e, rels, "stable", "windows", "x64")
-        self.assertEqual(picked[1]["url"], a["url"])  # the usual asset picking takes it
-        self.assertIsNone(em.choose(e, rels, "stable", "linux", "x64"))  # and only on Windows
-
-    def test_bluestacks_skips_a_version_folder_with_no_installer_yet(self):
-        e = self.bluestacks()
-        listing = json.dumps([{"name": "5.22.200.1001", "type": "dir"}, {"name": "5.22.166.1003", "type": "dir"}]).encode()
-
-        def get(url, token="", accept="", timeout=20):
-            if "api.github.com" in url:
-                return listing
-            if "5.22.200.1001" in url:
-                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
-            return self.BS_YAML.format(ver="5.22.166.1003").encode()
-        with mock.patch.object(rc, "_get", get):
-            self.assertEqual(em.fetch_releases(e, self.store, force=True)[0].tag, "5.22.166.1003")
-
-    def test_bluestacks_downloads_only_from_its_own_servers(self):
-        e = self.bluestacks()
-        self.assertEqual(em.download_hosts(e), frozenset({"ak-build.bluestacks.com", "cdn3.bluestacks.com"}))
-        inst = em.EmulatorInstaller(self.store)
-        inst.check_asset(e, {"url": "https://ak-build.bluestacks.com/public/x.exe"})
-        with self.assertRaises(rc.RecompError):
-            inst.check_asset(e, {"url": "https://evil.example/BlueStacksInstaller.exe"})
-
     def test_a_site_that_is_down_falls_back_to_the_last_listing(self):
         e = emu(id="eden", source="forgejo", host="git.example.org", repo="eden/eden")
         good = json.dumps([{"tag_name": "v1", "assets": []}]).encode()
@@ -886,7 +830,7 @@ class LogoTests(Isolated):
             return self.PNG, object()
         path = em.fetch_logo_best(e, "KEY", lambda u: self.fail("the owner picture must not be fetched"), finder)
         self.assertEqual(path.read_bytes(), self.PNG)
-        self.assertEqual(seen["names"], ["Some Emu"])
+        self.assertEqual(seen["names"], ["Some Emu (Emulator)", "Some Emu"])
         self.assertGreaterEqual(seen["min_score"], 0.8)
         self.assertEqual(em.logo_source(e), "steamgriddb")
         self.assertTrue(em.logo_settled(e, "KEY"))
@@ -895,7 +839,7 @@ class LogoTests(Isolated):
         e = emu(id="missemu", repo="a/b")
         path = em.fetch_logo_best(e, "KEY", lambda u: self.PNG, lambda *a, **k: None)
         self.assertTrue(path and path.read_bytes() == self.PNG)  # none is missing
-        self.assertEqual(em.logo_source(e), "steamgriddb-miss")  # and SteamGridDB is not asked again
+        self.assertEqual(em.logo_source(e), em.SGDB_MISS)  # and SteamGridDB is not asked again
         self.assertTrue(em.logo_settled(e, "KEY"))
 
     def test_miss_with_the_owner_picture_unreachable_is_tried_again(self):
@@ -931,6 +875,34 @@ class LogoTests(Isolated):
         self.assertIsNone(em.fetch_logo_best(e, "KEY", None, finder))
         self.assertEqual(em.logo_source(e), "")
         self.assertFalse(em.logo_settled(e, "KEY"))
+
+    def test_sgdb_emulator_suffix_does_not_lower_the_match(self):
+        from distill import iconfinder as f
+        self.assertEqual(f._game_score("SameBoy", "SameBoy (Emulator)"), 1.0)
+        self.assertEqual(f._game_score("SameBoy (Emulator)", "SameBoy"), 1.0)
+        self.assertLess(f._game_score("Hades", "Hades II"), 0.85)
+
+    def test_sgdb_names_try_the_emulator_suffix_first_and_old_misses_are_retried(self):
+        self.assertEqual(em.sgdb_logo_names(emu(id="sameboy", name="SameBoy", repo="a/b")), ["SameBoy (Emulator)", "SameBoy"])
+        self.assertEqual(em.sgdb_logo_names(emu(id="d", name="Dolphin Emulator", repo="a/b")), ["Dolphin Emulator"])
+        e = emu(id="oldmiss", repo="a/b")
+        em._set_logo_source(e, "steamgriddb-miss")
+        self.assertFalse(em.logo_settled(e, "KEY"))
+
+    def test_an_ico_from_steamgriddb_is_made_into_a_png(self):
+        e = emu(id="icoemu", name="Ico Emu", repo="a/b")
+        ico = b"\x00\x00\x01\x00" + b"0" * 50
+        with mock.patch.object(em, "_as_png", lambda d, side=512: self.PNG):
+            path = em.fetch_logo_best(e, "KEY", None, lambda *a, **k: (ico, object()))
+        self.assertEqual(path.read_bytes(), self.PNG)
+        self.assertEqual(em.logo_source(e), "steamgriddb")
+
+    def test_an_ico_that_cannot_be_read_is_not_kept_or_counted_as_a_miss(self):
+        e = emu(id="badico", name="Bad Ico", repo="a/b")
+        ico = b"\x00\x00\x01\x00" + b"0" * 50
+        with mock.patch.object(em, "_as_png", lambda d, side=512: b""):
+            self.assertIsNone(em.fetch_logo_best(e, "KEY", None, lambda *a, **k: (ico, object())))
+        self.assertEqual(em.logo_source(e), "")
 
     def test_catalog_address_wins_over_steamgriddb(self):
         e = emu(id="exp", logo="https://example.org/a.png")
@@ -1039,6 +1011,35 @@ class DisplayPlatformsTests(unittest.TestCase):
 
     def test_names_distill_does_not_know_are_kept(self):
         self.assertEqual(em.display_platforms(["Arcade", "Windows", "Nintendo 64"]), ["Arcade", "Nintendo 64", "Windows"])
+
+
+class CustomLogoTests(unittest.TestCase):
+    """A logo the person chose beats the shipped one and the automatic one, and going back to automatic forgets it."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        patcher = mock.patch.object(rc, "root", lambda: Path(self.tmp))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.e = emu(id="duckstation", repo="stenzek/duckstation")
+        self.png = b"\x89PNG\r\n\x1a\n" + b"0" * 40
+
+    def test_a_chosen_picture_is_shown_and_settles_the_lookup(self):
+        self.assertTrue(em.set_custom_logo(self.e, self.png))
+        self.assertEqual(em.icon_path(self.e), em.logo_file(self.e))  # even though duckstation ships its own
+        self.assertTrue(em.logo_settled(self.e, "key"))
+        self.assertEqual(em.fetch_logo_best(self.e, "key", finder=lambda *a, **k: self.fail("must not look it up")), em.logo_file(self.e))
+
+    def test_something_that_is_not_a_picture_is_refused(self):
+        self.assertFalse(em.set_custom_logo(self.e, b"MZ not an image"))
+        self.assertFalse(em.has_custom_logo(self.e))
+
+    def test_going_back_to_automatic_forgets_it(self):
+        em.set_custom_logo(self.e, self.png)
+        em.clear_custom_logo(self.e)
+        self.assertFalse(em.has_custom_logo(self.e))
+        self.assertNotEqual(em.icon_path(self.e), em.logo_file(self.e))
 
 
 if __name__ == "__main__":

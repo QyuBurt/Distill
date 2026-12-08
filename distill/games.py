@@ -1339,15 +1339,16 @@ STANDALONE_ARGS = {
     "ppsspp": "--fullscreen {rom}", "shadps4": "-g {rom} -f true",
     # Nintendo
     "dolphin": "-b -C Dolphin.Display.Fullscreen=True -e {rom}", "cemu": "-f -g {rom}", "ryujinx": "-f {rom}", "eden": "-f -g {rom}",
-    "sudachi": "-f -g {rom}", "azahar": "-f {rom}", "lime3ds": "-f {rom}", "melonds": "-f {rom}", "mgba": "-f {rom}",
-    "mesen2": "--fullscreen {rom}", "snes9x": "-fullscreen {rom}", "rmg": "-f {rom}",
+    "azahar": "-f {rom}", "melonds": "-f {rom}", "mgba": "-f {rom}",
+    "mesen2": "--fullscreen {rom}", "snes9x": "-fullscreen {rom}", "rmg": "-f {rom}", "bsnes": "--fullscreen {rom}",
     # Microsoft, Sega, Atari, multi-system, PC
     "xenia-canary": "--fullscreen=true {rom}", "xemu": "-full-screen -dvd_path {rom}", "flycast": "-config window:fullscreen=yes {rom}",
     "blastem": "-f {rom}", "ares": "--fullscreen {rom}", "mame": "{name} -rompath {dir} -nowindow -skip_gameinfo", "fbneo": "{name} -f",
-    "dosbox-staging": "--fullscreen {rom}", "scummvm": "-f --auto-detect --path={dir}",
+    "dosbox-staging": "--fullscreen {rom}", "scummvm": "-f --auto-detect --path={dir}", "bizhawk": "--fullscreen {rom}",
+    "stella": "-fullscreen 1 {rom}",
     # Left at the plain game file on purpose (no command-line switch for it that we could confirm): they start full screen from their own
     # settings, or can't be started with a game at all (see tests/test_launch_defaults.py for the reasons).
-    # "project64", "bigpemu", "ymir", "vita3k", "kytyps5", "anyps5", "eglantine", "lichii", "bluestacks"
+    # "project64", "bigpemu", "ymir", "vita3k", "kytyps5", "anyps5", "eglantine", "lichii"
 }
 
 

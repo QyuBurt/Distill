@@ -53,7 +53,7 @@ class Emulator:
     repo: str = ""  # "owner/name" (GitHub) or the path on `host`; already resolved for this OS
     source: str = "github"  # github | gitlab | forgejo | custom
     host: str = ""  # gitlab / forgejo host
-    adapter: str = ""  # custom: dolphin_update | libretro_buildbot | blastem_site | bigpemu_site | bluestacks_winget | scummvm_site
+    adapter: str = ""  # custom: dolphin_update | libretro_buildbot | blastem_site | bigpemu_site | scummvm_site
     endpoint: str = ""
     version_from: str = "tag"  # tag | published_at | asset: what tells one build from the next
     asset: dict = field(default_factory=dict)  # per OS ("windows") or OS and CPU ("windows-arm64"), a regex, or a list of them best first, for the right release file when the guess is wrong
@@ -484,44 +484,8 @@ def _scummvm(em: Emulator) -> list[dict]:
                          lambda m: name_of(m), "ScummVM", "https://www.scummvm.org/downloads/")
 
 
-WINGET_BLUESTACKS = "manifests/b/BlueStack/BlueStacks"
-
-
-def _bluestacks(em: Emulator) -> list[dict]:
-    """BlueStacks: Windows only, only as an installer, and no release feed. Microsoft's winget community manifests keep each
-    version's installer address and SHA-256 (one folder per version), so the newest folder that names an installer gives the file,
-    and the hash is checked when it is downloaded. The address must still be on BlueStacks' own servers (see `download_hosts`)."""
-    listing = json.loads(rc._get(em.endpoint or f"https://api.github.com/repos/microsoft/winget-pkgs/contents/{WINGET_BLUESTACKS}",
-                                 accept="application/vnd.github+json"))
-    versions = []
-    for entry in listing if isinstance(listing, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("name", ""))
-        if entry.get("type") == "dir" and re.fullmatch(r"\d+(?:\.\d+)+", name):
-            versions.append((tuple(int(x) for x in name.split(".")), name))
-    for _key, ver in sorted(versions, reverse=True)[:5]:  # a folder with no installer file yet is passed over for the one before it
-        url = f"https://raw.githubusercontent.com/microsoft/winget-pkgs/HEAD/{WINGET_BLUESTACKS}/{ver}/BlueStack.BlueStacks.installer.yaml"
-        try:
-            text = rc._get(url, timeout=30).decode("utf-8", "replace")
-        except urllib.error.HTTPError:
-            continue
-        assets = []
-        for block in re.split(r"^\s*-\s+Architecture:\s*", text, flags=re.M)[1:]:
-            arch = (block.split() or [""])[0].strip("'\"").lower()
-            link = re.search(r"InstallerUrl:\s*['\"]?([^\s'\"]+)", block)
-            sha = re.search(r"InstallerSha256:\s*['\"]?([0-9A-Fa-f]{64})", block)
-            if arch in ("x64", "x86", "arm64") and link:
-                assets.append({"name": f"BlueStacksInstaller_{ver}_windows-{arch}.exe", "url": link.group(1),
-                               "digest": f"sha256:{sha.group(1).lower()}" if sha else ""})
-        if assets:
-            date = re.search(r"^ReleaseDate:\s*['\"]?(\d{4}-\d{2}-\d{2})", text, re.M)
-            return [_release_dict(ver, f"BlueStacks {ver}", "", date.group(1) if date else "", False, "https://www.bluestacks.com/download.html", assets)]
-    raise rc.RecompError("Couldn't find a BlueStacks installer in the winget manifests.")
-
-
 ADAPTERS = {"dolphin_update": _dolphin, "libretro_buildbot": _libretro, "blastem_site": _blastem, "bigpemu_site": _bigpemu,
-            "bluestacks_winget": _bluestacks, "scummvm_site": _scummvm}
+            "scummvm_site": _scummvm}
 
 
 def _site(em: Emulator) -> str:
@@ -674,8 +638,7 @@ def download_hosts(em: Emulator) -> frozenset[str]:
     if em.source in ("gitlab", "forgejo") and em.host:
         return frozenset({em.host.lower()})
     return frozenset({"dolphin_update": ("dl.dolphin-emu.org",), "libretro_buildbot": ("buildbot.libretro.com",), "blastem_site": ("www.retrodev.com",),
-                       "bigpemu_site": ("www.richwhitehouse.com",), "scummvm_site": ("downloads.scummvm.org",),
-                       "bluestacks_winget": ("ak-build.bluestacks.com", "cdn3.bluestacks.com")}.get(em.adapter, ()))
+                       "bigpemu_site": ("www.richwhitehouse.com",), "scummvm_site": ("downloads.scummvm.org",)}.get(em.adapter, ()))
 
 
 def folder_name(em: Emulator) -> str:
@@ -1344,25 +1307,88 @@ def _set_logo_source(em: Emulator, source: str) -> None:
 SGDB_LOGO_MIN_SCORE = 0.85  # an emulator's name must be (nearly) the whole name of the SteamGridDB entry: 'Dolphin' is not a game
 
 
+SGDB_MISS = "steamgriddb-miss2"  # v2: misses recorded before the "(Emulator)" name was tried (plain "steamgriddb-miss") are looked up again
+
+
+def sgdb_logo_names(em: Emulator) -> list[str]:
+    """The names to look for on SteamGridDB: it lists emulators as 'SameBoy (Emulator)', so that comes first, then the plain name."""
+    name = em.name.strip()
+    if re.search(r"\bemulator\b", name, re.I):
+        return [name]
+    return [f"{name} (Emulator)", name]
+
+
 def logo_settled(em: Emulator, sgdb_key: str = "") -> bool:
     """True when there is nothing more to try for this emulator's picture this time."""
-    if em.parent or bundled_image(em) is not None:
+    if em.parent or has_custom_logo(em) or bundled_image(em) is not None:
         return True
     if em.logo.startswith("https://"):
         return logo_file(em).is_file()
     if sgdb_key:
         source = logo_source(em)
-        return source == "steamgriddb" or (source == "steamgriddb-miss" and (logo_file(em).is_file() or not logo_url(em)))
+        return source == "steamgriddb" or (source == SGDB_MISS and (logo_file(em).is_file() or not logo_url(em)))
     return logo_file(em).is_file() or not logo_url(em)
 
 
+CUSTOM_LOGO = "custom"  # logo_source of a picture the person chose themselves: it beats every other source and is never replaced
+
+
+def has_custom_logo(em: Emulator) -> bool:
+    return logo_source(em) == CUSTOM_LOGO and logo_file(em).is_file()
+
+
+def _is_image(data: bytes) -> bool:
+    magic = data[:12]
+    return bool(data) and (magic.startswith((b"\x89PNG", b"\xff\xd8\xff", b"GIF8")) or (magic[:4] == b"RIFF" and magic[8:12] == b"WEBP"))
+
+
+def set_custom_logo(em: Emulator, data: bytes) -> bool:
+    """Keep this picture as the emulator's logo (the person chose it). False when it isn't a PNG, JPEG, GIF or WebP of a sane size, or can't be saved."""
+    if em.parent or not _is_image(data) or len(data) > LOGO_MAX:
+        return False
+    try:
+        logo_file(em).parent.mkdir(parents=True, exist_ok=True)
+        logo_file(em).write_bytes(data)
+    except OSError:
+        return False
+    _set_logo_source(em, CUSTOM_LOGO)
+    return True
+
+
+def clear_custom_logo(em: Emulator) -> None:
+    """Forget the person's own picture so the automatic one (SteamGridDB, else the owner's) is looked up again."""
+    for path in (logo_file(em), logo_source_file(em)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def icon_path(em: Emulator) -> Path | None:
-    """The picture to show for this emulator right now: the one shipped with the app, else the cached one (a fork uses its
+    """The picture to show for this emulator right now: the person's own, else the one shipped with the app, else the cached one (a fork uses its
     emulator's: pass that), else None."""
+    if has_custom_logo(em):
+        return logo_file(em)
     if (bundled := bundled_image(em)) is not None:
         return bundled
     cached = logo_file(em)
     return cached if cached.is_file() else None
+
+
+LAST_NOTE = ""  # why the last fetch_logo_best found no SteamGridDB icon (or "" when it did)
+
+
+def _note(em: Emulator, text: str) -> None:
+    """Remember, and append to logos/lookup.log, what happened in a SteamGridDB lookup, so a missing icon can be explained."""
+    global LAST_NOTE
+    LAST_NOTE = text
+    try:
+        log = logo_file(em).parent / "lookup.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        old = log.read_text(encoding="utf-8")[-100_000:] if log.is_file() else ""
+        log.write_text(old + f"{time.strftime('%Y-%m-%d %H:%M:%S')} {em.id}: {text}\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def fetch_logo_best(em: Emulator, sgdb_key: str = "", fetch: Callable[[str], bytes] | None = None,
@@ -1370,8 +1396,12 @@ def fetch_logo_best(em: Emulator, sgdb_key: str = "", fetch: Callable[[str], byt
     """The emulator's picture, first found of: the one shipped in the app's emulator_images/icons folder, the catalog's own address, the
     community's icon for the emulator by name on SteamGridDB (with a key), the GitHub owner's picture, so that none is missing. A
     SteamGridDB with nothing is remembered, so it is not asked again; one that cannot be reached is not remembered as a miss."""
+    global LAST_NOTE
+    LAST_NOTE = ""
     if em.parent:
         return None
+    if has_custom_logo(em):
+        return logo_file(em)
     if (bundled := bundled_image(em)) is not None:
         return bundled
     if em.logo.startswith("https://"):
@@ -1380,6 +1410,7 @@ def fetch_logo_best(em: Emulator, sgdb_key: str = "", fetch: Callable[[str], byt
             _set_logo_source(em, "explicit")
         return path
     if not sgdb_key:
+        _note(em, "no SteamGridDB key is set (Settings > API Keys > Games & artwork), so the owner's picture is used")
         path = fetch_logo(em, fetch)
         if path is not None and not logo_source(em):
             _set_logo_source(em, "avatar")
@@ -1388,24 +1419,64 @@ def fetch_logo_best(em: Emulator, sgdb_key: str = "", fetch: Callable[[str], byt
         return logo_file(em)
     if finder is None:
         from . import iconfinder
-        finder = iconfinder._find_sgdb
+        def finder(names, key, cancel, deadline, min_score=0.6):  # emulators' icons are often .ico files: taken and made into a png
+            return iconfinder._find_sgdb(names, key, cancel, deadline, min_score=min_score, allow_ico=True)
     try:
-        found = finder([em.name], sgdb_key, None, 12.0, min_score=SGDB_LOGO_MIN_SCORE)
-    except Exception:  # offline, busy, key refused: try again another time
+        found = finder(sgdb_logo_names(em), sgdb_key, None, 12.0, min_score=SGDB_LOGO_MIN_SCORE)
+    except Exception as exc:  # offline, busy, key refused: try again another time
+        _note(em, f"lookup failed: {exc}")
         return None
+    trace = "; ".join(getattr(sys.modules.get(__package__ + ".iconfinder"), "LAST_TRACE", []) or [])
     if found is None:
-        _set_logo_source(em, "steamgriddb-miss")
+        _note(em, f"nothing found. {trace}")
+        _set_logo_source(em, SGDB_MISS)
         return fetch_logo(em, fetch)  # the owner's picture: not always the emulator's own, but better than none
     data = found[0]
+    if data[:4] == b"\x00\x00\x01\x00" or len(data) > LOGO_MAX:
+        data = _as_png(data)  # an .ico (its biggest picture) or a picture too big to keep, as a png of at most 512 pixels
     if not data or len(data) > LOGO_MAX:
+        _note(em, f"found an icon but could not turn it into a png (Qt could not read it?). {trace}")
         return None
     try:
         logo_file(em).parent.mkdir(parents=True, exist_ok=True)
         logo_file(em).write_bytes(data)
-    except OSError:
+    except OSError as exc:
+        _note(em, f"could not save the icon: {exc}")
         return None
     _set_logo_source(em, "steamgriddb")
     return logo_file(em)
+
+
+def _as_png(data: bytes, side: int = 512) -> bytes:
+    """The biggest picture in `data` (an .ico may hold several) as PNG bytes no more than `side` pixels across. b"" when Qt can't read it."""
+    try:
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+        from PySide6.QtGui import QImage, QImageReader
+        raw = QByteArray(data)  # kept in a name of its own: a QBuffer does not own its bytes, and a temporary one crashes Qt
+        src = QBuffer()
+        src.setData(raw)
+        src.open(QIODevice.OpenModeFlag.ReadOnly)
+        reader = QImageReader(src)
+        best = QImage()
+        for i in range(max(1, reader.imageCount())):
+            if i and not reader.jumpToImage(i):
+                break
+            img = reader.read()
+            if not img.isNull() and img.width() * img.height() > best.width() * best.height():
+                best = img
+        del reader
+        src.close()
+        if best.isNull():
+            return b""
+        if max(best.width(), best.height()) > side:
+            best = best.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        sink = QBuffer()
+        sink.open(QIODevice.OpenModeFlag.WriteOnly)
+        ok = best.save(sink, "PNG")
+        sink.close()
+        return bytes(sink.data()) if ok else b""
+    except Exception:
+        return b""
 
 
 def fetch_logo(em: Emulator, fetch: Callable[[str], bytes] | None = None) -> Path | None:
