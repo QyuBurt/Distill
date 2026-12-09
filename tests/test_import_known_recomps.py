@@ -4,6 +4,8 @@ import json
 import unittest
 from pathlib import Path
 
+if not (Path(__file__).resolve().parents[1] / "devtools" / "import_known_recomps.py").is_file():
+    raise unittest.SkipTest("devtools/import_known_recomps.py is not in this checkout")
 SPEC = importlib.util.spec_from_file_location("import_known_recomps", Path(__file__).resolve().parents[1] / "devtools" / "import_known_recomps.py")
 imp = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(imp)

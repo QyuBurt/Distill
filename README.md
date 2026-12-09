@@ -37,7 +37,7 @@ The short version. The [feature guide](docs/FEATURES.md) has the detail.
 - **Games library:** edit details, covers, discs, screenshots and manuals (read as a book). Fetch missing pictures, drop a folder of box art, back up saves, check library health.
 - **Import / export:** RetroArch playlists, Sunshine (Moonlight) entries, and history from LaunchBox or Playnite.
 - **Files & Torrents:** a download queue for direct links, archive.org, torrents, debrid services (including TorBox), FTP and video sites (yt-dlp). Page scanning, a watch folder, multi-part unpacking, speed limits and schedules.
-- **Distill Resonance:** a music player for game soundtracks. Stream, browse, build a library, playlists and a queue, and save albums.
+- **Distill Resonance:** a music player for game soundtracks. Stream, browse, build a library, playlists and a queue, and save albums. Autoplay keeps YouTube Music songs going with related ones when the queue ends.
 - **Convert & compress** and **Organise library** (below).
 - **Interface:** dark and light themes, `Ctrl+K` to jump to any page, a compact sidebar, and runs that never lock the window.
 

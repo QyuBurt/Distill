@@ -890,6 +890,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         def work() -> None:
             path = em.fetch_logo_best(src, key)
             self.ui_q.put(("emu_logo", src.id, str(path) if path is not None else ""))
+            self.ui_q.put(("emu_logo_note", src.id, em.LAST_NOTE or "Found its icon on SteamGridDB."))
         threading.Thread(target=work, daemon=True).start()
         self.emd_msg.setText("Looking for the automatic logo...")
 
@@ -1393,6 +1394,10 @@ class EmulatorMixin(CoresMixin, LdnMixin):
             cur = self._em_by_id.get(self._em_current)
             if cur is not None and self.em_views.currentIndex() == 1 and (cur.parent or cur.id) == ev[1]:
                 self._em_detail_logo(cur)
+        elif name == "emu_logo_note":
+            cur = self._em_by_id.get(self._em_current)
+            if cur is not None and (cur.parent or cur.id) == ev[1]:
+                self.emd_msg.setText(str(ev[2])[:600])
         elif name == "emu_scan":
             self._em_on_scan(ev[1], ev[2], ev[3], ev[4])
         elif name == "emu_note":

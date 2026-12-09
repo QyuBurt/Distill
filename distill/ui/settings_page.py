@@ -445,6 +445,13 @@ class SettingsMixin:
         self.reduce_motion.toggled.connect(self._set_reduce_motion)
         card.add(self.reduce_motion)
         card.add(hint("Turns off all animations."))
+        self.discord_check = AnimCheckBox("Show what I'm playing on Discord")
+        self.discord_check.setChecked(True)
+        self.discord_check.setToolTip("While Discord is open, your profile reads \"Listening to Distill\" with the track, artist, album and time, "
+                                      "and friends can press Join to listen along (YouTube Music and khinsider tracks). Untick to turn it all off.")
+        card.add(self.discord_check)
+        self.discord_status = hint("")
+        card.add(self.discord_status)
         self.notify_check = AnimCheckBox("Notify when a long run ends in the background")
         self.notify_check.setChecked(True)
         self.notify_check.setToolTip("Flashes the taskbar button and shows a Windows notification. Runs under "

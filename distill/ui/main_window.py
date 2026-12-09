@@ -790,6 +790,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self.now_playing.likeToggled.connect(self._st_like_current)
         self.now_playing.shuffleToggled.connect(self._queue_set_shuffle)
         self.now_playing.repeatCycled.connect(self._queue_cycle_repeat)
+        self.now_playing.autoplayToggled.connect(self._ra_set)
         self.now_playing.queueOpened.connect(self._st_show_queue)
         outer.addWidget(self.now_playing)
         outer.addWidget(footer)

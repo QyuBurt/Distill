@@ -17,6 +17,7 @@ SUBPROCESS_FLAGS = (
 
 # Identity: shown in the title bar, the window header and the log banner.
 APP_NAME = "Distill"  # the name people see, and the identity of settings folders, registry keys and the user agent
+DISCORD_APP_ID = "1579806935304114278"  # the Discord application "Distill": its ID is public (every presence shows it), so it is built in
 APP_VERSION = "v1.0"  # keep in step with `version` in pyproject.toml (tests/test_structure.py checks) and with release tags
 
 

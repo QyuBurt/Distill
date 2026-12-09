@@ -24,7 +24,7 @@ try:
 except ImportError:  # pragma: no cover - depends on the install
     AUDIO_OK = False
 
-from .. import gapless, homefeed, libraryview, musicbrainz, ytartists, ytmusic
+from .. import autoplay, gapless, homefeed, libraryview, musicbrainz, ytartists, ytmusic
 from .. import soundtracks as st
 from ..downloads import LinkError, http_open
 from ..mediaqueue import QueueItem
@@ -195,6 +195,67 @@ class ResonanceMixin:
         except Exception as exc:
             files, error = [], str(exc)
         self.ui_q.put(("ar_enqueue", 0, (album, files, play_next), error))
+
+    # ---- autoplay: when the queue ends, carry on with songs YouTube Music thinks go with the last one -----------------------
+    def _ra_set(self, on: bool) -> None:
+        """The infinity button in the player (or the same switch from anywhere else)."""
+        self._ra_on = bool(on)
+        self._st_prefs_update({"autoplay": self._ra_on})
+        self._st_sync_player_controls()
+        if self._ra_on:
+            self._ra_tried.clear()  # a seed that found nothing earlier may find something now
+            self._ra_maybe_extend()
+        self._toast("Autoplay is on: when the queue ends, related songs from YouTube Music play next." if self._ra_on
+                    else "Autoplay is off: playback stops when the queue ends.", "info", 3500)
+        if self._st_index >= 0:
+            self.now_playing.set_can_skip(self.pq.can_step(-1), self._st_can_forward())
+
+    def _ra_maybe_extend(self, waiting: bool = False) -> bool:
+        """While the last track of the queue plays, ask for what comes after it (so it is ready, and its audio fetched, long
+        before this one ends). True when a radio is on its way. Nothing is asked for twice from the same song."""
+        if self._ra_busy:
+            return True
+        seed = autoplay.wanted_seed(self.pq, self._ra_on)
+        if not seed or seed in self._ra_tried:
+            return False
+        self._ra_busy, self._ra_waiting = True, waiting
+        self._ra_tried.add(seed)
+        threading.Thread(target=self._ra_worker, args=(seed,), daemon=True).start()
+        return True
+
+    def _ra_continue(self) -> bool:
+        """The queue ran out. True when autoplay has taken over (the next song starts when the radio arrives), False when
+        playback should stop as it always did."""
+        if not self._ra_maybe_extend(waiting=True):
+            return False
+        self._ra_waiting = True
+        self.st_status.setText("Autoplay: finding songs like this one...")
+        return True
+
+    def _ra_worker(self, seed: str) -> None:  # worker thread
+        try:
+            if self._ra_provider is None:
+                self._ra_provider = ytartists.ArtistProvider()
+            songs, error = self._ra_provider.related(seed), ""
+        except Exception as exc:
+            songs, error = [], str(exc)
+        self.ui_q.put(("ar_autoplay", 0, (seed, songs), error))
+
+    def _ra_arrived(self, seed: str, songs: list, error: str) -> None:
+        """The radio came back: queue its new songs after the last track and, if that already ended, start the first."""
+        waiting, self._ra_busy, self._ra_waiting = self._ra_waiting, False, False
+        if self.pq.upcoming() or (self._st_index < 0 and not waiting):
+            return  # the person added songs, or stopped the player, while it was coming: leave the queue as they made it
+        fresh = autoplay.fresh_songs(songs, autoplay.seen_ids(self.pq.items))
+        if not fresh:
+            if waiting:
+                self._st_stop()
+                self._toast("Autoplay found no related songs" + (f": {error}" if error else "."), "warn", 4000)
+            return
+        self.pq.append([self._rs_song_item(s) for s in fresh])
+        self._queue_changed()
+        if waiting and self.pq.step(1):
+            self._st_play_index(self.pq.current_index)
 
     def _rs_song_menu(self, album: st.Album, anchor) -> None:
         menu = QMenu(self)
@@ -1043,6 +1104,8 @@ class ResonanceMixin:
             (self._ex_on_charts if kind == "ar_charts" else self._ex_on_moods)(result, error)
         elif kind == "ar_mood_playlists":
             self._ex_on_mood_playlists(result, error)
+        elif kind == "ar_autoplay":
+            self._ra_arrived(*result, error)
         elif kind == "ar_enqueue":
             album, files, play_next = result
             if files:
@@ -1474,6 +1537,7 @@ class ResonanceMixin:
         for _idx, url in gp.to_warm(self.pq):
             threading.Thread(target=self._gp_warm_worker, args=(url, prefer), daemon=True).start()
         self._gp_try_preload()
+        self._ra_maybe_extend()  # the last track of the queue is playing: autoplay asks for what follows
 
     def _gp_warm_worker(self, url: str, prefer: str) -> None:  # worker thread
         source, local, error = "", False, ""

@@ -464,6 +464,7 @@ class NowPlaying(QWidget):
     likeToggled = Signal()  # the heart: add this track to (or take it out of) the favourites
     shuffleToggled = Signal(bool)  # the new state
     repeatCycled = Signal()  # off -> all -> one -> off
+    autoplayToggled = Signal(bool)  # the new state: carry on with related songs when the queue ends
     queueOpened = Signal()  # take me to the queue
     volumeChanged = Signal(float, bool)  # 0..1 on the slider, and whether it is muted
     scratchStarted = Signal()  # the disc was held (or dragged): stop the music
@@ -530,13 +531,15 @@ class NowPlaying(QWidget):
 
         modes = QHBoxLayout()  # like, shuffle, repeat ... queue
         modes.setSpacing(2)
-        self._liked, self._shuffle_on, self._repeat = False, False, REPEAT_OFF
+        self._liked, self._shuffle_on, self._repeat, self._autoplay_on = False, False, REPEAT_OFF, True
         self._like = self._button("heart", "Add to your favourites", self.likeToggled)
         self._shuffle = self._button("shuffle", "Shuffle", None)
         self._shuffle.clicked.connect(lambda _c=False: self.shuffleToggled.emit(not self._shuffle_on))
         self._repeat_btn = self._button("repeat", "Repeat", self.repeatCycled)
+        self._autoplay = self._button("infinity", "Autoplay", None)
+        self._autoplay.clicked.connect(lambda _c=False: self.autoplayToggled.emit(not self._autoplay_on))
         self._queue = self._button("list", "Open the queue", self.queueOpened)
-        for b in (self._like, self._shuffle, self._repeat_btn):
+        for b in (self._like, self._shuffle, self._repeat_btn, self._autoplay):
             modes.addWidget(b)
         modes.addStretch(1)
         modes.addWidget(self._queue)
@@ -592,9 +595,11 @@ class NowPlaying(QWidget):
         self._art.update()  # the blank disc and the rim take the theme's colours
 
     # ---- like, shuffle, repeat ------------------------------------------------------------------
-    def set_controls(self, liked: bool, shuffle: bool, repeat: str) -> None:
-        """Show whether the playing track is liked and whether shuffle / repeat are on (without announcing a change)."""
+    def set_controls(self, liked: bool, shuffle: bool, repeat: str, autoplay: bool | None = None) -> None:
+        """Show whether the playing track is liked and whether shuffle / repeat / autoplay are on (without announcing a change)."""
         self._liked, self._shuffle_on, self._repeat = liked, shuffle, repeat
+        if autoplay is not None:
+            self._autoplay_on = autoplay
         self._refresh_modes()
 
     def _refresh_modes(self) -> None:
@@ -604,10 +609,13 @@ class NowPlaying(QWidget):
         paint(self._like, "heart-filled" if self._liked else "heart", self._liked, T.group_dl)
         paint(self._shuffle, "shuffle", self._shuffle_on, T.accent_text)
         paint(self._repeat_btn, "repeat-one" if self._repeat == REPEAT_ONE else "repeat", self._repeat != REPEAT_OFF, T.accent_text)
+        paint(self._autoplay, "infinity", self._autoplay_on, T.accent_text)
         self._queue.setIcon(self._icon("list"))
         for button, words in ((self._like, "Remove from your favourites" if self._liked else "Add to your favourites"),
                               (self._shuffle, "Shuffle: on" if self._shuffle_on else "Shuffle: off"),
-                              (self._repeat_btn, {REPEAT_OFF: "Repeat: off", REPEAT_ONE: "Repeat: one"}.get(self._repeat, "Repeat: all"))):
+                              (self._repeat_btn, {REPEAT_OFF: "Repeat: off", REPEAT_ONE: "Repeat: one"}.get(self._repeat, "Repeat: all")),
+                              (self._autoplay, "Autoplay: on (related songs play when the queue ends)" if self._autoplay_on
+                               else "Autoplay: off")):
             button.setAccessibleName(words)
             button.setToolTip(words)
 

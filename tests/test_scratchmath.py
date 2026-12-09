@@ -7,7 +7,10 @@ import unittest
 import wave
 from pathlib import Path
 
-from devtools import make_vinyl_sounds
+try:
+    from devtools import make_vinyl_sounds
+except ImportError:
+    raise unittest.SkipTest("devtools/make_vinyl_sounds.py is not in this checkout") from None
 from distill.ui import scratchmath as sm
 
 ROOT = Path(__file__).resolve().parent.parent

@@ -251,6 +251,9 @@ def _find_showdown(names: list[str], cancel: threading.Event | None, deadline: f
     return None
 
 
+LAST_TRACE: list[str] = []  # what the last _find_sgdb did, one line per step: for working out why an icon was not found
+
+
 def _find_sgdb(names: list[str], key: str, cancel: threading.Event | None, deadline: float,
                min_score: float = MIN_SCORE, allow_ico: bool = False) -> tuple[bytes, IconHit] | None:
     """SteamGridDB's icons for the first name that finds a game alike enough. Square png icons, the community's best-scored
@@ -259,6 +262,7 @@ def _find_sgdb(names: list[str], key: str, cancel: threading.Event | None, deadl
     end = time.monotonic() + deadline
     tried: set[str] = set()
     error: IconLookupError | None = None
+    LAST_TRACE.clear()
 
     def stop() -> bool:
         return bool((cancel and cancel.is_set()) or time.monotonic() >= end)
@@ -281,6 +285,7 @@ def _find_sgdb(names: list[str], key: str, cancel: threading.Event | None, deadl
         if stop():
             return None
         games = call("/search/autocomplete/" + urllib.parse.quote(name, safe=""))
+        LAST_TRACE.append(f"search '{name}': " + (", ".join(f"{g.get('name')} ({_game_score(name, str(g.get('name', ''))):.2f})" for g in games[:5]) or "no games"))
         ranked = sorted(((_game_score(name, str(g.get("name", ""))), g) for g in games if isinstance(g.get("id"), int)),
                         key=lambda sg: (-sg[0], not sg[1].get("verified")))
         for sc, game in [r for r in ranked if r[0] >= min_score][:3]:
@@ -288,6 +293,7 @@ def _find_sgdb(names: list[str], key: str, cancel: threading.Event | None, deadl
                 return None
             icons = call(f"/icons/game/{game['id']}?{SGDB_ICON_QUERY_ICO if allow_ico else SGDB_ICON_QUERY}")
             icons = [x for x in icons if isinstance(x.get("url"), str) and isinstance(x.get("id"), int)]
+            LAST_TRACE.append(f"'{game.get('name')}' has {len(icons)} icon(s)")
             icons.sort(key=lambda x: (not _square(x), "icon" in str(x.get("mime") or ""), min(x.get("width") or 0, x.get("height") or 0) < MIN_SGDB_SIDE,
                                       -(x.get("score") or 0)))
             for icon in icons[:3]:
@@ -295,8 +301,11 @@ def _find_sgdb(names: list[str], key: str, cancel: threading.Event | None, deadl
                     return None
                 try:
                     data = _get(icon["url"], end - time.monotonic(), "SteamGridDB")
-                except IconLookupError:
+                except IconLookupError as e:
+                    LAST_TRACE.append(f"download failed: {e}")
                     continue  # one bad picture: the next best
+                if not _is_picture(data, allow_ico):
+                    LAST_TRACE.append(f"not a picture the app can use: {data[:8]!r}")
                 if _is_picture(data, allow_ico):
                     return data, IconHit(icon["id"], str(game.get("name", name)), sc, SOURCE_SGDB, icon["url"])
     if error is not None:

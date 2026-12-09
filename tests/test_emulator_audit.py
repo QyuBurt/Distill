@@ -5,6 +5,8 @@ import sys
 import unittest
 from pathlib import Path
 
+if not (Path(__file__).resolve().parent.parent / "devtools" / "emulator_audit.py").is_file():
+    raise unittest.SkipTest("devtools/emulator_audit.py is not in this checkout")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "devtools"))
 import emulator_audit as ea  # noqa: E402
 

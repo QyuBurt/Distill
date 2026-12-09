@@ -142,6 +142,17 @@ def parse_songs(rows: list[dict], limit: int = SONGS_SHOWN) -> list[Album]:
     return out
 
 
+def parse_related(data, limit: int = SONGS_SHOWN * 2) -> list[Album]:
+    """The songs of a radio (ytmusicapi's get_watch_playlist): its `tracks` are named a little differently from a song
+    search's rows (`thumbnail`, `length`), so they are renamed here and read the way every other song list is."""
+    rows = []
+    for track in (data or {}).get("tracks") or [] if isinstance(data, dict) else []:
+        if isinstance(track, dict):
+            rows.append({**track, "thumbnails": track.get("thumbnail") or track.get("thumbnails"),
+                         "duration": track.get("length") or track.get("duration")})
+    return parse_songs(rows, limit)
+
+
 def song_artist(album: Album) -> str:
     """The artist of a song shown as an album ('Song  ·  Artist  ·  3:20'), '' for anything else."""
     if not album.ident.startswith(SONG_PREFIX):
@@ -377,6 +388,15 @@ class ArtistProvider:
             raise
         except Exception as exc:
             raise LinkError(f"YouTube Music song search failed: {describe_error(exc)}") from exc
+
+    def related(self, video_id: str, limit: int = 25) -> list[Album]:
+        """The songs YouTube Music's radio plays after this one (its 'Up next'), the first being the song itself."""
+        try:
+            return parse_related(self._get_client().get_watch_playlist(videoId=video_id, radio=True, limit=limit))
+        except LinkError:
+            raise
+        except Exception as exc:
+            raise LinkError(f"YouTube Music radio failed: {describe_error(exc)}") from exc
 
     def top_result(self, query: str) -> TopResult | None:
         try:

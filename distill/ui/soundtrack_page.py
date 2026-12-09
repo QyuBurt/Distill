@@ -28,7 +28,7 @@ from .. import organize as org
 from .. import soundtrack_tags as tags
 from .. import soundtracks as st
 import re
-from .. import homefeed, musicbrainz, ytartists, ytmusic
+from .. import autoplay, homefeed, musicbrainz, ytartists, ytmusic
 from .perf import debounce_text
 from ..covercache import CoverCache
 from ..downloads import DownloadRunner, http_open, LinkError, RemoteFile
@@ -43,6 +43,7 @@ from .emu_cards import hairline
 from .state import LABEL_W
 from .theme import T
 from . import flight, icons, motion, msgbox, scratchmath
+from .discord_mixin import DiscordMixin
 from .widgets import accent_button, AnimCheckBox, Card, centered, hint, PathRow, SegmentedStrip, StageSwitch, SwitchToggle, symbolize
 
 ART_CACHE_MAX = 64  # covers kept in memory
@@ -125,7 +126,7 @@ def _track_infos(files: list[RemoteFile]) -> list[TrackInfo]:
     return infos
 
 
-class SoundtrackMixin:
+class SoundtrackMixin(DiscordMixin):
     """Distill Resonance page. Methods only; the state lives on DistillWindow, which mixes this in."""
 
     def _build_sound_page(self) -> QWidget:
@@ -147,6 +148,11 @@ class SoundtrackMixin:
         lay.setContentsMargins(0, 12, 0, 0)
         lay.setSpacing(12)
         self._st_autoplay: str | None = None
+        self._ra_on = bool(st.load_prefs().get("autoplay", True))  # carry on with related songs when the queue ends (see autoplay.py)
+        self._ra_busy = False  # a radio is being asked for right now
+        self._ra_waiting = False  # the queue ended while it was: play its first song the moment it arrives
+        self._ra_tried: set[str] = set()  # seeds already asked about, so a failed or empty radio is not asked again and again
+        self._ra_provider = None
         self._st_search_note = ""  # 'Some sources failed: ...' for the status line
         self._st_game_ctx: tuple[str, str, str, str] | None = None  # (game id, name, platform, year) of a game-started search
         self._st_logged_token = -1  # the play already logged to the history
@@ -238,6 +244,7 @@ class SoundtrackMixin:
                                "tags are never overwritten.\n"
                                + ("" if tags.available() else "Needs the 'mutagen' package: only cover.jpg is saved without it."))
         opts.add(self.st_tag)
+        self._dc_setup()
         tools = QHBoxLayout()
         self.st_undo_btn = QPushButton("Undo last save")
         self.st_undo_btn.clicked.connect(lambda _c=False: self._st_undo_save())
@@ -837,7 +844,7 @@ class SoundtrackMixin:
         self._st_sync_icons()
         self._gp().invalidate()  # what the idle player holds may not be next any more
         if self._st_index >= 0:
-            self.now_playing.set_can_skip(self.pq.can_step(-1), self.pq.can_step(1))
+            self.now_playing.set_can_skip(self.pq.can_step(-1), self._st_can_forward())
             self._st_prefetch_next()
 
     def _queue_play(self, index: int) -> None:
@@ -875,6 +882,10 @@ class SoundtrackMixin:
     def _queue_set_shuffle(self, on: bool) -> None:
         self.pq.set_shuffle(on)
         self._queue_changed()
+
+    def _st_can_forward(self) -> bool:
+        """Whether 'next' has somewhere to go: the queue's next track, or (autoplay) related songs after the last one."""
+        return self.pq.can_step(1) or autoplay.can_continue(self.pq, self._ra_on)
 
     def _queue_cycle_repeat(self) -> None:
         self.pq.cycle_repeat()
@@ -923,7 +934,7 @@ class SoundtrackMixin:
             return
         cur = self.pq.current()
         liked = cur is not None and cur.position in self.media_store.favourite_positions(st.Album(cur.source, cur.ident, cur.album))
-        self.now_playing.set_controls(liked, self.pq.shuffle, self.pq.repeat)
+        self.now_playing.set_controls(liked, self.pq.shuffle, self.pq.repeat, self._ra_on)
 
     def _st_like_current(self) -> None:
         """The heart in the player: like (or un-like) the track that is playing."""
@@ -2611,7 +2622,7 @@ class SoundtrackMixin:
         token = self._st_stream_token
         np = self.now_playing
         np.show_track(title, game)
-        np.set_can_skip(self.pq.can_step(-1), self.pq.can_step(1))
+        np.set_can_skip(self.pq.can_step(-1), self._st_can_forward())
         np.set_duration(self.pq.items[index].seconds * 1000)  # the length the source gave, until the audio says its own
         np.set_position(0)
         np.set_playing(True)
@@ -2766,7 +2777,8 @@ class SoundtrackMixin:
         if self.pq.step(delta, auto):
             self._st_play_index(self.pq.current_index)
         elif delta > 0:  # ran off the end of the queue
-            self._st_stop()
+            if not self._ra_continue():  # autoplay: related songs are on their way (or about to be asked for)
+                self._st_stop()
         else:
             player.setPosition(0)
 
@@ -2861,6 +2873,7 @@ class SoundtrackMixin:
     def _st_stop(self) -> None:
         """Stop, hide the sidebar player and put every play icon back. What was queued stays in the Queue tab."""
         self.pq.stop()  # the queue stays for the Queue tab; nothing is playing
+        self._ra_waiting = False  # a radio that arrives now is not played
         self._st_stream_token += 1
         if self._st_player is not None:
             self._st_player.stop()
@@ -2895,6 +2908,8 @@ class SoundtrackMixin:
                                                                              QMediaPlayer.MediaStatus.BufferedMedia):
                 self._gp().loaded()  # the idle player has the next track and is waiting
             return
+        if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia) and getattr(self, "_dc_join", None):
+            self._dc_apply_join_position()  # a Listen along: to where the friend is
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
             self._st_log_play()  # a track shorter than 30 s still counts when it ends
             self._st_step(1, auto=True)  # on to the next track (or the same again with repeat one), or stop after the last
