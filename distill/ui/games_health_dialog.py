@@ -8,9 +8,12 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollA
 from .. import libraryhealth as lh
 from .frameless import FramelessDialog, hairline
 from .theme import T
-from .widgets import accent_button, hint
+from .widgets import hint, symbolize
 
 BUTTONS = {"select": "Select these games", "fetch": "Fetch pictures...", "rename": "Review names..."}
+ICONS = {"select": "select-all", "fetch": "download", "rename": "edit"}  # what each button does, as a symbol
+# how much a finding matters, at a glance: files that are gone or stored twice need action; missing pictures and details are polish
+SEVERITY = {"missing": lambda: T.bad, "duplicates": lambda: T.warn, "unplaced": lambda: T.warn}
 
 
 class LibraryHealthDialog(FramelessDialog):
@@ -58,8 +61,13 @@ class LibraryHealthDialog(FramelessDialog):
         card.setObjectName("healthRow")
         T.bind_css(card, lambda: f"#healthRow {{ background: {T.card.name()}; border: 1px solid {T.card_border.name()}; border-radius: 12px; }}")
         lay = QHBoxLayout(card)
-        lay.setContentsMargins(16, 12, 14, 12)
+        lay.setContentsMargins(12, 12, 14, 12)
         lay.setSpacing(14)
+        stripe = QFrame()  # the colour says how much it matters: red for a game that has lost its file, amber to tidy, teal for polish
+        stripe.setFixedWidth(4)
+        tone = SEVERITY.get(issue.key, lambda: T.accent)
+        T.bind_css(stripe, lambda: f"background: {tone().name()}; border-radius: 2px;")
+        lay.addWidget(stripe)
         text = QVBoxLayout()
         text.setSpacing(3)
         title = QLabel(issue.title)
@@ -68,10 +76,10 @@ class LibraryHealthDialog(FramelessDialog):
         text.addWidget(title)
         text.addWidget(hint(issue.detail, live=True))
         lay.addLayout(text, 1)
-        button = accent_button(BUTTONS[issue.action]) if issue.action == "fetch" else QPushButton(BUTTONS[issue.action])
+        button = symbolize(QPushButton(BUTTONS[issue.action]), ICONS[issue.action], BUTTONS[issue.action], width=44)
         button.setAutoDefault(False)
         button.clicked.connect(lambda _c=False, i=issue: self._choose(i))
-        lay.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         return card
 
     def _choose(self, issue: lh.Issue) -> None:

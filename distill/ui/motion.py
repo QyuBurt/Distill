@@ -12,7 +12,7 @@ from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRect, Qt, QTimer, QVa
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QDialog, QGraphicsOpacityEffect, QHeaderView, QLabel,
                                QPlainTextEdit, QProgressBar, QScrollArea, QWidget)
 
-from ..constants import APP_DIR
+from ..layout import LOGS_DIR
 from . import framemath
 
 FULL = 16777215  # QWIDGETSIZE_MAX: "no height limit"
@@ -310,7 +310,7 @@ def reveal(widget: QWidget, duration: int = 220) -> None:
         _fade(widget, 0.0, 1.0, duration)
 
 
-MOTION_LOG = APP_DIR / "distill_motion.txt"
+MOTION_LOG = LOGS_DIR / "distill_motion.txt"
 _PROBE = bool(os.environ.get("DISTILL_MOTION_DEBUG"))
 
 
@@ -805,3 +805,35 @@ class FrameClock:
         step, self._last = framemath.step_seconds(now, self._last), now
         return step
 
+
+class FadeVeil(QWidget):
+    """A photo of the page just left, laid over the new one and faded by painting it at a falling opacity.
+
+    Replaces a QLabel wearing a QGraphicsOpacityEffect: that effect re-renders the widget into an offscreen buffer
+    and blends it again on every frame of the dissolve, on top of the new page's own first paint. Painting the
+    pixmap with QPainter.setOpacity is one blit, so the dissolve stays on time while the new page is still laying out."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self._pix = None
+        self._opacity = 1.0
+
+    def setPixmap(self, pix) -> None:
+        self._pix = pix if (pix is not None and not pix.isNull()) else None
+        self.update()
+
+    def setOpacity(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+        if value != self._opacity:
+            self._opacity = value
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        if self._pix is None or self._opacity <= 0.0:
+            return
+        from PySide6.QtGui import QPainter
+        p = QPainter(self)
+        p.setOpacity(self._opacity)
+        p.drawPixmap(0, 0, self._pix)

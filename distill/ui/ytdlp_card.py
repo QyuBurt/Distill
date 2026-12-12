@@ -2,31 +2,23 @@
 downloaded and updated automatically: Settings > Tools > Download Tools.)"""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QWidget
+from PySide6.QtWidgets import QComboBox, QWidget
 
 from .. import ytdlp
-from .state import LABEL_W
-from .widgets import Card, hint
+from .settings_rows import SettingRow, SettingsSection
 
 
-class YtdlpCard(Card):
+class YtdlpCard(SettingsSection):
     def __init__(self, parent: QWidget | None = None):
-        super().__init__("Video and Audio Sites (yt-dlp)", parent)
-        self.add(hint("Paste a YouTube, Vimeo, SoundCloud, Bandcamp or Twitch link (or yt:<any link>) into the Download "
-                      "page and Distill hands it to yt-dlp. Playlists become one row per video."))
-        row = QHBoxLayout()
-        label = QLabel("Quality")
-        label.setFixedWidth(LABEL_W)
+        super().__init__("Video and Audio Sites (yt-dlp)", "terminal",
+                         note_tip="yt-dlp and ffmpeg (needed to merge video and audio, and for MP3) are downloaded and kept up to date "
+                                  "for you under Settings > Tools > Download Tools. The dots at the bottom right of Files & Torrents show their state.")
         self.preset = QComboBox()
         self.preset.addItems(list(ytdlp.PRESETS))
         self.preset.setCurrentText(ytdlp.SETTINGS.preset)
         self.preset.currentTextChanged.connect(self._preset_changed)
-        row.addWidget(label)
-        row.addWidget(self.preset)
-        row.addStretch(1)
-        self.add(row)
-        self.add(hint("yt-dlp and ffmpeg (needed to merge video and audio, and for MP3) are downloaded and kept up to "
-                      "date for you under Tools > Download Tools. The dots at the bottom right show their state."))
+        self.add(SettingRow("Quality", "For YouTube, Vimeo, SoundCloud, Bandcamp and Twitch links, or yt:<any link>. "
+                                       "Playlists become one row per video.", controls=(self.preset,)))
 
     def _preset_changed(self, text: str) -> None:
         ytdlp.SETTINGS.preset = text

@@ -16,9 +16,9 @@ import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
-from .constants import APP_DIR
+from .layout import CONFIG_DIR
 
-HISTORY_FILE = APP_DIR / "distill_search_history.json"
+HISTORY_FILE = CONFIG_DIR / "distill_search_history.json"
 HISTORY_MAX = 600
 
 _PUNCT = re.compile(r"[^\w\s]|_")

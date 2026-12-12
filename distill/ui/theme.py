@@ -19,6 +19,34 @@ def _mix(a: QColor, b: QColor, t: float) -> QColor:
                   round(a.blue() + (b.blue() - a.blue()) * t))
 
 
+def role(widget, ty: str, **flags) -> None:
+    """Give a label its look by name (QLabel[ty="..."] rules in the app sheet) instead of a style sheet of its own.
+    A widget with a sheet of its own is styled again, one by one, on every theme change; a named role costs nothing there.
+    Flags become properties the rules can test ([cur="true"]). Changing one on a widget already on screen needs restate()."""
+    widget.setProperty("ty", ty)
+    for key, value in flags.items():
+        widget.setProperty(key, value)
+
+
+def restate(widget) -> None:
+    """Re-read the rules for a widget whose role properties changed. A widget not yet on screen reads them when it first shows,
+    so it is left alone (and stays out of the style cache)."""
+    if not widget.testAttribute(Qt.WidgetAttribute.WA_WState_Polished):
+        return
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+def set_css(widget, css: str) -> None:
+    """setStyleSheet, unless the widget already has exactly this sheet. Every setStyleSheet re-polishes the widget and all it contains,
+    so a row that re-applies the same colours each time it is refreshed (and every bound widget on a theme change that did not touch
+    it) paid for nothing."""
+    if widget.styleSheet() != css:
+        widget.setStyleSheet(css)
+
+
 class _CatchUp(QObject):
     """Sits on a widget whose restyle was put off because it was not on screen; when the widget is shown it gets its new look."""
 
@@ -56,7 +84,7 @@ class Theme:
 
     def bind_css(self, widget, css: Callable[[], str]) -> None:
         """setStyleSheet(css()) now, and again whenever the theme changes."""
-        self.bind(widget, lambda: widget.setStyleSheet(css()))
+        self.bind(widget, lambda: set_css(widget, css()))
 
     def restyle(self, everything: bool = False) -> None:
         """Give every bound widget the current look. A widget that is not on screen (the other pages, closed sections) waits and takes it
@@ -381,6 +409,24 @@ QGroupBox::title {{ subcontrol-origin: margin; left: 14px; padding: 0 6px; color
 QSplitter::handle {{ background: transparent; }}
 QSplitter::handle:vertical:hover {{ background: {c(self.border)}; margin: 4px 0; border-radius: 1px; }}
 QStatusBar, QDialogButtonBox {{ background: transparent; }}
+QLabel[bare="true"] {{ background: transparent; border: none; border-radius: 0; padding: 0; margin: 0; }}
+QPushButton[tight="true"] {{ padding: 0; }}
+QLabel[ty="name"] {{ color: {c(self.title)}; font-weight: 500; }}
+QLabel[ty="name"][cur="true"] {{ color: {c(self.accent_text)}; font-weight: 600; }}
+QLabel[ty="tile"] {{ color: {c(self.title)}; font-weight: 600; }}
+QLabel[ty="dim"] {{ color: {c(self.fg3)}; font-size: 9pt; }}
+QLabel[ty="dim"][lit="true"] {{ color: {c(self.accent_text)}; }}
+QLabel[ty="dim0"] {{ color: {c(self.fg3)}; }}
+QLabel[ty="mid"] {{ color: {c(self.fg2)}; font-size: 9pt; }}
+QLabel[ty="star"] {{ background: rgba(10, 12, 18, 170); border-radius: 12px; }}
+QToolButton[ib] {{ background: transparent; border: none; border-radius: 999px; }}
+QToolButton[ib]::menu-indicator {{ image: none; }}
+QToolButton[ib="filled"] {{ background: {c(self.btn[0])}; }}
+QToolButton[ib="scrim"] {{ background: rgba(10, 12, 18, 150); }}
+QToolButton[ib="soft"]:hover {{ background: {c(self.hover)}; }}
+QToolButton[ib="filled"]:hover {{ background: {c(self.btn_hover[0])}; }}
+QToolButton[ib="scrim"]:hover {{ background: rgba(10, 12, 18, 205); }}
+QToolButton[ib]:disabled {{ background: transparent; }}
 """
 
 

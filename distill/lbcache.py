@@ -21,9 +21,9 @@ import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
-from .constants import APP_DIR
+from .layout import CACHE_DIR as APP_CACHE_DIR
 
-CACHE_DIR = APP_DIR / "lb_cache"
+CACHE_DIR = APP_CACHE_DIR / "launchbox"
 ENABLED = True  # tests that mean to see every request switch it off
 SEARCH_TTL = 3 * 86400  # search results: a new game can appear, so these are looked at again sooner
 PAGE_TTL = 14 * 86400  # a game's details and images pages

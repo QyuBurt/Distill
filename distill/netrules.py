@@ -2,7 +2,7 @@
 request headers (Referer, User-Agent, anything else a site insists on).
 
 No Qt in here. The runner asks `GATE.try_acquire(host)` before it starts a file and calls `THROTTLE.consume(...)` after
-every chunk it reads. Rules live in distill_rules.json next to the app and take effect on running downloads at once."""
+every chunk it reads. Rules live in distill_rules.json in the data folder and take effect on running downloads at once."""
 from __future__ import annotations
 
 import json
@@ -14,9 +14,9 @@ from datetime import datetime
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .constants import APP_DIR
+from .layout import CONFIG_DIR
 
-RULES_FILE = APP_DIR / "distill_rules.json"
+RULES_FILE = CONFIG_DIR / "distill_rules.json"
 MAX_SEGMENTS = 16
 UNLIMITED, PAUSED = 0, -1  # values of a speed limit in KB/s; anything above is a real limit
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

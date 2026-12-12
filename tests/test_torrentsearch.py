@@ -92,7 +92,7 @@ class MagnetTests(unittest.TestCase):
     def test_tracker_list_parsing_and_fallback(self):
         text = "udp://a:1/announce\n\nhttp://b/announce\nnot a tracker\nudp://a:1/announce\n"
         self.assertEqual(ts.parse_trackers(text), ["udp://a:1/announce", "http://b/announce"])
-        with mock.patch.object(ts, "TRACKERS_FILE", ts.APP_DIR / "definitely-not-here.txt"):
+        with mock.patch.object(ts, "TRACKERS_FILE", ts.CACHE_DIR / "definitely-not-here.txt"):
             self.assertEqual(ts.trackers(), list(ts.BUNDLED_TRACKERS[:ts.MAGNET_TRACKERS]))
 
     def test_torrent_infohash_is_sha1_of_the_info_dictionary(self):

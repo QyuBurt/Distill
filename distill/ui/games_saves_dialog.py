@@ -2,6 +2,8 @@
 (before a RetroArch or core update, say). The work is savebackup.py; only RetroArch's saves are known to Distill."""
 from __future__ import annotations
 
+from .widgets import symbolize
+
 import threading
 import time
 
@@ -55,10 +57,10 @@ class SavesDialog(FramelessDialog):
         foot = QHBoxLayout()
         foot.setContentsMargins(22, 12, 22, 14)
         foot.setSpacing(8)
-        self.delete_btn = QPushButton("Delete")
+        self.delete_btn = symbolize(QPushButton("Delete"), "trash", "Delete", width=44, danger=True)
         self.delete_btn.setAutoDefault(False)
         self.delete_btn.clicked.connect(self._delete)
-        self.restore_btn = QPushButton("Restore")
+        self.restore_btn = symbolize(QPushButton("Restore"), "undo", "Restore", width=44)
         self.restore_btn.setAutoDefault(False)
         self.restore_btn.setToolTip("Put this backup's saves back where the emulator keeps them (what they replace is backed up first)")
         self.restore_btn.clicked.connect(self._restore)

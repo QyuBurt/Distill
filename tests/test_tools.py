@@ -51,7 +51,7 @@ class AssetChoiceTests(unittest.TestCase):
 class PkgExtractorManagerTests(TempDirTest):
     def setUp(self):
         super().setUp()
-        patcher = mock.patch.object(tools, "APP_DIR", self.tmp)
+        patcher = mock.patch.object(tools, "TOOLS_DIR", self.tmp / "data" / "tools")
         patcher.start()
         self.addCleanup(patcher.stop)
         patcher = mock.patch.dict("os.environ", {"LOCALAPPDATA": ""})
@@ -60,8 +60,8 @@ class PkgExtractorManagerTests(TempDirTest):
         self.events: list[tuple] = []
         self.mgr = PkgExtractorManager(self.events.append)
 
-    def test_lives_under_the_app_folder(self):
-        self.assertEqual(self.mgr.root, self.tmp / "tools" / "pkg-extractor")
+    def test_lives_under_the_data_folder(self):
+        self.assertEqual(self.mgr.root, self.tmp / "data" / "tools" / "pkg-extractor")
         self.assertTrue(self.mgr.root.is_dir())
 
     def test_labels_and_tags(self):
@@ -125,14 +125,14 @@ class PkgExtractorManagerTests(TempDirTest):
 
     def test_a_hand_placed_copy_is_found(self):
         self.assertIsNone(self.mgr._local_copy())
-        exe = self.write("tools/pkg-extractor/pkg_extractor.exe", EXE)
+        exe = self.write("data/tools/pkg-extractor/pkg_extractor.exe", EXE)
         self.assertEqual(self.mgr._local_copy(), exe)
 
     def test_cached_copy_needs_a_matching_tag_and_a_file(self):
         self.assertIsNone(self.mgr.cached())
         (self.mgr.root / "current.txt").write_text("PKG_EXTRACTOR_1_1")
         self.assertIsNone(self.mgr.cached())  # named, but not on disk
-        exe = self.write("tools/pkg-extractor/PKG_EXTRACTOR_1_1/pkg_extractor.exe", EXE)
+        exe = self.write("data/tools/pkg-extractor/PKG_EXTRACTOR_1_1/pkg_extractor.exe", EXE)
         self.assertEqual(self.mgr.cached(), ("PKG_EXTRACTOR_1_1", exe))
         (self.mgr.root / "current.txt").write_text("../../evil")
         self.assertIsNone(self.mgr.cached())  # a tag that doesn't match the pattern is never followed

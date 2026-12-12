@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 from .constants import ILLEGAL_NAME_CHARS, LINE_SPLIT_RE, PERCENT_RE, SUBPROCESS_FLAGS
+from .layout import KEYS_DIR
 from .models import BatchSummary, Failure, fmt_size, path_bytes
 from .system import bind_to_app_lifetime, file_size, free_bytes, tree_size
 
@@ -239,14 +240,14 @@ def check_prod_keys(path: str) -> str:
 
 
 def default_key_files() -> tuple[str, str]:
-    """(prod.keys, title.keys) found in the places Switch tools look: ~/.switch and beside the app. '' when not found."""
+    """(prod.keys, title.keys) found in the places Switch tools look: ~/.switch, the keys folder in data, and beside the app. '' when not found."""
     from .constants import APP_DIR
     homes = []
     try:
         homes.append(Path.home() / ".switch")
     except RuntimeError:
         pass
-    homes += [APP_DIR, APP_DIR / "keys"]
+    homes += [KEYS_DIR, APP_DIR, APP_DIR / "keys"]  # (keys/ beside the app is where an older version looked)
     found = []
     for name in ("prod.keys", "title.keys"):
         found.append(next((str(h / name) for h in homes if (h / name).is_file()), ""))

@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import ytdlp
-from .constants import APP_DIR, SUBPROCESS_FLAGS
+from .constants import SUBPROCESS_FLAGS
+from .layout import MUSIC_DIR
 from .soundtracks import Album, LinkError, Track, match_score, search_name
 
 NAME = "youtube"
@@ -561,7 +562,7 @@ class YouTubeProvider:
         return tracks
 
 
-CACHE_DIR = APP_DIR / "youtube_audio"
+CACHE_DIR = MUSIC_DIR / "youtube_audio"
 CACHE_KEEP = 40  # files kept: the newest
 _LOCK = threading.Lock()
 _PARTIAL = (".part", ".ytdl", ".temp", ".tmp")

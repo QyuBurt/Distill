@@ -17,7 +17,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from .constants import APP_DIR
+from .layout import MUSIC_DIR
 from .soundtracks import Album, LOCAL_SOURCE, split_detail, Track  # noqa: F401  (split_detail is re-exported)
 
 
@@ -33,7 +33,7 @@ def _use_time() -> float:
         return now
 
 
-DB_FILE = APP_DIR / "distill_media.db"
+DB_FILE = MUSIC_DIR / "distill_media.db"
 SCHEMA_VERSION = 1
 
 MB = 1024 * 1024

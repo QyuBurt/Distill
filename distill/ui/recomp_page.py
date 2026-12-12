@@ -43,7 +43,7 @@ from .posterart import paint_placeholder, placeholder_pixmap
 from .recomp_group import GroupPicker
 from .source_dialog import SourceDialog
 from .uninstall_dialog import Entry, RemoveError, UninstallDialog
-from .widgets import accent_button, AnimRadio, BackdropView, Card, detail_shell, ModalStack, SegmentedStrip, hint, symbolize
+from .widgets import accent_button, AnimRadio, BackdropView, Card, detail_shell, FolderStrip, ModalStack, SegmentedStrip, hint, symbolize
 
 POSTER_W, POSTER_H = 176, 250  # the cover, 7:10
 CELL_W, CELL_H = 196, 346
@@ -512,16 +512,6 @@ class RecompMixin:
         lay = QVBoxLayout(view)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        folder_card = Card()
-        folder = QHBoxLayout()
-        folder.setSpacing(8)
-        label = QLabel("Recomps folder")
-        label.setObjectName("muted")
-        self.rc_root_edit = QLineEdit()
-        self.rc_root_edit.setReadOnly(True)
-        self.rc_root_edit.setPlaceholderText("Not set. New installs go into Distill's own folder; pick one to keep them all together.")
-        self.rc_root_edit.setToolTip("Where recomps are installed, and the place Distill looks for ones you already have. "
-                                     "Updates keep your saves and settings: only files the download replaces are touched.")
         self.rc_root_btn = QPushButton("Browse...")
         self.rc_root_btn.clicked.connect(self._rc_choose_root)
         symbolize(self.rc_root_btn, "folder-open", "Choose the Recomps folder")
@@ -529,12 +519,12 @@ class RecompMixin:
         self.rc_scan_btn.setToolTip("Look in the Recomps folder for recomps you already have, and link them. Nothing is changed.")
         self.rc_scan_btn.clicked.connect(self._rc_scan_clicked)
         symbolize(self.rc_scan_btn, "search", "Find installed: " + self.rc_scan_btn.toolTip())
-        folder.addWidget(label)
-        folder.addWidget(self.rc_root_edit, 1)
-        folder.addWidget(self.rc_root_btn)
-        folder.addWidget(self.rc_scan_btn)
-        folder_card.add(folder)
-        lay.addWidget(folder_card)
+        # where recomps live is set up once: a quiet line of text (not a card with an input in it) once it is set
+        self.rc_root_edit = FolderStrip("Recomps folder", "Not set. New installs go into Distill's own folder; pick one to keep them all together.",
+                                        "Where recomps are installed, and the place Distill looks for ones you already have. "
+                                        "Updates keep your saves and settings: only files the download replaces are touched.",
+                                        SegmentedStrip().add_all(self.rc_root_btn, self.rc_scan_btn))
+        lay.addWidget(self.rc_root_edit)
         bar = QHBoxLayout()  # two rows: filters on top, actions below, so the page never needs more width than the window has
         bar.setSpacing(8)
         actions = QHBoxLayout()
@@ -620,7 +610,7 @@ class RecompMixin:
                 else:
                     column.addWidget(box)
                 box.toggled.connect(self._rc_filters_changed)
-        self.rc_filter_clear = QPushButton("Clear filters")
+        self.rc_filter_clear = symbolize(QPushButton("Clear filters"), "close", "Clear filters", width=44)
         self.rc_filter_clear.setAutoDefault(False)
         self.rc_filter_clear.clicked.connect(self._rc_clear_filters)
         column.addWidget(self.rc_filter_clear)
@@ -629,7 +619,7 @@ class RecompMixin:
         self.rc_filter_menu.addAction(holder)
         T.bind(self.rc_filter_btn, self._rc_paint_filters)
         self._rc_filters_changed()
-        self.rc_check_btn = QPushButton("Check my library")
+        self.rc_check_btn = symbolize(QPushButton("Check my library"), "check", "Check my library", width=44)
         self.rc_check_btn.setToolTip("Compare the Games library (including games on your sources that aren't downloaded yet) and the last Library Report with "
                                      "what each project needs. Files are only read, never changed.")
         self.rc_check_btn.clicked.connect(self._rc_check_library)
@@ -768,8 +758,10 @@ class RecompMixin:
         self.rcd_bookmark.setProperty("bookmarked", False)
         T.bind(self.rcd_bookmark, self._rc_paint_bookmark)
         self.rcd_bookmark.clicked.connect(lambda: self._rc_toggle_bookmark(self._rc_current))
-        self.rcd_play = QPushButton("Play")
-        self.rcd_play.clicked.connect(self._rc_play)
+        self.rcd_play = QPushButton("Play")  # Play while Install / Update leads; once the project is installed and current, Play moves to the big button and this one is Reinstall
+        self.rcd_play.clicked.connect(self._rc_small_action)
+        self._rc_main_role = ""
+        self._rc_small_icon = "play"
         self.rcd_more = QPushButton("Open folder")
         self.rcd_more.clicked.connect(self._rc_open_folder)
         self.rcd_locate = QPushButton("I already have it...")  # (an icon: the words are its tooltip)
@@ -1411,8 +1403,7 @@ class RecompMixin:
         self.rcd_facts_box.setVisible(self.rcd_fact_chips.count() > 1)
         self.rcd_title.setText(r.name)
         self.rcd_sub.setText(f"Plays {r.game}  ·  by {r.repo.split('/')[0]}")
-        self.rcd_desc.setText(self._rc_para(r.description) if r.description else "")
-        self.rcd_desc.setVisible(bool(r.description))
+        self.rcd_desc.setVisible(False)  # (the "From the developers" card below says this, and falls back to this text: it was on the page twice)
         links = rc.repo_links(r)  # (GitHub, or the site the project lives on)
         if r.website:
             links.insert(0, ("Website", r.website))
@@ -1599,10 +1590,33 @@ class RecompMixin:
         self.rcd_source.setToolTip("Install from a different repository: the one it was listed with, another the app knows, or an address you type.")
         self.rcd_facts.set_facts(rows)
         unknown = bool(inst and inst.linked and not inst.version)  # linked, version not known: the latest release is offered as an update
-        self.rcd_main.setText("Cancel" if busy else "Update" if update or unknown else "Install" if not inst else "Reinstall")
-        self.rcd_main.setEnabled(busy or (isinstance(latest, tuple) and not shared))
+        # Installed and up to date: Play is the thing to do, so it is the big button, and the rarer Reinstall takes the small one's place.
+        play_leads = bool(inst is not None and not busy and not (update or unknown) and not gone)
+        self._rc_main_role = "play" if play_leads else "install"
+        can_download = isinstance(latest, tuple) and not shared
+        why_not = self._rc_install_reason(r, inst, latest, unavailable, shared)
+        if play_leads:
+            self.rcd_main.setText("Play")
+            self.rcd_main.setEnabled(True)
+            self.rcd_main.setToolTip(f"Start {r.name}.")
+        else:
+            self.rcd_main.setText("Cancel" if busy else "Update" if update or unknown else "Install" if not inst else "Reinstall")
+            self.rcd_main.setEnabled(busy or can_download)
+            self.rcd_main.setToolTip("" if busy or can_download else why_not)  # a disabled button says why, as its tooltip
+        small = "refresh" if play_leads else "play"
+        if small != self._rc_small_icon:
+            symbolize(self.rcd_play, small, "")
+            self._rc_small_icon = small
+        if play_leads:
+            self.rcd_play.setAccessibleName("Reinstall")
+            self.rcd_play.setToolTip("Reinstall: download this version again over your install. Only the files the download replaces are touched." if can_download
+                                     else f"Reinstall isn't available: {why_not[0].lower() + why_not[1:] if why_not else 'the download is not known yet.'}")
+            self.rcd_play.setEnabled(can_download)
+        else:
+            self.rcd_play.setAccessibleName("Play")
+            self.rcd_play.setToolTip("Play")
+            self.rcd_play.setEnabled(inst is not None and not busy and not gone)
         motion.set_visible(self.rcd_play, inst is not None, axis="width", animate=animate)
-        self.rcd_play.setEnabled(inst is not None and not busy and not gone)
         self.rcd_locate.setEnabled(not busy)
         forget = bool(inst and inst.linked)
         self.rcd_remove.setAccessibleName("Remove" if forget else "Uninstall")  # (an icon: the words are the tooltip and the accessible name)
@@ -1616,6 +1630,19 @@ class RecompMixin:
         self.rcd_unlist.setEnabled(not busy)
         motion.set_visible(self.rcd_bar, busy, axis="height", animate=animate)
         self._rc_notes_title()
+
+    @staticmethod
+    def _rc_install_reason(r: rc.Recomp, inst, latest, unavailable: bool, shared: bool) -> str:
+        """Why Install / Update / Reinstall can't be pressed right now, in a sentence (the button's tooltip); '' when it can."""
+        if shared:
+            return "This copy shares a folder with other programs, so Distill will start it but won't update or replace it."
+        if isinstance(latest, tuple):
+            return ""
+        if isinstance(latest, str):
+            return latest  # e.g. "No download for windows in the recent releases. Use the GitHub link."
+        if unavailable:
+            return "This project isn't available to download any more."
+        return "Still looking up the latest release. This lights up when a download for your system is found."
 
     # ---- latest release -------------------------------------------------------------------------------------
     def _rc_fetch_latest(self, r: rc.Recomp, force: bool = False) -> None:
@@ -1687,6 +1714,20 @@ class RecompMixin:
 
     # ---- install / update / play ----------------------------------------------------------------------------
     def _rc_main_action(self) -> None:
+        """The big button: Play once the project is installed and current, else Install / Update / Reinstall / Cancel."""
+        if self._rc_main_role == "play":
+            self._rc_play()
+        else:
+            self._rc_install_action()
+
+    def _rc_small_action(self) -> None:
+        """The small icon button: Reinstall while Play leads, else Play."""
+        if self._rc_main_role == "play":
+            self._rc_install_action()
+        else:
+            self._rc_play()
+
+    def _rc_install_action(self) -> None:
         r = self._rc_by_id.get(self._rc_current)
         if r is None:
             return

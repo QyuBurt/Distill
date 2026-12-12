@@ -19,7 +19,7 @@ from .. import artprogress, lbthrottle
 from ..batch import BatchRunner
 from .. import crashlog
 from ..constants import PKG_LAYOUTS, PS3_OUTPUTS, RVZ_MAX_LEVEL
-from ..runview import ART, DL, TOOL, bar_jobs, eta_bits, view_of
+from ..runview import ART, DL, IMPORT, TOOL, bar_jobs, eta_bits, view_of
 from ..switchconv import SwitchConfig, SwitchRunner
 from ..models import BatchSummary, Config, fmt_duration, space_report
 from ..system import resolve_tool_path
@@ -171,6 +171,10 @@ class RunMixin:
         prog = getattr(self, "_gm_progress", None)
         return ("games", "Getting covers and details") if prog is not None and prog.running() else None
 
+    def _import_target(self) -> tuple[str, str] | None:
+        """(page, what it is doing) while a YouTube Music library import runs in the background, else None."""
+        return ("sound", "Importing from YouTube Music") if getattr(self, "_yti_stop", None) is not None else None
+
     def _run_target(self) -> tuple[str, str] | None:
         """The job the bar along the bottom would stand for first: a conversion, else the download run."""
         return self._tool_target() or self._dl_target()
@@ -194,7 +198,7 @@ class RunMixin:
         bar = getattr(self, "run_bar", None)
         if bar is None or not hasattr(self, "_panel_mode"):
             return
-        jobs = bar_jobs(self._tool_target(), self._dl_target(), self._art_target())  # a conversion first, then the download, then the covers
+        jobs = bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target())  # a conversion first, then the download, the covers, the import
         away = bool(jobs)
         if away:
             view, key, _label = jobs[0]
@@ -218,6 +222,10 @@ class RunMixin:
     def _away_facts(self, away_jobs: list) -> tuple[str, str, int]:
         """(page title, "Converting  |  3 / 12  (+1 more)", how far 0..1000) for the first of the jobs running on another page."""
         view, key, label = away_jobs[0]
+        if view == IMPORT:  # the YouTube Music import: how many albums and artists are looked up, and how long it will take
+            prog = self._yti_prog
+            more = f"  (+{len(away_jobs) - 1} more)" if len(away_jobs) > 1 else ""
+            return PAGE_INFO[key][0] if key in PAGE_INFO else key, prog.detail() + more, round(prog.fraction * 1000)
         if view == ART:  # the Games page's covers and details: what is being grabbed, how many are done and how long it will take
             snap = self._gm_progress.snapshot()
             more = f"  (+{len(away_jobs) - 1} more)" if len(away_jobs) > 1 else ""

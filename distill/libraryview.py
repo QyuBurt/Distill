@@ -18,6 +18,12 @@ FILTERS = (("albums", "Albums"), ("artists", "Artists"), ("songs", "Songs"), ("p
 SONG_PREFIX = "v:"
 
 
+def sort_key(name: str) -> tuple[str, str]:
+    """A name's place in an alphabetical list: case never matters and a leading 'The ' is ignored ('The O'Jays' sits under O)."""
+    low = (name or "").strip().casefold()
+    return (low[4:] if low.startswith("the ") and len(low) > 4 else low, low)
+
+
 def is_song(entry: LibraryEntry) -> bool:
     return entry.ident.startswith(SONG_PREFIX)
 
@@ -87,7 +93,7 @@ class ArtistItem:
 
 
 def artist_items(entries: list[LibraryEntry], followed: list[st.Album]) -> list[ArtistItem]:
-    """Followed artists first (the order they were followed), then the other artists of what is kept, most albums first."""
+    """Every artist you follow and every artist of what is kept, alphabetically (followed or not: the tile says which)."""
     counts: dict[str, int] = {}
     names: dict[str, str] = {}
     for e in entries:
@@ -100,13 +106,13 @@ def artist_items(entries: list[LibraryEntry], followed: list[st.Album]) -> list[
         key = rec.title.casefold()
         taken.add(key)
         out.append(ArtistItem(rec.title, rec, counts.get(key, 0)))
-    rest = sorted((k for k in counts if k not in taken), key=lambda k: (-counts[k], k))
-    return out + [ArtistItem(names[k], None, counts[k]) for k in rest]
+    out += [ArtistItem(names[k], None, counts[k]) for k in counts if k not in taken]
+    return sorted(out, key=lambda a: sort_key(a.name))
 
 
 def song_items(entries: list[LibraryEntry]) -> list[LibraryEntry]:
-    """Songs kept on their own (an album of one track), newest first as `entries` is."""
-    return [e for e in entries if is_song(e)]
+    """Songs kept on their own (an album of one track), alphabetically."""
+    return sorted((e for e in entries if is_song(e)), key=lambda e: sort_key(e.title))
 
 
 def matches(entry_title: str, text: str) -> bool:

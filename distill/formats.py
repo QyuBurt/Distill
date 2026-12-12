@@ -14,9 +14,10 @@ from pathlib import Path
 from typing import Callable
 
 from .constants import (
-    APP_DIR, CUE_FILE_RE, DOLPHIN_ONLY_EXTENSIONS, DVD_ISO_MIN_BYTES,
+    CUE_FILE_RE, DOLPHIN_ONLY_EXTENSIONS, DVD_ISO_MIN_BYTES,
     GDI_FILE_RE, ILLEGAL_NAME_CHARS,
 )
+from .layout import CACHE_DIR
 from .system import file_size, iter_files, read_head
 
 
@@ -385,7 +386,7 @@ def locate_pkg_root(folder: Path) -> Path:
 
 
 def find_anyps5_libs(relinker: Path) -> Path | None:
-    """The folder of AnyPS5 system libraries (.prx) that belongs to a relinker: beside it (./tools/anyps5/<tag>/libs),
+    """The folder of AnyPS5 system libraries (.prx) that belongs to a relinker: beside it (./data/tools/anyps5/<tag>/libs),
     or where an AnyPS5 source build puts them (build/core/libs/libs, with the relinker in build/core/relinker)."""
     for cand in (relinker.parent / "libs", relinker.parent.parent / "libs" / "libs", relinker.parent.parent.parent / "libs"):
         try:
@@ -497,7 +498,7 @@ def is_xbox_image(path: Path) -> bool:
 PS3_SECTOR = 2048
 
 
-PS3_NAME_CACHE = APP_DIR / "ps3_names.json"  # source ISO name + size -> "Game Name - Title ID" (lets a re-run skip finished titles)
+PS3_NAME_CACHE = CACHE_DIR / "ps3_names.json"  # source ISO name + size -> "Game Name - Title ID" (lets a re-run skip finished titles)
 
 
 _PS3_CACHE_LOCK = threading.Lock()

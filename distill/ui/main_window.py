@@ -11,7 +11,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEasingCurve, QEvent, QRect, QSize, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRect, QSize, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QLineEdit,
@@ -21,11 +21,13 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from ..constants import APP_DIR, APP_NAME, APP_VERSION, RVZ_MAX_LEVEL
+from ..constants import APP_NAME, APP_VERSION, RVZ_MAX_LEVEL
+from ..layout import CONFIG_DIR, LOGS_DIR
 from ..downloads import DownloadRunner, load_logins, LOGINS
 from ..netrules import load_rules
 from ..ytdlp import load_settings as load_ytdlp_settings
 from ..orgpages import ORG_PAGES
+from . import boot_splash
 from ..pagesummary import workflow_summary
 from ..runview import DL, RunFacts, bar_jobs, controls, view_of
 from .update_prompt import UpdatePromptMixin
@@ -197,10 +199,13 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._dl_save_timer.setInterval(1500)
         self._dl_save_timer.timeout.connect(self._dl_save_session)
 
+        boot_splash.advance(0.08)
         self._build_ui()
+        boot_splash.advance(0.92)
         self._apply_theme()
+        boot_splash.advance(0.97)
         self._dl_restore_session()
-        self._first_run = not persist.SETTINGS_FILE.exists() and not any(APP_DIR.glob("distill_*.json"))
+        self._first_run = not persist.SETTINGS_FILE.exists() and not any(CONFIG_DIR.glob("distill_*.json"))
         self._settings_restore()
         QTimer.singleShot(600, self._maybe_whats_new)
         QTimer.singleShot(800, self._aquarium_boot)
@@ -227,17 +232,36 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
     def _apply_theme(self, palette: bool = True) -> None:
         if self._theming:
             return
+        if getattr(self, "_applied_dark", None) is T.dark:
+            # This look is already on. The echoes of our own change (the palette / colour-scheme events that arrive a moment later) used to
+            # run the whole restyle a second time. All that can have drifted is the app palette (Qt resets it on a scheme event): put it back.
+            self._theming = True
+            try:
+                if palette:
+                    self._apply_palette()
+            finally:
+                self._theming = False
+            return
         self._theming = True
+        marks = self._theme_marks = [("start", time.perf_counter())]
         try:
             T.refresh()
             if palette:
                 self._apply_palette()
+            marks.append(("palette", time.perf_counter()))
             qss = self._qss_cache.get(T.dark) or self._qss_cache.setdefault(T.dark, T.qss())  # built once per look
             if qss != self._qss:
                 self._qss = qss
-                QApplication.instance().setStyleSheet(qss)
+                # On the window, not the app. An app-wide sheet change re-styles every styled widget AND, for each one, everything
+                # inside it again (about 9,000 widgets x their depth: 20 s). A window's sheet walks its own tree about twice.
+                # (Dialogs and menus are children of the window, so they get it too.)
+                QApplication.instance().setStyleSheet("")
+                self.setStyleSheet(qss)
+            marks.append(("app sheet", time.perf_counter()))
             T.restyle()  # widgets that were given colours of their own when they were built
+            marks.append(("bound", time.perf_counter()))
             self._remap_item_colours()  # text colours stored on list rows when they were made
+            marks.append(("rows", time.perf_counter()))
             for nav in self.nav_items.values():
                 nav.update()
             if hasattr(self, "settings_nav"):
@@ -254,27 +278,60 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
                 self._log_hl.refresh_colours()
             if hasattr(self, "now_playing"):
                 self.now_playing.refresh_theme()
+            marks.append(("misc", time.perf_counter()))
+            self._applied_dark = T.dark
         finally:
             self._theming = False
 
     def _remap_item_colours(self) -> None:
         """Rows in the lists carry text colours of their own (a game's name, a status, a Disc header), set when the row was
-        made. Move each from the old look's colour to the new look's, or light-grey dark-theme text stays on a white list."""
-        from PySide6.QtGui import QBrush
-        from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItemIterator
+        made. Move each from the old look's colour to the new look's, or light-grey dark-theme text stays on a white list.
+
+        Only the lists on screen are walked now. A list on a page nobody can see (the games library, the queue, the findings) is walked
+        when it is first shown, if the look has changed since it was last done: the walk visits every row of every column."""
+        from PySide6.QtWidgets import QTreeWidget
         for tree in self.findChildren(QTreeWidget):
-            was = tree.blockSignals(True)  # recolouring is not an edit: keep itemChanged handlers out of it
-            try:
+            if tree.isVisible():
+                self._remap_tree(tree)
+            else:
+                if getattr(tree, "_remapped_dark", None) is T.dark:
+                    continue  # it already has this look's colours
+                if not getattr(tree, "_remap_catcher", False):
+                    tree._remap_catcher = True
+                    tree.installEventFilter(self._tree_catcher())
+
+    def _tree_catcher(self):
+        catcher = getattr(self, "_tree_catch", None)
+        if catcher is None:
+            win = self
+
+            class _TreeCatch(QObject):
+                def eventFilter(self, obj, event):
+                    if event.type() == QEvent.Type.Show and getattr(obj, "_remapped_dark", None) is not T.dark:
+                        win._remap_tree(obj)
+                    return False
+
+            catcher = self._tree_catch = _TreeCatch(self)
+        return catcher
+
+    def _remap_tree(self, tree) -> None:
+        from PySide6.QtGui import QBrush
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+        was = tree.blockSignals(True)  # recolouring is not an edit: keep itemChanged handlers out of it
+        try:
+            if getattr(tree, "_remapped_dark", None) is not None or getattr(self, "_applied_dark", None) is not None:
+                cols = range(tree.columnCount())
                 it = QTreeWidgetItemIterator(tree)
                 while (item := it.value()) is not None:
-                    for col in range(tree.columnCount()):
+                    for col in cols:
                         brush = item.foreground(col)
                         if brush.style() != Qt.BrushStyle.NoBrush and (new := T.remap(brush.color())) is not None:
                             item.setForeground(col, QBrush(new))
                     it += 1
-            finally:
-                tree.blockSignals(was)
-            tree.viewport().update()
+        finally:
+            tree.blockSignals(was)
+        tree._remapped_dark = T.dark
+        tree.viewport().update()
 
     _qss_cache: dict = {}
 
@@ -333,7 +390,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
     def _toggle_theme(self) -> None:
         """Dark <-> light. The window as it is now is photographed and laid over the new look, then wiped away from the top left
         to the bottom right (no wipe when motion is reduced). With DISTILL_THEME_TIMING=1 in the environment, where the time went is
-        appended to theme_timing.txt beside Distill."""
+        appended to theme_timing.txt in the logs folder."""
         if getattr(self, "_wipe", None) is not None:
             return  # one change at a time
         marks = [("start", time.perf_counter())]
@@ -362,15 +419,39 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         marks.append(("finish", time.perf_counter()))
         self._log_theme_timing(marks)
 
+    def _widget_census(self) -> str:
+        """For DISTILL_THEME_TIMING: how many widgets each page holds, how many of them have been polished (the app sheet re-styles only
+        those) and how many carry a style sheet of their own."""
+        from PySide6.QtWidgets import QWidget
+        a = Qt.WidgetAttribute.WA_WState_Polished
+        lines = []
+        tot = pol = own = 0
+        for key, page in list(self.pages.items()) + [("(rest of window)", self)]:
+            ws = page.findChildren(QWidget)
+            n, p, o = len(ws), sum(1 for w in ws if w.testAttribute(a)), sum(1 for w in ws if w.styleSheet())
+            lines.append(f"    {key}: {n} widgets, {p} polished, {o} with their own sheet")
+            if key != "(rest of window)":
+                tot, pol, own = tot + n, pol + p, own + o
+        all_w = QApplication.allWidgets()
+        lines.append(f"    pages total: {tot} widgets, {pol} polished, {own} own sheets; app has {len(all_w)} widgets, "
+                     f"{sum(1 for w in all_w if w.testAttribute(a))} polished, {sum(1 for w in all_w if w.styleSheet())} with sheets, "
+                     f"window sheet {len(self.styleSheet())} chars")
+        return "\n".join(lines) + "\n"
+
     def _log_theme_timing(self, marks: list[tuple[str, float]]) -> None:
         if not os.environ.get("DISTILL_THEME_TIMING"):
             return
         parts = [f"{name} {1000 * (t - before):.0f} ms" for (_n, before), (name, t) in zip(marks, marks[1:])]
+        inner = getattr(self, "_theme_marks", None) or []
+        if inner:
+            parts.append("[" + ", ".join(f"{name} {1000 * (t - before):.0f} ms" for (_n, before), (name, t) in zip(inner, inner[1:])) + "]")
         stale = len(T._stale)
+        census = self._widget_census()
         try:
-            with open(APP_DIR / "theme_timing.txt", "a", encoding="utf-8") as f:
+            with open(LOGS_DIR / "theme_timing.txt", "a", encoding="utf-8") as f:
                 f.write(f"{time.strftime('%H:%M:%S')}  to {'dark' if T.dark else 'light'}: {', '.join(parts)}, total {1000 * (marks[-1][1] - marks[0][1]):.0f} ms "
                         f"({stale} widgets waiting for their page)\n")
+                f.write(census)
         except OSError:
             pass
 
@@ -553,16 +634,29 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self.splitter.setHandleWidth(10)
         self.stack = SizedStack()
         self.perf_slots: dict[str, QVBoxLayout] = {}  # each split page's right column: the shared Performance card moves into the one showing
-        self.pages: dict[str, QWidget] = {mode: self._build_tab(mode) for mode in self.MODES}
+        total = len(self.MODES) + len(ORG_PAGES) + 7  # page builds, for the start-up logo's fill (boot_splash.advance)
+        built = [0]
+
+        def built_one() -> None:
+            built[0] += 1
+            boot_splash.advance(0.12 + 0.78 * built[0] / total)
+
+        self.pages: dict[str, QWidget] = {}
+        for mode in self.MODES:
+            self.pages[mode] = self._build_tab(mode)
+            built_one()
         for org_page in ORG_PAGES:
             self.pages[org_page.key] = self._build_org_page(org_page)
-        self.pages["dl"] = self._build_dl_page()
-        self.pages["sound"] = self._build_sound_page()  # after the download page: it shares that page's Save-to folder
-        self.pages["switch"] = self._build_switch_page()
-        self.pages["games"] = self._build_games_page()
-        self.pages["recomps"] = self._build_recomp_page()
-        self.pages["emus"] = self._build_emulator_page()
-        self.pages["convert"] = self._build_convert_page()  # after the Settings tool rows exist: its cards read their state
+            built_one()
+        for key, build in (("dl", self._build_dl_page),
+                           ("sound", self._build_sound_page),  # after the download page: it shares that page's Save-to folder
+                           ("switch", self._build_switch_page),
+                           ("games", self._build_games_page),
+                           ("recomps", self._build_recomp_page),
+                           ("emus", self._build_emulator_page),
+                           ("convert", self._build_convert_page)):  # after the Settings tool rows exist: its cards read their state
+            self.pages[key] = build()
+            built_one()
         for page in self.pages.values():
             self.stack.addWidget(page)
         self.perf = self._build_perf_card()
@@ -574,7 +668,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._inner_lay = il  # (Distill Resonance gives the stack all the room: its lists run the full length of the window)
         self.perf.setParent(inner)  # lives inside the showing page's right column (see _place_perf)
         self.perf.hide()
-        self.perf.header.setChecked(True)
+        self.perf.header.setChecked(False)  # threads, disk mode and temp folder are set once and left: folded, with a line saying what they are set to
         il.addStretch(1)
         self.settings_scroll = QScrollArea()
         self.settings_scroll.setWidgetResizable(True)
@@ -603,11 +697,13 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self.start_btn = AuraButton("Start Batch Conversion")  # drifting gradient and glow while a batch runs
         self.start_btn.clicked.connect(self._start_processing)
         self.pause_btn = PressButton("Pause")
-        self.pause_btn.setFixedHeight(40)
+        self.pause_btn.set_symbols({"Pause": "pause", "Resume": "play"})  # symbols: their words are in the tooltips (Ctrl+P / Ctrl+.)
+        self.pause_btn.setFixedSize(64, 40)
         self.pause_btn.setEnabled(False)
         self.pause_btn.clicked.connect(self._toggle_pause)
         self.stop_btn = PressButton("Stop", danger=True)
-        self.stop_btn.setFixedHeight(40)
+        self.stop_btn.set_symbols({"Stop": "stop"})
+        self.stop_btn.setFixedSize(64, 40)
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop_run)
         bl.addWidget(self.start_btn, 3)
@@ -828,7 +924,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._watch.setInterval(120)
         self._watch.timeout.connect(self._side_watch_tick)
         self._glass_timer = QTimer(self)  # keeps the frosted backdrop live while the sidebar is out
-        self._glass_timer.setInterval(40)
+        self._glass_timer.setInterval(100)  # the backdrop is a blur: 10 refreshes a second look the same as 25 and cost 60 % less
         self._glass_timer.timeout.connect(self._glass_tick)
         body.resized.connect(self._place_sidebar)
 
@@ -987,7 +1083,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             self._nav_click(pages[n - 1])
 
     def _run_bar_clicked(self) -> None:
-        if jobs := bar_jobs(self._tool_target(), self._dl_target(), self._art_target()):
+        if jobs := bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target()):
             self._show_page(jobs[0][1])  # the page doing the work the bar is showing (a conversion first); a click on its own page does nothing
 
     def _nav_click(self, key: str) -> None:
@@ -1221,6 +1317,11 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._run_label = self._busy_label(self._run_page)
         self._update_start_text()
 
+    def _org_start_text(self, page: str) -> str:
+        """An Organise page's Start words: what it does to what the scan found, or (before there is anything) what the page is for."""
+        st = self.org[page]
+        return st.page.idle_label if st.page.idle_label and not st.findings else st.tool.apply_label
+
     def _update_start_text(self) -> None:
         """The Start button's words: what the page does when idle, what is happening while a run or an Organise job goes."""
         if not hasattr(self, "start_btn"):
@@ -1236,7 +1337,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         else:
             text = ("Save Selected Soundtracks" if page == "sound" else "Start Download" if mode == "dl"
                     else self._sw_start_label() if mode == "switch"
-                    else self.org[page].tool.apply_label if mode == "org"
+                    else self._org_start_text(page) if mode == "org"
                     else START_LABELS.get(mode, "Start Batch"))
         if self.start_btn.text() != text:
             self.start_btn.setText(text)
@@ -1370,7 +1471,6 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         if mode == "rvz":
             card = Expander("RVZ Settings", expanded=True)
             card.add(self.rvz_scrub)
-            card.add(hint("With scrubbing on, verification only checks the RVZ reads back cleanly."))
             form(card, "Compression level", self.rvz_level)
             card.add(hint(f"zstd 1-{RVZ_MAX_LEVEL}: step right for smaller files, left for faster conversion."))
             side_lay.addWidget(card)
@@ -1383,10 +1483,10 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             card = Expander("PS4 PKG Settings", expanded=True)
             form(card, "Folder layout", self.pkg_layout)
             card.add(hint('One folder per PKG, named after the file. shadPS4 layout: game, -UPDATE folder, and addcont for DLC.', tip='One folder per PKG: named after each file.  |  shadPS4 layout: a game in CUSAxxxxx, its update in CUSAxxxxx-UPDATE, DLC in addcont/CUSAxxxxx/<label>.'))
+            self.pkg_merge.setToolTip("A game and the updates for it in the source folder (same title ID) become one patched game folder: each update is laid over the game in version order and the game's param.sfo takes the newest version. The update .pkg files are used up (deleted with the game if you selected that); an update with no game in the folder is extracted on its own.")
             card.add(self.pkg_merge)
-            card.add(hint('A game and its updates (same title ID) become one patched game folder, updates applied in version order.', tip="A game and the updates for it in the source folder (same title ID) become one patched game folder: each update is laid over the game in version order and the game's param.sfo takes the newest version. The update .pkg files are used up (deleted with the game if you selected that); an update with no game in the folder is extracted on its own."))
+            self.pkg_zar.setToolTip('Each extraction is checked, packed into one <name>.zar with ZArchive (shadPS4 0.17+ reads it directly) and the extracted folder is removed.')
             card.add(self.pkg_zar)
-            card.add(hint('Each extraction is checked and packed into one <name>.zar (shadPS4 0.17+), then the folder is removed.', tip='Each extraction is checked, packed into one <name>.zar with ZArchive (shadPS4 0.17+ reads it directly) and the extracted folder is removed.'))
             side_lay.addWidget(card)
         if mode == "pkg5":
             card = Expander("PS5 PKG Settings", expanded=True)

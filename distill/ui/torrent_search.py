@@ -17,7 +17,7 @@ from ..models import fmt_size
 from ..torbox import torbox_cached, torbox_key
 from .frameless import FramelessDialog
 from .theme import T
-from .widgets import accent_button, AnimCheckBox, fit_columns, hint
+from .widgets import accent_button, fit_columns, hint, ToggleCheckBox
 
 COLS = ("Name", "Size", "Seeders", "Peers", "Age", "Source", "TorBox")
 NAME, SIZE, SEEDS, PEERS, AGE, SOURCE, CACHED = range(len(COLS))
@@ -116,7 +116,7 @@ class TorrentSearchDialog(FramelessDialog):
         lay.addWidget(self.status)
 
         bottom = QHBoxLayout()
-        self.hide_dead = AnimCheckBox("Hide torrents with no seeders")
+        self.hide_dead = ToggleCheckBox("Hide torrents with no seeders", leading=True)
         self.hide_dead.setChecked(True)
         self.hide_dead.toggled.connect(self._apply_filter)
         self.add_btn = accent_button("Add to downloads")

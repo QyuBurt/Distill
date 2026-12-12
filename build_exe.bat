@@ -41,6 +41,8 @@ if /i "%1"=="onefile" (
     echo.
     echo Done: dist\Distill.exe
 ) else (
+    rem The self-test run above made a data folder beside the exe. It must not ship: an update would extract it over the user's own.
+    if exist "dist\Distill\data" rd /s /q "dist\Distill\data"
     powershell -NoProfile -Command "Compress-Archive -Force -Path 'dist\Distill\*' -DestinationPath 'dist\Distill-portable.zip'" || exit /b 1
     echo.
     echo Done: dist\Distill\Distill.exe  and  dist\Distill-portable.zip

@@ -99,12 +99,12 @@ class ArtistsMixin:
                 strip.opened.connect(self._ar_open)
                 strip.played.connect(self._ar_open)
             elif key in SONG_ROWS:
-                strip.opened.connect(lambda album: self._st_open_album(album, play=True))
-                strip.played.connect(lambda album: self._st_open_album(album, play=True))
+                strip.opened.connect(lambda album: self._rs_play_album(album))
+                strip.played.connect(lambda album: self._rs_play_album(album))
                 strip.moreClicked.connect(lambda w, album: self._lib_menu(w, album, []))
             else:  # albums: open on the Search tab like any other
                 strip.opened.connect(lambda album: self._st_open_album(album))
-                strip.played.connect(lambda album: self._st_open_album(album, play=True))
+                strip.played.connect(lambda album: self._rs_play_album(album))
                 strip.moreClicked.connect(lambda w, album: self._lib_menu(w, album, []))
             col.addWidget(strip)
             self._ar_strips[key] = strip

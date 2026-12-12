@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Callable
 
 from . import games as gm
-from .constants import APP_DIR
+from .layout import SAVE_BACKUPS_DIR
 
-BACKUP_DIR = APP_DIR / "save_backups"
+BACKUP_DIR = SAVE_BACKUPS_DIR
 MAX_BACKUPS = 20  # older ones of a game are dropped beyond this
 SAVE_NAME = re.compile(r"\.(state\d*|state\.auto|srm|rtc)$", re.IGNORECASE)  # the only files a restore will ever write
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QComboBox, QFrame,
+    QAbstractButton, QApplication, QComboBox, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
     QVBoxLayout, QWidget,
@@ -40,7 +40,16 @@ from .review_bar import ReviewBar
 from .theme import T
 from .rules_panel import RulesPanel
 from .ytdlp_card import YtdlpCard
-from .widgets import (AnimCheckBox, AnimRadio, Card, centered, Expander, hint, PathRow, StageSwitch, StepSwitch, ToolRow)
+from .settings_rows import QuietStatus, SettingRow, SettingsSection, icon_button
+from .widgets import (AnimRadio, Card, centered, Expander, hint, PathRow, StageSwitch, StepSwitch, SwitchToggle, ToggleCheckBox, ToolRow)
+
+
+def _switch_row(title: str, text: str, switch, compact: bool = False) -> SettingRow:
+    """A setting that is on or off: its words on the left, the switch on the right. The switch's tooltip serves the whole row."""
+    row = SettingRow(title, text, controls=(switch,), compact=compact)
+    if tip := switch.toolTip():
+        row.setToolTip(tip)
+    return row
 
 
 TOOL_TONES = {OK: lambda: T.ok, WARN: lambda: T.warn, BAD: lambda: T.bad, ACCENT: lambda: T.accent}  # a tool tag's tone -> the theme colour it is drawn in
@@ -86,7 +95,8 @@ class SettingsMixin:
             ("Default", "default", "Smallest files, slowest."),
             ("Fast", "fast", "Much quicker, a little larger."),
         ])
-        self.rvz_scrub = AnimCheckBox("Scrub junk data (smaller files, but not bit-for-bit identical)")
+        self.rvz_scrub = ToggleCheckBox("Scrub junk data (smaller files, but not bit-for-bit identical)",
+                                        detail="With scrubbing on, verification only checks the RVZ reads back cleanly.")
         # zstd levels as one pill with a chevron at each end (like Settings > Downloads > Overall limit); what the level means sits underneath
         self.rvz_level = StepSwitch()
         for n in range(1, RVZ_MAX_LEVEL + 1):
@@ -111,7 +121,7 @@ class SettingsMixin:
         self.language_order.setToolTip("Language codes in order, as file names write them: " + ", ".join(regionorder.LANGUAGES)
                                        + ". A version in an earlier language is shown first; the region order above breaks ties.")
         self.language_order.textChanged.connect(lambda t: regionorder.set_languages(t.replace(";", ",").split(",")))
-        self.known_merges_box = AnimCheckBox("Treat regional and alternative titles of a game as one game")
+        self.known_merges_box = SwitchToggle()
         self.known_merges_box.setChecked(True)
         self.known_merges_box.setToolTip("Uses a list of games sold under different names (\"Another World\" / \"Out of This World\"). "
                                          "Games > Merged games... lists what it joined and lets you split one off.")
@@ -120,7 +130,7 @@ class SettingsMixin:
         self.server_order.setPlaceholderText("fast.example, mirror.example:8080  (empty: as listed)")
         self.server_order.setToolTip("Servers a game is linked on, best first. A name without a port stands for any port.")
         self.server_order.textChanged.connect(lambda t: serverorder.configure(order=t))
-        self.split_downloads = AnimCheckBox("Split a big file across the servers that have it")
+        self.split_downloads = SwitchToggle()
         self.split_downloads.setToolTip("A file of 32 MB or more that two or more servers hold is fetched from all of them at once, in blocks, "
                                         "each block checked for length. Off: one server at a time, the next when one fails.")
         self.split_downloads.toggled.connect(lambda on: serverorder.configure(split=on))
@@ -139,8 +149,10 @@ class SettingsMixin:
         self.ps3_keys = PathRow("Keys folder", label_width=LABEL_W)
         self.ps3_output = combo(PS3_OUTPUTS)
         self.pkg_layout = combo(PKG_LAYOUTS)
-        self.pkg_merge = AnimCheckBox("Merge each game's updates into it")  # PS4 page: one patched folder per game
-        self.pkg_zar = AnimCheckBox("Convert to .zar after extraction")  # PS4 page: pack each extraction into a .zar
+        self.pkg_merge = ToggleCheckBox("Merge each game's updates into it",
+                                        detail="A game and its updates (same title ID) become one patched game folder, updates applied in version order.")  # PS4 page: one patched folder per game
+        self.pkg_zar = ToggleCheckBox("Convert to .zar after extraction",
+                                      detail="Each extraction is checked and packed into one <name>.zar (shadPS4 0.17+), then the folder is removed.")  # PS4 page: pack each extraction into a .zar
         self.ps5_anyps5 = AnimRadio("AnyPS5  -  source/ + app0/, relinked into app.exe with libs/")
         self.ps5_kyty = AnimRadio("KytyPS5  -  the game files with eboot.bin at the root, packed into a .zar")
         self.ps5_anyps5.setChecked(True)
@@ -229,7 +241,7 @@ class SettingsMixin:
         for index in range(self.settings_stack.count()):
             page = self.settings_stack.widget(index).widget()
             hits = 0
-            for card in page.findChildren(Card):
+            for card in (*page.findChildren(Card), *page.findChildren(SettingsSection)):
                 title = (t.text() if (t := card.findChild(QLabel, "cardTitle")) else "").lower()
                 title_hit = bool(terms) and match(title)
                 items = [card.lay.itemAt(i) for i in range(card.lay.count())]
@@ -254,7 +266,7 @@ class SettingsMixin:
                 card._filter_state = state
                 hits += want
             for folder in page.findChildren(KeyFolder):  # API keys: open the folders that have a match, hide the ones that don't
-                inside = any(getattr(c, "_filter_state", (True,))[0] for c in folder.findChildren(Card))
+                inside = any(getattr(c, "_filter_state", (True,))[0] for c in (*folder.findChildren(Card), *folder.findChildren(SettingsSection)))
                 folder.setVisible(not terms or inside)
                 if terms and inside:
                     folder.header.setChecked(True)
@@ -262,7 +274,7 @@ class SettingsMixin:
                 first_with_hits = index
         if terms and first_with_hits >= 0 and self.settings_stack.currentIndex() != first_with_hits:
             current = self.settings_stack.currentWidget().widget()
-            if not any(getattr(c, "_filter_state", (True,))[0] for c in current.findChildren(Card)):
+            if not any(getattr(c, "_filter_state", (True,))[0] for c in (*current.findChildren(Card), *current.findChildren(SettingsSection))):
                 self.settings_list.setCurrentRow(first_with_hits)
 
     def _tool_missing(self, text: str) -> None:
@@ -307,7 +319,7 @@ class SettingsMixin:
             inner.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lay = QVBoxLayout(inner)
             lay.setContentsMargins(24, 20, 24, 20)
-            lay.setSpacing(10)
+            lay.setSpacing(18)
             head = QLabel(title)
             head.setObjectName("dialogHead")
             lay.addWidget(head)
@@ -315,10 +327,10 @@ class SettingsMixin:
             stack.addWidget(scroll)
             return lay, inner
 
-        # -- Tools: every conversion tool once; the app finds and updates its own copies in ./tools
+        # -- Tools: every conversion tool once; the app finds and updates its own copies in ./data/tools
         lay, _ = page("Tools")
-        lay.addWidget(hint("Tools are found and updated automatically next to this app. Browse only to use a different copy.",
-                           tip="Each tool is found and kept up to date automatically in the tools folder next to this app. "
+        lay.addWidget(hint("Tools are found and updated automatically. Browse only to use a different copy.",
+                           tip="Each tool is found and kept up to date automatically in the tools folder inside Distill's data folder. "
                                "Browse only if you want to use a different copy. The dots in the side panel show which "
                                "conversion tools are ready; the dots at the bottom right of Files & Torrents show yt-dlp, "
                                "ffmpeg and your default downloader."))
@@ -327,7 +339,7 @@ class SettingsMixin:
         self._updating: set[str] = set()  # tools whose Update now is in progress
         lay.addWidget(self.tools_review)
         for group, tools in TOOL_GROUPS.items():
-            card = Card(group)
+            card = SettingsSection(group)
             for key, label in tools.items():
                 row = ToolRow(label, LABEL_W)
                 self._register_tool_row(key, row)
@@ -335,48 +347,47 @@ class SettingsMixin:
                 card.add(row)
             lay.addWidget(card)
         self._refresh_tool_chips()
-        keys = Card("Switch Keys")
-        keys.add(hint("Needed to open Switch 1 files (nscb_rust) and to decrypt them for NUP (hactoolnet). Dump them from your own "
+        keys = SettingsSection("Switch Keys")
+        keys.add(SettingRow(text_label=hint("Needed to open Switch 1 files (nscb_rust) and to decrypt them for NUP (hactoolnet). Dump them from your own "
                       "console with Lockpick_RCM. Distill only remembers where the files are; it never copies or uploads them.",
                       tip="prod.keys: required for NSZ / XCZ / merge and for decrypting NSP / XCI. title.keys: optional, for games "
                           "whose files carry no ticket (the tickets inside a file are used automatically). Found automatically "
-                          "in ~/.switch or beside the app. Packing an already-decrypted dump into NUP needs no keys."))
-        keys.add(self.sw_prod_keys)
-        keys.add(self.sw_title_keys)
-        keys.add(self.sw_keys_status)
+                          "in ~/.switch, the data/keys folder or beside the app. Packing an already-decrypted dump into NUP needs no keys.")))
+        self.sw_prod_keys.label.setVisible(False)  # the rows name them
+        self.sw_title_keys.label.setVisible(False)
+        keys.add(SettingRow("prod.keys", text_label=self.sw_keys_status, below=self.sw_prod_keys))
+        keys.add(SettingRow("title.keys", below=self.sw_title_keys))
         lay.addWidget(keys)
         lay.addStretch(1)
 
         # -- Downloads
         lay, _ = page("Downloads")
         lay.addWidget(hint("How files, torrents and video links are downloaded: speed, schedule, quality and magnet links."))
-        card = Card("Downloading")
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        dl_label = QLabel("Parallel downloads")
-        dl_label.setFixedSize(LABEL_W, 22)  # as tall as the switch's track, so the text lines up with it
-        row.addWidget(dl_label, 0, Qt.AlignmentFlag.AlignTop)
-        # files at once: 1, 2, 4, 8 ... up to the limit. Five fixed-width stops plus the label leave no room beside
-        # the switch, so its description sits underneath, centred on the switch
-        self.dl_threads = StageSwitch(describe="below")
+        card = SettingsSection("Downloading")
+        # files at once: 1, 2, 4, 8 ... up to the limit. What the stop means is worded under the row's title, so the
+        # switch needs only its own width
+        self.dl_threads = StageSwitch()
         notes = {1: "One file at a time: gentlest on the server.", 2: "Two files at once.",
                  4: "Four files at once: a good balance.", 8: "Eight files at once: fast on a good connection."}
+        threads_note = hint("")
         for n in sorted({n for n in (1, 2, 4, 8, DL_MAX_PARALLEL) if n <= DL_MAX_PARALLEL}):
-            self.dl_threads.addItem(str(n), n, notes.get(n, f"{n} files at once: the most allowed; some sites limit this."))
-        self.dl_threads.setValue(4)
+            self.dl_threads.addItem(str(n), n)
         self.dl_threads.valueChanged.connect(self._dl_threads_changed)
-        row.addWidget(self.dl_threads, 1, Qt.AlignmentFlag.AlignTop)
-        card.add(row)
-        self.dl_verify = AnimCheckBox("Verify checksums")
+        self.dl_threads.valueChanged.connect(
+            lambda n: threads_note.setText(notes.get(n, f"{n} files at once: the most allowed; some sites limit this.")))
+        self.dl_threads.setValue(4)
+        threads_note.setText(notes[4])
+        card.add(SettingRow("Parallel downloads", text_label=threads_note, controls=(self.dl_threads,)))
+        self.dl_verify = SwitchToggle()
         self.dl_verify.setChecked(True)
-        self.dl_folders = AnimCheckBox("Folder per item")
-        self.dl_clip = AnimCheckBox("Watch clipboard for links")
+        self.dl_folders = SwitchToggle()
+        self.dl_clip = SwitchToggle()
         self.dl_clip.setToolTip("Copy a magnet, an archive.org / Mega / Drive / MediaFire link, a video link (YouTube, "
                                 "Vimeo ...) or a link to a file and it lands in the link box on the Download page. "
                                 "Ordinary web pages are ignored.")
         self._dl_clip_last = ""
         QApplication.clipboard().dataChanged.connect(self._dl_clipboard_changed)
-        self.dl_watch = AnimCheckBox("Watch a folder for link files")
+        self.dl_watch = SwitchToggle()
         self.dl_watch.setToolTip(f"Files dropped into {WATCH_FOLDER} (.txt, .torrent, .magnet, .url) have their links listed on the Download page.\n"
                                  "Taken files move to a 'queued' folder. A .txt can hold many links, or scan:<page address>.")
         self._dl_watcher = None
@@ -384,42 +395,38 @@ class SettingsMixin:
         self._dl_watch_timer.setInterval(3000)
         self._dl_watch_timer.timeout.connect(self._dl_watch_tick)
         self.dl_watch.toggled.connect(self._dl_watch_toggled)
-        for box in (self.dl_verify, self.dl_folders, self.dl_clip, self.dl_watch):
+        for box, title, words in ((self.dl_verify, "Verify checksums", "Check each finished file against its published checksum."),
+                                  (self.dl_folders, "Folder per item", "Put each item's files in a folder of its own."),
+                                  (self.dl_clip, "Watch clipboard for links", "Copied magnets and download links land in the link box."),
+                                  (self.dl_watch, "Watch a folder for link files", "Link files dropped in the Watch folder are listed for you.")):
             box.toggled.connect(lambda *_: self._dl_save_soon())
-            card.add(box)
+            card.add(_switch_row(title, words, box))
         lay.addWidget(card)
         self.rules_panel = RulesPanel()
         lay.addWidget(self.rules_panel)
         lay.addWidget(YtdlpCard())
 
         if sys.platform == "win32":
-            card = Card("Magnet Links")
-            card.add(hint("Let magnet links from your browser and other programs open in Distill's Files & Torrents page. "
-                          "This is per-user and needs no administrator rights."))
-            self.magnet_box = AnimCheckBox("Open magnet links with Distill")
+            card = SettingsSection("Magnet Links")
+            self.magnet_box = SwitchToggle()
             self.magnet_box.setChecked(magnet.is_registered())
             self.magnet_box.toggled.connect(self._magnet_toggled)
-            card.add(self.magnet_box)
-            self.magnet_status = hint("", live=True)
-            card.add(self.magnet_status)
-            b = QPushButton("Open Windows default apps...")
+            self.magnet_status = QuietStatus("")
+            b = icon_button("external", "Open Windows default apps...", label="Open Windows default apps")
             b.clicked.connect(lambda _c=False: magnet.open_default_apps())
-            h = QHBoxLayout()
-            h.addWidget(b)
-            h.addStretch(1)
-            card.add(h)
+            card.add(SettingRow("Open magnet links with Distill",
+                                "Magnet links from your browser and other programs open in Files & Torrents. Per-user: no administrator rights.",
+                                controls=(b, self.magnet_box), below=self.magnet_status))
             lay.addWidget(card)
             self._magnet_refresh()
 
-        card = Card("Torrent Privacy")  # was a popup: ties torrent traffic to your VPN adapter
-        self.torrent_panel = TorrentDialog(self, embedded=True)
-        card.add(self.torrent_panel)
-        lay.addWidget(card)
+        self.torrent_panel = TorrentDialog(self, embedded=True)  # was a popup: ties torrent traffic to your VPN adapter
+        lay.addWidget(self.torrent_panel)
         lay.addStretch(1)
 
         # -- API keys: every key and login, in folders by what they are for (one encrypted file behind them: apikeys.py)
         lay, _ = page("API Keys")
-        lay.addWidget(hint("Optional. Every key and login is kept in one encrypted file on this computer. Open only the folders you use."))
+        lay.addWidget(hint("Optional. Every key and login is kept in one file on this computer. Open only the folders you use."))
         self.logins_panel = LoginsDialog(self, [], self.dl_remember, embedded=True)  # one card per site, drawn by the panel
         self.logins_panel.saved.connect(self._logins_saved)
         self.api_keys = ApiKeysPanel(self.logins_panel)  # the Downloads folder holds the sign-ins above
@@ -430,33 +437,33 @@ class SettingsMixin:
         # -- General: app-wide behaviour
         lay, _ = page("General")
         lay.addWidget(hint("App-wide behaviour: appearance, animations and notifications."))
-        card = Card("Appearance")
-        self.theme_box = AnimCheckBox("Dark theme")
+        card = SettingsSection("Appearance")
+        self.theme_box = SwitchToggle()
         self.theme_box.setChecked(T.dark)
         self.theme_box.setToolTip("Switch between the dark and light look (also the sun / moon button at the top of the sidebar)")
         self.theme_box.toggled.connect(lambda on: self._toggle_theme() if on != T.dark else None)
-        card.add(self.theme_box)
+        card.add(_switch_row("Dark theme", "The dark or the light look. The sun / moon button at the top of the sidebar does the same.", self.theme_box))
         lay.addWidget(card)
-        card = Card("Motion & Notifications")
-        self.reduce_motion = AnimCheckBox("Reduce motion")
+        card = SettingsSection("Motion & Notifications", "sliders")
+        self.reduce_motion = SwitchToggle()
         self.reduce_motion.setToolTip("Stops the Start button's drifting gradient, folding and sliding, checkbox bounces, "
                                       "blinking status dots and the seek bar's wave. The Start button still glows while "
                                       "a batch runs.")
         self.reduce_motion.toggled.connect(self._set_reduce_motion)
-        card.add(self.reduce_motion)
-        card.add(hint("Turns off all animations."))
-        self.discord_check = AnimCheckBox("Show what I'm playing on Discord")
+        card.add(_switch_row("Reduce motion", "Turns off all animations.", self.reduce_motion))
+        self.discord_check = SwitchToggle()
         self.discord_check.setChecked(True)
         self.discord_check.setToolTip("While Discord is open, your profile reads \"Listening to Distill\" with the track, artist, album and time, "
-                                      "and friends can press Join to listen along (YouTube Music and khinsider tracks). Untick to turn it all off.")
-        card.add(self.discord_check)
+                                      "and friends can press Join to listen along (YouTube Music and khinsider tracks). Turn it off to stop all of it.")
         self.discord_status = hint("")
-        card.add(self.discord_status)
-        self.notify_check = AnimCheckBox("Notify when a long run ends in the background")
+        row = SettingRow("Show what I'm playing on Discord", text_label=self.discord_status, controls=(self.discord_check,))
+        row.setToolTip(self.discord_check.toolTip())
+        card.add(row)
+        self.notify_check = SwitchToggle()
         self.notify_check.setChecked(True)
         self.notify_check.setToolTip("Flashes the taskbar button and shows a Windows notification. Runs under "
                                      "20 seconds never notify.")
-        card.add(self.notify_check)
+        card.add(_switch_row("Notify when a long run ends", "Tells you when a run that took over 20 seconds finishes in the background.", self.notify_check))
         lay.addWidget(card)
 
         lay.addStretch(1)
@@ -464,33 +471,28 @@ class SettingsMixin:
         # -- Games: how the library looks and where its downloads come from
         lay, _ = page("Games")
         lay.addWidget(hint("How your game library looks and where its downloads come from: cover art, languages and servers."))
-        card = Card("Cover Art")  # which region's box art wins when a game has several (LaunchBox): keeps a library looking alike
-        card.add(hint("Order of preference for box art. The front box is used first (whatever its shape), then a rebuilt front box scan, and a poster or flyer only if there is neither; within those, "
-                      "the region at the top wins. Covers already fetched are not changed."))
+        card = SettingsSection("Cover Art")  # which region's box art wins when a game has several (LaunchBox): keeps a library looking alike
+        regions = QWidget()
+        grid = QGridLayout(regions)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
         for n, box in enumerate(self.cover_region_boxes):
-            label = QLabel(f"{['1st', '2nd', '3rd', '4th'][n]} choice")
-            label.setObjectName("pathLabel")
-            card.add(label)
-            card.add(box)
-        label = QLabel("Languages")
-        label.setObjectName("pathLabel")
-        card.add(label)
-        card.add(self.language_order)
-        card.add(hint("The same order decides which version of a game a poster shows. Languages come first, then the regions above."))
-        card.add(self.known_merges_box)
+            box.setMinimumWidth(0)
+            grid.addWidget(hint(['1st', '2nd', '3rd', '4th'][n]), 0, n)
+            grid.addWidget(box, 1, n)
+            grid.setColumnStretch(n, 1)
+        card.add(SettingRow("Region order",
+                            "The front box is used first (whatever its shape), then a rebuilt front box scan, and a poster or flyer only if there is "
+                            "neither. Within those, the region on the left wins. Covers already fetched are not changed.", below=regions))
+        card.add(SettingRow("Languages", "The same order decides which version of a game a poster shows: languages first, then the regions above.",
+                            below=self.language_order))
+        card.add(_switch_row("Merge regional titles", "Treat regional and alternative titles of a game as one game.", self.known_merges_box))
         lay.addWidget(card)
-        card = Card("Game Servers")  # games linked on several servers (a web-links source lists every server a file is on)
-        card.add(hint("Which server of a game's several is asked first, and whether one file may come from several at once. "
-                      "Right-click a game > Server picks one for that game."))
-        order_label = QLabel("Server order")
-        order_label.setObjectName("pathLabel")
-        card.add(order_label)
-        card.add(self.server_order)
-        card.add(self.split_downloads)
-        skip_label = QLabel("Never split with")
-        skip_label.setObjectName("pathLabel")
-        card.add(skip_label)
-        card.add(self.split_skip)
+        card = SettingsSection("Game Servers", "gamepad")  # games linked on several servers (a web-links source lists every server a file is on)
+        card.add(SettingRow("Server order", "Which server of a game's several is asked first. Right-click a game > Server picks one for that game.",
+                            below=self.server_order))
+        card.add(_switch_row("Split big files", "Fetch a file that several servers hold from all of them at once.", self.split_downloads))
+        card.add(SettingRow("Never split with", below=self.split_skip))
         lay.addWidget(card)
 
         lay.addStretch(1)
@@ -499,36 +501,29 @@ class SettingsMixin:
         lay, _ = page("Sidebar")
         lay.addWidget(hint("How the sidebar behaves and which tools it lists. A tool you unpin is hidden from the sidebar but never "
                            "removed: Ctrl+K still opens it."))
-        card = Card("Layout")
-        self.compact_box = AnimCheckBox("Compact sidebar")
+        card = SettingsSection("Layout")
+        self.compact_box = SwitchToggle()
         self.compact_box.setToolTip("The page uses the whole window. Move the mouse to the left edge and the sidebar eases out over it; "
                                     "move away and it eases back. Ctrl+B switches this on and off.")
         self.compact_box.toggled.connect(self._set_compact)
-        card.add(self.compact_box)
-        card.add(hint("Tucks the sidebar away until the mouse touches the left edge of the window (Ctrl+B)."))
+        card.add(_switch_row("Compact sidebar", "Tucks the sidebar away until the mouse touches the left edge of the window (Ctrl+B).", self.compact_box))
         lay.addWidget(card)
-        self._pin_boxes: dict[str, AnimCheckBox] = {}
-        card = Card("Pinned Tools")
-        card.add(hint("Tick the tools you want listed."))
-        all_row = QHBoxLayout()
-        all_row.setSpacing(8)
-        pin_all, unpin_all = QPushButton("Pin all"), QPushButton("Unpin all")
+        self._pin_boxes: dict[str, SwitchToggle] = {}
+        pin_all = icon_button("select-all", "Pin every tool", label="Pin all")
+        unpin_all = icon_button("select-none", "Unpin every tool", label="Unpin all")
         for button, on in ((pin_all, True), (unpin_all, False)):
             button.clicked.connect(lambda _c=False, on=on: [box.setChecked(on) for box in self._pin_boxes.values()])
-            all_row.addWidget(button)
-        all_row.addStretch(1)
-        card.add(all_row)
-        lay.addWidget(card)
+        lay.addWidget(SettingsSection("Pinned Tools", "sidebar", "Switch on the tools you want listed in the sidebar.", tools=(pin_all, unpin_all)).hide_card())
         for group, items in NAV_GROUPS:
-            card = Card(group.title())
+            card = SettingsSection(group.title())
             for key, text in items:
                 if key.startswith("act_"):  # Logins / Torrent privacy live in Settings
                     continue
-                box = AnimCheckBox(text)
+                box = SwitchToggle()
                 box.setChecked(key not in DEFAULT_UNPINNED)  # a fresh install pins the hub; the person pins the tools they use
                 box.toggled.connect(self._apply_pins)
                 self._pin_boxes[key] = box
-                card.add(box)
+                card.add(_switch_row(text, "", box, compact=True))
             lay.addWidget(card)
         lay.addStretch(1)
         nav.setCurrentRow(0)

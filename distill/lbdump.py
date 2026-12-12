@@ -20,12 +20,12 @@ from pathlib import Path
 from typing import Callable
 from xml.etree import ElementTree as ET
 
-from .constants import APP_DIR
+from .layout import CACHE_DIR
 
 URL = "https://gamesdb.launchbox-app.com/Metadata.zip"
 IMAGE_BASE = "https://images.launchbox-app.com/"
-DB_FILE = APP_DIR / "lb_meta.db"
-ZIP_FILE = APP_DIR / "lb_Metadata.zip"
+DB_FILE = CACHE_DIR / "lb_meta.db"
+ZIP_FILE = CACHE_DIR / "lb_Metadata.zip"
 STALE_AFTER = 14 * 86400  # the dump is refreshed about every two weeks
 ENABLED = True  # tests that mean to use the web pages switch it off
 SCHEMA = 1

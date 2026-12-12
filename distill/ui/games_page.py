@@ -170,7 +170,7 @@ class GamesMixin:
         """The platforms in the library, with how many games each has. Choosing one narrows the grid to it; choosing it again lets go."""
         rail = QFrame()
         rail.setObjectName("gmRail")
-        rail.setFixedWidth(212)
+        rail.setFixedWidth(232)
         T.bind_css(rail, lambda: f"QFrame#gmRail {{ background: {T.card.name()}; border: 1px solid {T.card_border.name()}; border-radius: 14px; }}")
         lay = QVBoxLayout(rail)
         lay.setContentsMargins(8, 10, 8, 10)
@@ -686,7 +686,11 @@ class GamesMixin:
         self._gm_total_files = total  # the pills count files; the grid shows one poster per game (versions are folded together)
         for key, text, n in (("all", "All games", total), ("fav", "Favourites", fav), ("recent", "Recently played", played),
                              ("new", "Recently added", self.gm_store.recent_added()), ("installed", "Installed", self.gm_store.installed_count())):
-            self.gm_pills[key].setText(f"{text}  {n}")
+            pill = self.gm_pills[key]
+            pill.setText(f"{text}  {n:,}")
+            # a pill is only there when it tells you something: not at zero, and "Recently added" not while it is every game (a library that has just
+            # been scanned for the first time), which is only "All games" again. The one that is picked, and All, always stay.
+            pill.setVisible(key == "all" or pill.isChecked() or (n > 0 and not (key == "new" and n >= total)))
         rail = self.gm_rail
         rail.blockSignals(True)
         rail.clear()
@@ -820,7 +824,7 @@ class GamesMixin:
         dlg = LogoEditorDialog(self, system, image, original, where)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        error = gw.save_platform_logo(system, dlg.image(), dlg.original(), theme)  # (both cut to the logo, if that was ticked)
+        error = gw.save_platform_logo(system, dlg.image(), dlg.original(), theme, dlg.svg())  # (the first two cut to the logo; the last the traced vector, or "")
         if error:
             msgbox.warning(self, "Platform logo", error)
             return
@@ -2875,9 +2879,10 @@ class GamesMixin:
             self.gmd_continue.setToolTip(f"Pick up where you left off: save state slot {state.slot}, saved {gm.fmt_ago(state.saved)}.")
         self._gm_update_warnings(g)
 
-    def _gm_launch(self, g: gm.Game, choice: str, resume: bool = False) -> str:
+    def _gm_launch(self, g: gm.Game, choice: str, resume: bool = False, *, after=None) -> str:
         """Start a game (from its newest save state with `resume`) and begin timing the session. Returns what it started with; raises
-        gm.GameError with something the player can act on."""
+        gm.GameError with something the player can act on. `after` is called (on the watcher's thread) once the emulator has closed, however
+        short the session: a Ryubing party puts the player's settings back with it."""
         plan = gm.plan_launch(g, choice, self._gm_retro(), self.gm_store.default_for(g.system), self._gm_emus(g.system), resume=resume,
                               profile=self.gm_store.profile(g.id))  # (the game's own launch settings, if it has any)
         proc = gm.spawn(plan)
@@ -2891,7 +2896,15 @@ class GamesMixin:
             store.add_playtime(gid, seconds)
             q.put(("games_session", gid, seconds))
 
-        gm.watch_session(proc, finished, gm.post_hook(plan))
+        hook = gm.post_hook(plan)
+        if after is not None:
+            def hook(_first=hook, _then=after) -> None:  # the game's own "run after" command first, then ours; ours runs even if that one fails
+                try:
+                    if _first is not None:
+                        _first()
+                finally:
+                    _then()
+        gm.watch_session(proc, finished, hook)
         return plan.label
 
     def _gm_play(self) -> None:

@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QTreeWidgetItem, QVBoxLayout,
+    QLabel, QLineEdit, QTreeWidgetItem, QVBoxLayout,
     QWidget,
 )
 
@@ -24,7 +24,8 @@ from .state import LABEL_W, OrgState
 from .theme import T
 from . import motion
 from .treeslide import TreeSlide
-from .widgets import (AnimCheckBox, Card, CheckTree, Expander, fit_columns, hint, PathRow, RevealDelegate,
+from .settings_rows import icon_button
+from .widgets import (accent_button, AnimCheckBox, Card, CheckTree, Expander, fit_columns, hint, PathRow, RevealDelegate,
                       StepCard, SwitchToggle)
 
 
@@ -47,13 +48,28 @@ class OrganizeMixin:
     def _put(layout, item) -> None:
         (layout.addWidget if isinstance(item, QWidget) else layout.addLayout)(item)
 
-    def _org_add_option(self, st: OrgState, layout, option: tuple) -> None:
-        """One option control, added to `layout`; its current value is read through st.opts[name]."""
+    def _org_add_option(self, st: OrgState, layout, option: tuple, nested: bool = False) -> None:
+        """One option control, added to `layout`; its current value is read through st.opts[name]. `nested` options belong to a step that
+        has a switch of its own, so they are checkboxes: the switch turns the step on, the checkboxes refine it."""
         name, kind, label, default, *extra = option
-        if kind == "check":
+        if kind == "check" and nested:
             box = AnimCheckBox(label)
             box.setChecked(bool(default))
             self._put(layout, box)
+            st.opts[name] = box.isChecked
+        elif kind == "check":
+            box = SwitchToggle()
+            box.setChecked(bool(default))
+            words = QLabel(label)
+            words.setWordWrap(True)
+            words.setCursor(Qt.CursorShape.PointingHandCursor)
+            words.mousePressEvent = lambda _e, b=box: b.toggle() if b.isEnabled() else None  # a click on the words flips it too
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 2, 0, 2)
+            line.setSpacing(12)
+            line.addWidget(words, 1)
+            line.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._put(layout, line)
             st.opts[name] = box.isChecked
         elif kind == "switch":  # (name, "switch", label, default, off text, on text, tooltip): styled like the RomM switch
             off_text, on_text, tip = extra
@@ -133,28 +149,32 @@ class OrganizeMixin:
             source.setText(self._org_sources[0].text())
         folder.add(source)
         bar = QHBoxLayout()
-        recursive = AnimCheckBox("Include subfolders")
+        recursive = SwitchToggle()
         recursive.setChecked(True if not self._org_recursive else self._org_recursive[0].isChecked())
+        recursive.setToolTip("Also look inside the folders within the source folder")
         self._org_recursive.append(recursive)
-        st.scan_btn = QPushButton("Scan")
+        st.scan_btn = accent_button("Scan")
+        st.scan_btn.setToolTip("Look through the folder and list what this page can do. Nothing is changed by a scan.")
         st.scan_btn.clicked.connect(lambda _c=False, k=page_def.key: self._org_scan(k))
-        st.undo_btn = QPushButton("Undo last run")
-        st.undo_btn.setToolTip("Steps back one run at a time" + (" (whichever step on this page ran last)"
-                                                                  if page_def.multi else "")
-                               + f". Every run is also written to {run_log_file().name}.")
+        st.undo_btn = icon_button("undo", "Undo last run: steps back one run at a time" + (" (whichever step on this page ran last)"
+                                                                                           if page_def.multi else "")
+                                  + f". Every run is also written to {run_log_file().name}.", label="Undo last run")
         st.undo_btn.clicked.connect(lambda _c=False, k=page_def.key: self._org_undo(k))
-        st.report_btn = QPushButton("Save preview...")
-        st.report_btn.setToolTip("Save everything the scan found, and what applying it would do to each file, as a "
-                                 "text or spreadsheet file - before anything is changed.")
+        st.report_btn = icon_button("save", "Save preview...: save everything the scan found, and what applying it would do to each "
+                                            "file, as a text or spreadsheet file - before anything is changed.", label="Save preview")
         st.report_btn.setEnabled(False)
         st.report_btn.clicked.connect(lambda _c=False, k=page_def.key: self._org_save_preview(k))
+        bar.setSpacing(10)
+        subfolders = QLabel("Include subfolders")
+        subfolders.setCursor(Qt.CursorShape.PointingHandCursor)
+        subfolders.mousePressEvent = lambda _e, b=recursive: b.toggle()
+        bar.addWidget(subfolders)
         bar.addWidget(recursive)
-        bar.addSpacing(12)
-        bar.addWidget(st.scan_btn)
         bar.addStretch(1)
         if not tool.export:  # the library report changes nothing: no preview file, nothing to undo
             bar.addWidget(st.report_btn)
             bar.addWidget(st.undo_btn)
+        bar.addWidget(st.scan_btn)
         folder.add(bar)
         lay.addWidget(folder)
 
@@ -167,7 +187,7 @@ class OrganizeMixin:
                 st.step_cards[step.key] = card
                 for option in step.options:
                     if option[0] not in shared:
-                        self._org_add_option(st, card.content_lay, option)
+                        self._org_add_option(st, card.content_lay, option, nested=True)
                 lay.addWidget(card)
             if shared:  # shared options come last, once, whichever steps are ticked
                 card = Card("Options")
@@ -193,11 +213,11 @@ class OrganizeMixin:
         st.review = ReviewBar()  # what is selected and what applying it frees, where you are deciding
         tools_bar.addWidget(st.review)
         tools_bar.addStretch(1)
-        for text, fn in (("Select all", lambda _c=False, k=page_def.key: self._org_select(k, True)),
-                         ("Clear all", lambda _c=False, k=page_def.key: self._org_select(k, False)),
-                         ("Expand all", lambda _c=False, k=page_def.key: self._org_expand(k, True)),
-                         ("Collapse all", lambda _c=False, k=page_def.key: self._org_expand(k, False))):
-            b = QPushButton(text)
+        for icon, text, fn in (("select-all", "Select all", lambda _c=False, k=page_def.key: self._org_select(k, True)),
+                               ("select-none", "Clear all", lambda _c=False, k=page_def.key: self._org_select(k, False)),
+                               ("expand", "Expand all", lambda _c=False, k=page_def.key: self._org_expand(k, True)),
+                               ("collapse", "Collapse all", lambda _c=False, k=page_def.key: self._org_expand(k, False))):
+            b = icon_button(icon, text, width=44)
             b.clicked.connect(fn)
             tools_bar.addWidget(b)
         results.add(tools_bar)
@@ -293,6 +313,8 @@ class OrganizeMixin:
             if self.current_page == key:
                 self._refresh_start_label()
         st.findings, st.message = findings, message
+        if self.current_page == key:
+            self._refresh_start_label()  # (the words depend on whether anything was found)
         st.review.set_chips([])  # filled in again below once there is a selection to describe
         if st.tool.key == "patch":
             self._patch_show(key, findings, message, error)

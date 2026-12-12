@@ -275,13 +275,21 @@ class TestLibraryView(unittest.TestCase):
         self.assertEqual([i.entry.title for i in libraryview.album_items(entries)], ["Decide"])
         self.assertEqual([e.title for e in libraryview.song_items(entries)], ["Chicago Style"])
 
-    def test_artists_followed_first_then_by_how_much_is_kept(self):
+    def test_artists_are_alphabetical_followed_or_not(self):
         entries = [entry("ytmusic", "O1", "A", "Djo  \u00b7  Album", 1), entry("ytmusic", "O2", "B", "Djo  \u00b7  Album", 2),
                    entry("youtube", "v:aaaaaaaaaaa", "S", "Song  \u00b7  Lena Raine  \u00b7  3:00", 3),
                    entry("ytmusic", "O3", "C", "Followed  \u00b7  Album", 4), entry("khinsider", "k", "G", "Switch", 5)]
         followed = [st.Album("youtube-artist", "UC9", "Followed", "Artist", 1.0)]
         out = libraryview.artist_items(entries, followed)
-        self.assertEqual([(a.name, a.followed, a.albums) for a in out], [("Followed", True, 1), ("Djo", False, 2), ("Lena Raine", False, 1)])
+        self.assertEqual([(a.name, a.followed, a.albums) for a in out], [("Djo", False, 2), ("Followed", True, 1), ("Lena Raine", False, 1)])
+
+    def test_alphabetical_order_ignores_case_and_a_leading_the(self):
+        followed = [st.Album("youtube-artist", f"UC{i}", name, "Artist", 1.0) for i, name in enumerate(["zebra", "The O'Jays", "Aligns", "bbno$", "Tame Impala"])]
+        self.assertEqual([a.name for a in libraryview.artist_items([], followed)], ["Aligns", "bbno$", "The O'Jays", "Tame Impala", "zebra"])
+
+    def test_songs_are_alphabetical(self):
+        entries = [entry("youtube", "v:aaaaaaaaaaa", "Zed", "Song", 1), entry("youtube", "v:bbbbbbbbbbb", "apple", "Song", 2)]
+        self.assertEqual([e.title for e in libraryview.song_items(entries)], ["apple", "Zed"])
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ from typing import Callable, TYPE_CHECKING
 from PySide6.QtWidgets import QLabel, QPushButton
 
 from .treeslide import TreeSlide
-from .widgets import AnimCheckBox, CheckTree, PathRow, RevealDelegate, StepCard, SwitchToggle
+from .widgets import CheckTree, PathRow, RevealDelegate, StepCard, SwitchToggle, ToggleCheckBox
 
 if TYPE_CHECKING:
     from ..organize import Finding
@@ -66,14 +66,14 @@ class TabUI:
     def __init__(self, mode: str, always_checked: bool):
         self.source = PathRow("Source folder", label_width=LABEL_W)
         self.dest = PathRow("Destination folder", label_width=LABEL_W)
-        self.extract = AnimCheckBox("Extract archives first")
+        self.extract = ToggleCheckBox("Extract archives first")
         self.extract.setChecked(True)
-        self.verify = AnimCheckBox()
+        self.verify = ToggleCheckBox()
         self.verify.setChecked(True)
         if always_checked:
             self.verify.setEnabled(False)
-            self.verify.setToolTip("This page always verifies its results, so the box is fixed.")
-        self.delete = AnimCheckBox()
+            self.verify.setToolTip("This page always verifies its results, so the switch is fixed.")
+        self.delete = ToggleCheckBox()
 
 
 class OrgState:

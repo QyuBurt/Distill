@@ -26,6 +26,13 @@ class PathTests(TempDirTest):
             self.assertEqual(resolve_tool_path("./tools/missing.exe"), "./tools/missing.exe")
             self.assertEqual(resolve_tool_path(str(exe)), str(exe))
 
+    def test_a_path_saved_before_the_data_folder_existed_still_finds_its_tool(self):
+        exe = self.write("data/tools/x/tool.exe")
+        with mock.patch.object(system, "APP_DIR", self.tmp):
+            self.assertEqual(resolve_tool_path("./tools/x/tool.exe"), str(exe))
+            self.assertEqual(portable_path(exe), "./data/tools/x/tool.exe")  # and it is saved the new way from now on
+            self.assertEqual(resolve_tool_path("./tools/never-installed.exe"), "./tools/never-installed.exe")
+
     def test_dolphintool_accepts_the_tool_its_neighbour_or_its_folder(self):
         tool = self.write("dolphin/DolphinTool.exe")
         self.write("dolphin/Dolphin.exe")

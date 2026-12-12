@@ -74,7 +74,7 @@ class MediaTabs(QTabWidget):
         self.setTabBar(SlidingTabBar(self))
         self._shot: QPixmap | None = None  # the page on show, photographed just before a change
         self._last = -1
-        self._veil: QLabel | None = None
+        self._veil: motion.FadeVeil | None = None
         self._veil_dir = -1
         self.tabBar().installEventFilter(self)  # a click or a key on the strip is about to change the page
         self.currentChanged.connect(self._changed)
@@ -110,11 +110,7 @@ class MediaTabs(QTabWidget):
             return
         self._veil_dir = -1 if index > before else 1  # the old page drifts towards the tab it was on
         if self._veil is None:
-            veil = self._veil = QLabel(stack)
-            veil.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            veil.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            self._veil_fx = QGraphicsOpacityEffect(veil)
-            veil.setGraphicsEffect(self._veil_fx)
+            self._veil = motion.FadeVeil(stack)
             self._veil_anim = QVariantAnimation(self, duration=self.VEIL_MS, startValue=0.0, endValue=1.0)
             self._veil_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
             self._veil_anim.valueChanged.connect(self._veil_step)
@@ -125,14 +121,14 @@ class MediaTabs(QTabWidget):
         veil.setParent(stack)
         veil.setPixmap(shot)
         veil.setGeometry(0, 0, round(shot.width() / dpr), round(shot.height() / dpr))
-        self._veil_fx.setOpacity(1.0)
+        veil.setOpacity(1.0)
         veil.raise_()
         veil.show()
         self._veil_anim.start()
 
     def _veil_step(self, value) -> None:
         t = float(value)
-        self._veil_fx.setOpacity(1.0 - t)
+        self._veil.setOpacity(1.0 - t)
         self._veil.move(round(self.DRIFT * t) * self._veil_dir, 0)
 
     def _end_veil(self) -> None:

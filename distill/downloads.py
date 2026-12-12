@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import apikeys, debrid, ftpclient, ytdlp
-from .constants import APP_DIR, APP_NAME, APP_VERSION, SUBPROCESS_FLAGS
+from .constants import APP_NAME, APP_VERSION, SUBPROCESS_FLAGS
+from .layout import CONFIG_DIR
 from .models import fmt_size
 from .netrules import GATE, PAUSED, RULES, THROTTLE, host_of
 from .system import _Aborted
@@ -86,7 +87,7 @@ class RemoteFile:
     seconds: int | None = None  # a track's length, when the listing says (shown under its title in Distill Resonance)
 
 
-SESSION_FILE = APP_DIR / "distill_download_session.json"  # the Download tab's list, ticks, filter and options
+SESSION_FILE = CONFIG_DIR / "distill_download_session.json"  # the Download tab's list, ticks, filter and options
 
 
 # Sites with their own sign-in: key -> (name, hostnames, ((field, label, hidden), ...), where to find the key, required)

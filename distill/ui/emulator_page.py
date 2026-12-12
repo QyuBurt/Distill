@@ -21,16 +21,20 @@ from .perf import debounce_text
 from .emu_images import normalize_icons, square_png
 from .emu_cards import (
     caps_label, CardGrid, Callout, chip_css, clear_layout, break_path, EmulatorCard, EmulatorTile, FactList, ForkRow, group_chip, group_colour, LogoTile,
-    pill_css, section_header, segment_css, SourceChip, StatTile, tint, TwoColumn,
+    pill_css, section_header, segment_css, SourceChip, StatChip, tint, TwoColumn,
 )
 from .fork_dialog import AddForkDialog
 from .retroarch_cores import CoresMixin
 from .ryujinx_ldn import LdnMixin
+from .ryujinx_party import PartyMixin
 from .theme import T
-from .widgets import accent_button, Card, detail_shell, ModalStack, SegmentedStrip, hint, symbolize
+from .widgets import accent_button, Card, detail_shell, FolderStrip, ModalStack, SegmentedStrip, hint, symbolize
 
 FILTERS = ("All emulators", "Installed", "Updates available", "Not installed", "For my library")
-TILES = (("installed", "installed", 1), ("updates", "updates available", 2), ("library", "match your library", 4))  # key, caption, filter it applies
+TILES = (("installed", "installed", 1), ("updates", "updates", 2), ("library", "match your library", 4))  # key, caption, filter it applies
+TILE_TIPS = {"installed": "The emulators you have installed or linked. Press to show only those.",
+             "updates": "Installed emulators with a newer version available. Press to show only those.",
+             "library": "Emulators that can play games in your library. This fills in when you run the Library Report (Organise Library > Library Report). Press to show only those."}
 
 
 
@@ -62,7 +66,7 @@ class WashView(QWidget):
         QPainter(self).fillRect(0, 0, self.width(), h, fade)
 
 
-class EmulatorMixin(CoresMixin, LdnMixin):
+class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
     """Methods only; the state lives on DistillWindow (initialised by `_em_init`)."""
 
     def _em_init(self) -> None:
@@ -87,6 +91,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self._em_list_scroll = 0  # where the list was scrolled to when an emulator was opened
         self._cores_init()  # RetroArch's Cores card
         self._ldn_init()  # Ryujinx's Local wireless card
+        self._party_init()  # and its Play together card
         self._em_flight: flight.Flight | None = None  # the icon in the air between the list and a page
         self._em_flight_id = 0  # bumped by every new flight and cancellation, so a stale one knows to stand down
 
@@ -116,27 +121,21 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         lay = QVBoxLayout(view)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
-        self.em_tiles_row = QWidget()  # the three counts: out of sight while every one of them is 0 (three big empty tiles said nothing)
+        # the top of the page is one slim line: the three counts as small chips (out of sight while every one of them is 0), then the folder
+        # as a quiet line of text with its two buttons. It is set up once, so it should not be the biggest thing on the page.
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.em_tiles_row = QWidget()
         tiles = QHBoxLayout(self.em_tiles_row)
         tiles.setContentsMargins(0, 0, 0, 0)
-        tiles.setSpacing(12)
-        self.em_tiles: dict[str, StatTile] = {}
+        tiles.setSpacing(8)
+        self.em_tiles: dict[str, StatChip] = {}
         for key, caption, _mode in TILES:
-            tile = StatTile(key, caption)
+            tile = StatChip(key, caption, TILE_TIPS.get(key, ""))
             tile.clicked.connect(self._em_tile_clicked)
-            tiles.addWidget(tile, 1)
+            tiles.addWidget(tile)
             self.em_tiles[key] = tile
-        lay.addWidget(self.em_tiles_row)
-        folder_card = Card()
-        folder = QHBoxLayout()
-        folder.setSpacing(8)
-        label = QLabel("Emulators folder")
-        label.setObjectName("muted")
-        self.em_root_edit = QLineEdit()
-        self.em_root_edit.setReadOnly(True)
-        self.em_root_edit.setPlaceholderText("Not set. New installs go into Distill's own folder; pick one to keep them all together.")
-        self.em_root_edit.setToolTip("Where emulators are installed, and the first place Distill looks for ones you already have. "
-                                     "Updates keep your saves and settings: only files the download replaces are touched.")
+        head.addWidget(self.em_tiles_row)
         self.em_root_btn = QPushButton("Browse...")
         self.em_root_btn.clicked.connect(self._em_choose_root)
         symbolize(self.em_root_btn, "folder-open", "Choose the Emulators folder")
@@ -144,11 +143,12 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.em_scan_btn.setToolTip("Look in the Emulators folder and the usual places for emulators you already have, and link them. Nothing is changed.")
         self.em_scan_btn.clicked.connect(lambda: self._em_scan(quiet=False))
         symbolize(self.em_scan_btn, "search", "Find installed: " + self.em_scan_btn.toolTip())
-        folder.addWidget(label)
-        folder.addWidget(self.em_root_edit, 1)
-        folder.addWidget(SegmentedStrip().add_all(self.em_root_btn, self.em_scan_btn))
-        folder_card.add(folder)
-        lay.addWidget(folder_card)
+        self.em_root_edit = FolderStrip("Emulators folder", "Not set. New installs go into Distill's own folder; pick one to keep them all together.",
+                                        "Where emulators are installed, and the first place Distill looks for ones you already have. "
+                                        "Updates keep your saves and settings: only files the download replaces are touched.",
+                                        SegmentedStrip().add_all(self.em_root_btn, self.em_scan_btn))
+        head.addWidget(self.em_root_edit, 1)
+        lay.addLayout(head)
         top = QHBoxLayout()
         top.setSpacing(8)
         self.em_search = QLineEdit()
@@ -263,7 +263,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.emd_launch.clicked.connect(self._em_launch)
         self.emd_folder = QPushButton("Open folder")
         self.emd_folder.clicked.connect(self._em_open_folder)
-        self.emd_locate = QPushButton("I already have it...")
+        self.emd_locate = symbolize(QPushButton("I already have it..."), "folder-open", "I already have it...", width=44)
         self.emd_locate.setToolTip("Point Distill at a copy you already installed, so it can launch and update it.")
         menu = QMenu(self.emd_locate)
         menu.addAction("Choose its folder...", self._em_locate_folder)
@@ -271,7 +271,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.emd_locate.setMenu(menu)
         self.emd_remove = QPushButton("Uninstall")
         self.emd_remove.clicked.connect(self._em_remove)
-        self.emd_unfork = QPushButton("Remove fork")
+        self.emd_unfork = symbolize(QPushButton("Remove fork"), "trash", "Remove fork", width=44, danger=True)
         self.emd_unfork.setToolTip("Take this fork off the list. An installed copy has to be uninstalled first.")
         self.emd_unfork.clicked.connect(self._em_remove_fork)
         self.emd_logo_btn = QPushButton("Edit")  # the logo is found automatically; this is for putting a better one in its place
@@ -322,8 +322,8 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.emd_about.setWordWrap(True)
         self.emd_about.setTextFormat(Qt.TextFormat.RichText)
         self.emd_about_card.add(self.emd_about)
-        self.emd_notices = QVBoxLayout()  # callouts: who the downloads are trusted from, what a fork shares, what is unconfirmed
-        self.emd_notices.setSpacing(8)
+        self.emd_notices = QVBoxLayout()  # notes: who the downloads are trusted from, what a fork shares, what is unconfirmed. Cautions are boxes, the rest quiet lines
+        self.emd_notices.setSpacing(6)
         self.emd_about_card.add(self.emd_notices)
         self.emd_also = hint("")
         self.emd_about_card.add(self.emd_also)
@@ -352,6 +352,8 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.emd_cores_card = self._cores_build_card()  # shown on RetroArch's page only
         left.addWidget(self.emd_cores_card)
         self.emd_ldn_card = self._ldn_build_card()  # shown on Ryujinx's page only
+        self.emd_party_card = self._party_build_card()  # Ryujinx's page only: what you do (host or join) comes before the list of who else is playing
+        left.addWidget(self.emd_party_card)
         left.addWidget(self.emd_ldn_card)
         self.emd_forks_card = Card()
         self.emd_forks_card.lay.setContentsMargins(20, 16, 20, 16)
@@ -506,7 +508,16 @@ class EmulatorMixin(CoresMixin, LdnMixin):
                    + " ".join(f"{f.name} {f.description} {f.repo}" for f in forks)
             if all(w in blob.lower() for w in words):
                 out.append(e)
+        if mode == 0:  # "All emulators": the ones you have come first (updates ahead of the rest), then the catalogue
+            out.sort(key=lambda e: (0 if self._em_wants_update(e) else 1 if self._em_has(e) else 2))
         return out
+
+    def _em_has(self, e: em.Emulator) -> bool:
+        """Is this emulator, or one of its forks, installed or linked?"""
+        return self.em_store.installed(e.id) is not None or any(self.em_store.installed(f.id) is not None for f in em.forks_of(self._em_forks, e.id))
+
+    def _em_wants_update(self, e: em.Emulator) -> bool:
+        return self._em_row(e)["code"] == "update" or any(self._em_row(f)["code"] == "update" for f in em.forks_of(self._em_forks, e.id))
 
     def _em_fill(self, *_a) -> None:
         """Show the emulators that pass the search and filter. When they are the ones already on the page, the cards are only
@@ -540,7 +551,9 @@ class EmulatorMixin(CoresMixin, LdnMixin):
             return
         groups: dict[str, list[em.Emulator]] = {}
         for e in visible:
-            groups.setdefault(e.group, []).append(e)
+            # on the "All emulators" list the ones you have are one section of their own at the top, in the order _em_visible gave them
+            key = "Installed" if self.em_filter.currentIndex() == 0 and self._em_has(e) else e.group
+            groups.setdefault(key, []).append(e)
         for group, items in groups.items():
             colour = group_colour(group)
             head = group_chip(group, len(items))
@@ -672,7 +685,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
             need = em.missing_for_library(self._em_catalog, self.em_store, self._em_counts)[:4]
             self.em_need.setText("Your library has games for systems with no emulator yet: " + ", ".join(f"{e.name} ({n:,})" for e, n in need) if need else "")
         else:
-            self.em_need.setText("Run the Library Report to see which emulators your games need.")
+            self.em_need.setText("")  # (what the "match your library" chip needs is in its tooltip: run the Library Report)
         self.em_need.setVisible(bool(self.em_need.text()))
         self.em_all_btn.setText(f"Update all ({ups})")  # before it opens, so it opens to its size
         motion.set_visible(self.em_all_btn, ups > 0, axis="width")
@@ -794,24 +807,24 @@ class EmulatorMixin(CoresMixin, LdnMixin):
         self.emd_sub.setText("  ·  ".join(facts))
         description = e.description or e.notes or f"{e.name} plays {e.system}."
         self.emd_about.setText(f'<p style="margin: 0; line-height: 155%;">{html.escape(description)}</p>')
-        notices: list[tuple[str, str]] = []
+        notices: list[tuple[str, str, str]] = []
         if e.portable:
             what = f"a folder named {e.portable.rstrip('/')}" if e.portable.endswith("/") else f"a file named {e.portable}"
-            notices.append(("info", f"Keeps its settings beside the program when {what} sits next to it. "
+            notices.append(("info", "Portable settings", f"Keeps its settings beside the program when {what} sits next to it. "
                                     + ("Distill adds it when it installs this emulator; an update leaves it as it is." if e.portable_auto
                                        else "Its Windows download works that way already.")))
         if parent:
-            notices.append(("ok", f"Same author as {parent.name}, which Distill already trusts.") if e.author_known else
-                           ("warn", "Distill doesn't know this author: you confirmed it yourself. Downloads are only accepted from "
-                                    f"{e.trusted_owner}, and it is never updated unless you press Update."))
-            notices.append(("info", "It installs in a folder of its own and may share settings or saves with the original. See its notes before running both."))
+            notices.append(("ok", "Trusted author", f"Same author as {parent.name}, which Distill already trusts.") if e.author_known else
+                           ("warn", "Author not known to Distill", "You confirmed it yourself. Downloads are only accepted from "
+                                                                    f"{e.trusted_owner}, and it is never updated unless you press Update."))
+            notices.append(("info", "Shares a setup", "It installs in a folder of its own and may share settings or saves with the original. See its notes before running both."))
         elif e.trusted_owner:
-            notices.append(("ok", f"Downloads are only accepted from {e.trusted_owner}: fake copies of this project are circulating with malware in them."))
+            notices.append(("ok", "Trusted source", f"Downloads are only accepted from {e.trusted_owner}: fake copies of this project are circulating with malware in them."))
         if e.verify:
-            notices.append(("warn", "This entry's download source hasn't been confirmed yet. If installing fails, use the website link."))
+            notices.append(("warn", "Download source not confirmed", "If installing fails, use the website link."))
         clear_layout(self.emd_notices)
-        for kind, text in sorted(notices, key=lambda n: ("warn", "ok", "info").index(n[0])):  # what needs care comes first
-            self.emd_notices.addWidget(Callout(kind, text))
+        for kind, title, text in sorted(notices, key=lambda n: ("warn", "ok", "info").index(n[0])):  # what needs care comes first
+            self.emd_notices.addWidget(Callout(kind, text, title))
         platforms = em.display_platforms(e.also)
         self.emd_also.setText(", ".join(platforms[:12]) + (f" and {len(platforms) - 12} more" if len(platforms) > 12 else ""))
         self.emd_also.setVisible(bool(platforms))
@@ -1406,5 +1419,7 @@ class EmulatorMixin(CoresMixin, LdnMixin):
             self.em_status.setText(ev[1])
         elif name.startswith("emu_cores_"):
             self._cores_event(ev)
+        elif name == "emu_party":
+            self._party_event(ev[1])
         elif name == "emu_ldn":
             self._ldn_event(ev)

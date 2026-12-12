@@ -37,10 +37,11 @@ class IsolationTests(unittest.TestCase):
             if path.name == "constants.py":
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if isinstance(node, ast.Attribute) and node.attr == "APP_DIR" and isinstance(node.value, ast.Name) \
-                        and node.value.id == "constants":
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (
+                        (node.attr == "APP_DIR" and node.value.id == "constants")
+                        or (node.attr.endswith("_DIR") and node.value.id == "layout")):
                     offenders.append(f"{path.name}:{node.lineno}")
-        self.assertEqual(offenders, [], "use `from .constants import APP_DIR` so the test guard can redirect it")
+        self.assertEqual(offenders, [], "use `from .constants import APP_DIR` / `from .layout import CONFIG_DIR` so the test guard can redirect it")
 
 
 if __name__ == "__main__":

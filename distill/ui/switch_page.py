@@ -5,6 +5,8 @@ Switch 1 files, decrypted on the way with hactoolnet) into .nup with nup, with a
 `distill.switchconv`; this file lays it out and reads it into a `SwitchConfig`."""
 from __future__ import annotations
 
+from .widgets import symbolize
+
 import os
 import shutil
 from pathlib import Path
@@ -27,7 +29,8 @@ from .frameless import FramelessDialog
 from .state import LABEL_W
 from .theme import T
 from .title_dialog import TitleDialog
-from .widgets import AnimCheckBox, Expander, hint, PathRow, StageSwitch, SwitchToggle, ToolChips
+from .settings_rows import QuietStatus
+from .widgets import Expander, hint, PathRow, StageSwitch, SwitchToggle, ToggleCheckBox, ToolChips
 
 KEY_FILTER = "Key files (*.keys *.txt);;All files (*)"
 # widgets the settings file remembers (see PersistMixin._persist_widgets)
@@ -51,10 +54,10 @@ class SwitchMixin:
                                     file_title="Select prod.keys", placeholder="Your console's keys (dumped with Lockpick_RCM)")
         self.sw_title_keys = PathRow("title.keys", folder=False, label_width=LABEL_W, file_filter=KEY_FILTER,
                                      file_title="Select title.keys", placeholder="Optional: keys for games whose files carry no ticket")
-        prod, title = default_key_files()  # the usual places: ~/.switch, beside the app
+        prod, title = default_key_files()  # the usual places: ~/.switch, data/keys, beside the app
         self.sw_prod_keys.setText(prod)
         self.sw_title_keys.setText(title)
-        self.sw_keys_status = hint("", live=True)
+        self.sw_keys_status = QuietStatus("")
         self.sw_prod_keys.edit.textChanged.connect(self._sw_refresh_note)
 
         def stages(items: list[tuple[str, object, str]]) -> StageSwitch:
@@ -76,10 +79,10 @@ class SwitchMixin:
         self.sw_level = self._sw_level_switch()
         self.sw_merge_type = stages([("NSP", "nsp", "One .nsp (installs from the eShop-style file)."),
                                      ("XCI", "xci", "One .xci (cartridge image).")])
-        self.sw_no_delta = AnimCheckBox("Leave out delta fragments (smaller; they are only used for patching on the console)")
-        self.sw_rename = AnimCheckBox("Name files from their contents first (adds [Title ID], renames the source files)")
-        self.sw_verify1 = AnimCheckBox("Verify each result with nscb_rust")
-        self.sw_delete1 = AnimCheckBox("Delete original files after success")
+        self.sw_no_delta = ToggleCheckBox("Leave out delta fragments (smaller; they are only used for patching on the console)")
+        self.sw_rename = ToggleCheckBox("Name files from their contents first (adds [Title ID], renames the source files)")
+        self.sw_verify1 = ToggleCheckBox("Verify each result with nscb_rust")
+        self.sw_delete1 = ToggleCheckBox("Delete original files after success")
         self.sw_art_dir = PathRow("Artwork folder", label_width=LABEL_W,
                                   placeholder="Optional: pictures named like each game ('Game.png', '.jpg')")
         # Manage metadata: off, every title takes the game's own name, icon, publisher and version; on, a list of the titles in
@@ -91,13 +94,13 @@ class SwitchMixin:
         self._sw_scan_timer.setSingleShot(True)
         self._sw_scan_timer.setInterval(450)
         self._sw_scan_timer.timeout.connect(self._sw_rescan)
-        self.sw_verify2 = AnimCheckBox("Verify each .nup after packing (nup verify)")
+        self.sw_verify2 = ToggleCheckBox("Verify each .nup after packing (nup verify)")
         self.sw_verify2.setChecked(True)
-        self.sw_delete2 = AnimCheckBox("Delete the original .nsp / .xci files after success (dump folders are never deleted)")
+        self.sw_delete2 = ToggleCheckBox("Delete the original .nsp / .xci files after success (dump folders are never deleted)")
         self._sw_only: tuple[Path, ...] = ()  # files a drop picked out: the run is limited to them (while the source stays)
         self._sw_only_source = ""
         self._sw_links: dict[str, str] = {}  # file -> id chosen by hand in 'Review groups...'
-        self.sw_review_btn = QPushButton("Review groups...")
+        self.sw_review_btn = symbolize(QPushButton("Review groups..."), "list", "Review groups...", width=44)
         self.sw_review_btn.setToolTip("See how the files were recognised (from the data inside them, then their names) and link any "
                                       "Distill couldn't place to the right game before you start.")
         self.sw_review_btn.clicked.connect(self._sw_review)
@@ -148,7 +151,7 @@ class SwitchMixin:
         sr.setSpacing(10)
         self.sw_single_label = hint("", live=True)
         sr.addWidget(self.sw_single_label, 1)
-        clear = QPushButton("Use the whole folder")
+        clear = symbolize(QPushButton("Use the whole folder"), "close", "Use the whole folder", width=44)
         clear.setFlat(True)
         clear.clicked.connect(lambda *_: self._sw_clear_only())
         sr.addWidget(clear)

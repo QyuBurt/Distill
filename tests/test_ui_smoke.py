@@ -1026,6 +1026,98 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win.settings_search.setText("parallel")
         win.settings_search.setText("")
 
+    def test_settings_search_finds_rows_in_the_new_sections(self):
+        from PySide6.QtWidgets import QLabel
+
+        from distill.ui.settings_rows import SettingsSection
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        downloads = win.settings_stack.widget(1).widget()
+        titles = lambda: {s.findChild(QLabel, "cardTitle").text(): s._filter_state[0] for s in downloads.findChildren(SettingsSection)}  # noqa: E731
+        win.settings_search.setText("proxy")
+        found = titles()
+        self.assertTrue(found["Speed Limit"])  # its Proxy row matched
+        self.assertFalse(found["Schedule"])
+        self.assertFalse(found["Torrent Privacy"])
+        win.settings_search.setText("torrent privacy")  # a title alone is enough
+        self.assertTrue(titles()["Torrent Privacy"])
+        win.settings_search.setText("")
+        self.assertTrue(all(titles().values()))
+
+    def test_the_settings_checkboxes_became_switches_that_still_save_and_restore(self):
+        from distill.ui.widgets import SwitchToggle
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        for name in ("dl_verify", "dl_folders", "dl_clip", "dl_watch", "theme_box", "reduce_motion", "discord_check", "notify_check",
+                     "compact_box", "known_merges_box", "split_downloads"):
+            self.assertIsInstance(getattr(win, name), SwitchToggle, name)
+        self.assertTrue(win._pin_boxes and all(isinstance(b, SwitchToggle) for b in win._pin_boxes.values()))
+        win.dl_folders.setChecked(True)
+        win.dl_verify.setChecked(False)
+        self.assertEqual((win.dl_folders.isChecked(), win.dl_verify.isChecked()), (True, False))
+
+    def test_the_run_bar_and_the_downloads_page_use_symbols_with_tooltips(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertEqual(win.pause_btn._symbols, {"Pause": "pause", "Resume": "play"})  # the words stay: they are what the run logic sets
+        self.assertEqual(win.stop_btn._symbols, {"Stop": "stop"})
+        win.pause_btn.setText("Resume")
+        self.assertEqual(win.pause_btn.accessibleName() or win.pause_btn.text(), "Resume")
+        for button in (win.dl_torrent_btn, win.dl_search_btn, win.dl_clear_btn):
+            self.assertEqual(button.text(), "")
+            self.assertTrue(button.toolTip() and button.accessibleName())
+
+    def test_secondary_actions_across_the_pages_are_symbols_with_tooltips(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        seen = 0
+        for name in ("rc_filter_clear", "rc_check_btn", "emd_locate", "emd_unfork", "emd_cores_refresh", "emd_cores_open",
+                     "emd_ldn_refresh", "sw_review_btn", "br_prev", "br_next", "dl_torrent_btn", "dl_search_btn", "dl_clear_btn"):
+            button = getattr(win, name, None)
+            if button is None:  # (a button that only exists on some systems)
+                continue
+            seen += 1
+            self.assertEqual(button.text(), "", f"{name} should be a symbol")
+            self.assertTrue(button.toolTip(), f"{name} has no tooltip")
+            self.assertTrue(button.accessibleName(), f"{name} has no name for a screen reader")
+        self.assertGreaterEqual(seen, 9)
+
+    def test_the_report_page_says_run_report_until_a_scan_has_found_something(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertEqual(win._org_start_text("report"), "Run Report")  # not "Rename Selected Files", its first step's words
+        self.assertEqual(win._org_start_text("fix"), "Rename Selected Files")  # the other pages keep their first step's words
+        st = win.org["report"]
+        st.findings = [object()]
+        self.assertEqual(win._org_start_text("report"), st.tool.apply_label)  # once there is something, what Start will do to it
+        st.findings = []
+
+    def test_organise_pages_share_the_subfolders_switch_and_have_a_labelled_scan(self):
+        from distill.ui.widgets import SwitchToggle
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        switches = win._org_recursive
+        self.assertTrue(switches and all(isinstance(s, SwitchToggle) for s in switches))
+        switches[0].setChecked(False)
+        self.assertFalse(any(s.isChecked() for s in switches))  # one setting, shown on every Organise page
+        switches[0].setChecked(True)
+        for st in win.org.values():
+            self.assertEqual(st.scan_btn.text(), "Scan")
+            self.assertTrue(st.scan_btn.toolTip())
+
+    def test_sidebar_pins_still_drive_the_sidebar(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        key = next(k for k in win._pin_boxes if k != "convert")
+        was = win._pin_boxes[key].isChecked()
+        win._pin_boxes[key].setChecked(not was)
+        win._apply_pins()
+        win._pin_boxes[key].setChecked(was)
+        win._apply_pins()
+
     def test_volume_slider_and_mute_are_remembered(self):
         win = self.make_window()
         self.addCleanup(win.close)
@@ -1194,6 +1286,62 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertIsNotNone(scroll)
         self.assertFalse(scroll.widget().autoFillBackground())  # QScrollArea.setWidget turns this on; it paints a square
         self.assertFalse(scroll.viewport().autoFillBackground())
+
+    def test_new_page_widgets_work(self):
+        from PySide6.QtWidgets import QPushButton
+        from distill.ui.emu_cards import Callout, StatChip
+        from distill.ui.games_widgets import NotesEdit
+        from distill.ui.widgets import FolderStrip
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.show()
+        strip = FolderStrip("Emulators folder", "Not set.", "tip", QPushButton("Browse"))
+        self.assertEqual(strip.text(), "")
+        strip.setText(r"D:\Games\Emulation\Emulators")
+        self.assertEqual(strip.text(), r"D:\Games\Emulation\Emulators")
+        chip = StatChip("installed", "installed", "tip")
+        chip.set_value(1234, hot=True)
+        self.assertEqual(chip.number.text(), "1,234")
+        for kind in ("warn", "bad", "ok", "info"):
+            self.assertIsNotNone(Callout(kind, "text", "Title").grab())
+        notes = NotesEdit()
+        notes.resize(400, 200)
+        notes.show()
+        short = notes.height()
+        notes.setPlainText("\n".join(["a line"] * 12))
+        self.assertGreater(notes.height(), short)  # it grows with what is typed ...
+        notes.setPlainText("\n".join(["a line"] * 200))
+        self.assertLessEqual(notes.height(), NotesEdit.MAX_H)  # ... up to a limit, then it scrolls
+        self.assertGreaterEqual(short, NotesEdit.MIN_H)
+
+    def test_option_checkboxes_are_switches_that_still_behave_as_checkboxes(self):
+        from PySide6.QtWidgets import QCheckBox
+        from distill.ui.widgets import ToggleCheckBox
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.show()
+        row = ToggleCheckBox("Extract archives first", win, detail="A note under it.")
+        lead = ToggleCheckBox("Include subfolders", win, leading=True)
+        self.assertIsInstance(row, QCheckBox)
+        self.assertEqual(row.text(), "Extract archives first")
+        row.setText("Verify each CHD")
+        self.assertEqual(row.text(), "Verify each CHD")
+        seen = []
+        row.toggled.connect(seen.append)
+        row.setChecked(True)
+        self.assertEqual(seen, [True])
+        self.assertTrue(row.isChecked())
+        row.resize(400, 60)
+        self.assertGreaterEqual(row.sizeHint().height(), row.SW_H)  # room for the switch
+        self.assertGreater(row.heightForWidth(120), row.heightForWidth(400))  # narrow: the words wrap onto more lines
+        self.assertGreater(lead.sizeHint().width(), lead.SW_W)  # a leading switch has its words beside it
+        row.setEnabled(False)  # the 'always on' rows: shown on, not changeable
+        row.setChecked(False)
+        row.setChecked(True)
+        self.assertTrue(row.isChecked())
+        self.assertFalse(row.grab().isNull())  # it paints
 
     def test_checkbox_has_room_for_its_bounce_and_focus_ring(self):
         from distill.ui.widgets import AnimCheckBox, AnimRadio
@@ -1800,6 +1948,151 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win.st_dest.setText("E:/Roms")
         self.assertEqual(win.dl_dest.text(), "E:/Roms")
 
+    def test_the_settings_tab_is_symbols_with_tooltips_not_text_buttons(self):
+        from PySide6.QtWidgets import QPushButton
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        settings = win.media_tabs.widget(win.media_tabs.count() - 1)
+        self.assertEqual(win.media_tabs.tabText(win.media_tabs.count() - 1), "Settings")
+        buttons = settings.findChildren(QPushButton)
+        self.assertGreaterEqual(len(buttons), 10)
+        for button in buttons:
+            if button.parent() is not None and button.parent().objectName() == "choiceStrip":
+                continue  # the quality choice is a segmented control: its words are the choices
+            name = button.accessibleName() or button.toolTip()
+            self.assertEqual(button.text(), "", f"{name!r} should be a symbol, not a text button")
+            self.assertTrue(button.toolTip(), "a symbol with no tooltip says nothing")
+            self.assertTrue(button.accessibleName(), "a symbol needs a name for a screen reader")
+
+    def test_the_save_bar_is_hidden_on_settings_and_back_elsewhere(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.show()
+        win._show_page("sound")
+        win._media_show_tab("Search")
+        self.assertFalse(win.st_save_controls.isHidden())
+        win._media_show_tab("Settings")
+        self.assertTrue(win.st_save_controls.isHidden())  # Select all / Save selected mean nothing among the settings
+        win._media_show_tab("Search")
+        self.assertFalse(win.st_save_controls.isHidden())
+
+    def test_storage_meters_follow_the_numbers(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.cache_spin.setValue(100)
+        win._media_set_cache_limit()
+        self.assertEqual(win.cache_meter.ratio(), 0.0)  # an allowance, nothing cached yet
+        with mock.patch.object(win.media_store, "audio_cache_bytes", return_value=40 * 1024 * 1024):
+            win._media_refresh_budgets()
+        self.assertAlmostEqual(win.cache_meter.ratio(), 0.4, places=2)  # 40 MB of 100 MB
+        win.cache_spin.setValue(0)
+        win._media_set_cache_limit()
+        self.assertEqual(win.cache_use.text(), "not caching")
+        self.assertEqual(win.cache_meter.ratio(), 0.0)  # no allowance: only the empty track
+
+    def test_audio_quality_is_a_segmented_choice_that_still_answers_as_a_combo(self):
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertEqual(win.st_quality.currentData(), "best")
+        seen = []
+        win.st_quality.currentIndexChanged.connect(seen.append)
+        win.st_quality.setCurrentIndex(1)
+        self.assertEqual((win.st_quality.currentData(), seen), ("mp3", [1]))
+        win.st_quality.setCurrentIndex(1)
+        self.assertEqual(seen, [1])  # choosing what is already chosen says nothing
+
+    def test_youtube_import_card_shows_progress_and_the_result(self):
+        import threading
+
+        from distill import ytimport
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertEqual(win.yti_btn.accessibleName(), "Import from YouTube Music")  # a symbol: its words are its name and tooltip
+        self.assertEqual(win.yti_btn.toolTip(), "Import from YouTube Music...")
+        win._yti_token = 5
+        win._yti_stop = threading.Event()  # an import is running
+        win._rs_on_event("ar_import", 4, ("progress", 1, 2, "old run"), "")  # an earlier run's news is ignored
+        self.assertNotIn("old run", win.yti_status.text())
+        win._rs_on_event("ar_import", 5, ("progress", 1, 2, "Tame Impala - Currents"), "")
+        self.assertIn("1 of 2: Tame Impala - Currents", win.yti_status.text())
+        self.assertEqual(win._import_target(), ("sound", "Importing from YouTube Music"))
+        self.assertEqual(win.run_bar.value, 500)  # the bar along the bottom follows it, on whatever page is showing
+        self.assertIn("1 / 2", win.run_bar.detail)
+        report = ytimport.Report(albums_added=3, artists_added=2, albums_had=1)
+        win._rs_on_event("ar_import", 5, ("done", report), "")
+        self.assertIn("Added 3 albums and 2 artists", win.yti_status.text())
+        self.assertEqual(win.yti_btn.accessibleName(), "Import from YouTube Music")  # back from Stop
+        self.assertEqual(win.yti_btn.toolTip(), "Import from YouTube Music...")
+        self.assertIsNone(win._yti_stop)
+        self.assertIsNone(win._import_target())  # the bar has nothing to stand for any more
+
+    def test_album_tile_artist_name_is_a_link_and_the_rest_of_the_tile_opens_it(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        from distill.ui.albumview import AlbumTile
+
+        opened, artists, named = [], [], []
+        self.addCleanup(setattr, AlbumTile, "artist_opener", AlbumTile.artist_opener)
+        AlbumTile.artist_opener = named.append
+        tile = AlbumTile("Currents", "Tame Impala  \u00b7  Album  \u00b7  2015", "", "", True, artist="Tame Impala")
+        tile.opened.connect(lambda: opened.append(1))
+        tile.artistClicked.connect(artists.append)
+        tile.show()
+        self.addCleanup(tile.close)
+        box = tile.sub.geometry()
+        on_name = QPoint(box.x() + 10, box.center().y())
+        QTest.mouseMove(tile, on_name)
+        self.assertIn("<u>Tame Impala</u>", tile.sub.text())  # underlined under the pointer
+        QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=on_name)
+        self.assertEqual((opened, artists, named), ([], ["Tame Impala"], ["Tame Impala"]))
+        QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=QPoint(box.x() + tile._artist_w + 40, box.center().y()))
+        self.assertEqual(opened, [1])  # past the name it is the tile: the album opens
+
+    def test_album_tile_without_an_artist_has_no_link_and_the_library_artist_tile_is_just_picture_and_name(self):
+        from PySide6.QtCore import Qt
+
+        from distill.ui.albumview import AlbumTile
+
+        game = AlbumTile("Celeste", "PS4  \u00b7  2018", "", "", True, artist="")
+        self.assertEqual(game._artist, "")
+        tile = AlbumTile("Roy Rogers", "", "", "", can_play=False, can_more=False, round_cover=True, center=True)
+        tile.show()
+        self.addCleanup(tile.close)
+        self.assertFalse(tile.sub.isVisible() or tile.meta.isVisible())
+        self.assertTrue(tile.title.alignment() & Qt.AlignmentFlag.AlignHCenter)
+
+    def test_play_on_an_album_tile_starts_it_without_opening_it(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from distill import soundtracks as st
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        album = st.Album("ytmusic", "OLAK_cur", "Currents", "Tame Impala  \u00b7  Album  \u00b7  2015")
+        with mock.patch.object(win, "_st_open_album") as opened, mock.patch.object(win, "_st_play_index") as played, \
+                mock.patch("threading.Thread.start"):
+            win._rs_play_album(album)
+            files = [SimpleNamespace(name="x/01 Let It Happen.mp3", url="u1", seconds=467), SimpleNamespace(name="x/02 Nangs.mp3", url="u2", seconds=107)]
+            win._rs_on_event("ar_enqueue", 0, (album, files, "play"), "")  # the album's tracks arrive
+            opened.assert_not_called()  # the page the person was browsing stays put
+            played.assert_called_once()
+            self.assertEqual([i.title for i in win.pq.items], ["Let It Happen", "Nangs"])
+            self.assertEqual(win.pq.current().ident, "OLAK_cur")
+
+    def test_pause_bars_are_slim_with_a_clear_gap_between_them(self):
+        from distill.ui.albumview import _BAR_HALF
+
+        left, right = _BAR_HALF
+        bar = left[1][0] - left[0][0]
+        gap = right[0][0] - left[1][0]
+        pen = 2.4  # the pen that rounds the corners widens each bar by this much and narrows the gap by it
+        self.assertLessEqual(bar + pen, 5.5)  # not a fat block
+        self.assertGreaterEqual(gap - pen, bar + pen - 1.0)  # and the gap is about as wide as a bar
+
     def test_soundtracks_page_runs_on_the_download_panel(self):
         win = self.make_window()
         self.addCleanup(win.close)
@@ -2092,7 +2385,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             win.tabs["chd"].source.setText(folder)
             row = win._pv_rows["chd"]
             win._pv_start("chd")
-            self.assertEqual(row.button.text(), "Stop estimating")
+            self.assertEqual(row.button.accessibleName(), "Stop estimating")
             deadline = time.monotonic() + 15
             while "chd" in win._pv_state and time.monotonic() < deadline:
                 events = []
@@ -2101,7 +2394,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
                 win._apply_events(events)
                 time.sleep(0.05)
             self.assertNotIn("chd", win._pv_state)
-            self.assertEqual(row.button.text(), "Estimate savings")
+            self.assertEqual(row.button.accessibleName(), "Estimate savings")
             self.assertTrue(row.label.text().startswith("About "), row.label.text())
             self.assertIn("1 title", row.label.text())
 
@@ -3124,6 +3417,53 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         view.set_art(pix, fade=True)
         self.assertGreaterEqual(view._mix, 0.0)
         self.assertLessEqual(view._mix, 1.0)
+
+    def test_the_rename_window_ticks_by_row_and_by_select_all_and_none(self):
+        from pathlib import Path
+
+        from PySide6.QtCore import Qt
+
+        from distill import gamerename as grn
+        from distill.ui.games_rename_dialog import PROPOSAL_ROLE, RenameDelegate, RenameFromDatDialog, _is_checked
+
+        self.assertTrue(_is_checked(Qt.CheckState.Checked) and _is_checked(2))  # the model gives an enum from one call and an int from another
+        self.assertFalse(_is_checked(Qt.CheckState.Unchecked) or _is_checked(0) or _is_checked(None))
+        props = [grn.Proposal(str(i), Path(f"/roms/{n}.iso"), f"{n} (USA).iso", n, n) for i, n in enumerate(("ico", "okami", "kh2"))]
+        win = self.make_window()
+        self.addCleanup(win.close)
+        dlg = RenameFromDatDialog(win, grn.Planned(props, []), undo_count=0)
+        self.addCleanup(dlg.close)
+        self.assertEqual((len(dlg._chosen()), dlg.count_label.text(), dlg.go.text()), (3, "3 of 3 ticked", "Rename 3 files"))
+        self.assertIsInstance(dlg.list.itemDelegate(), RenameDelegate)
+        dlg.pick_none.click()
+        self.assertEqual((len(dlg._chosen()), dlg.count_label.text(), dlg.go.isEnabled()), (0, "0 of 3 ticked", False))
+        dlg.pick_all.click()
+        self.assertEqual((len(dlg._chosen()), dlg.go.isEnabled()), (3, True))
+        dlg.list.item(1).setCheckState(Qt.CheckState.Unchecked)  # one row on its own
+        self.assertEqual([p.game_id for p in dlg._chosen()], ["0", "2"])
+        self.assertEqual(dlg.list.item(0).data(PROPOSAL_ROLE).game_id, "0")
+        empty = RenameFromDatDialog(win, grn.Planned([], []))
+        self.addCleanup(empty.close)
+        self.assertFalse(empty.pick_all.isEnabled())  # nothing to tick
+
+    def test_library_health_rows_are_symbols_with_a_severity_colour(self):
+        from PySide6.QtWidgets import QPushButton
+
+        from distill import libraryhealth as lh
+        from distill.ui.games_health_dialog import BUTTONS, LibraryHealthDialog
+
+        issues = [lh.Issue("missing", "1 game whose file has gone", "x", 1, ["a"], "select"),
+                  lh.Issue("nocover", "2 games with no cover", "y", 2, [], "fetch"),
+                  lh.Issue("nodetails", "3 games with no details", "z", 3, [], "rename")]
+        win = self.make_window()
+        self.addCleanup(win.close)
+        dlg = LibraryHealthDialog(win, issues, 9)
+        self.addCleanup(dlg.close)
+        actions = [b for b in dlg.findChildren(QPushButton) if b.text() == "" and b.toolTip()]
+        self.assertEqual(sorted(b.toolTip() for b in actions), sorted(BUTTONS.values()))
+        self.assertEqual(sorted(b.accessibleName() for b in actions), sorted(v.rstrip('.') for v in BUTTONS.values()))  # (no trailing dots in a name)
+        actions[0].click()
+        self.assertIsNotNone(dlg.choice)
 
     def test_saves_and_library_health_windows(self):
         import tempfile

@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from . import dumpstatus as ds
-from .constants import APP_DIR
+from .layout import CONFIG_DIR
 
-JOURNAL = APP_DIR / "rename_journal.json"  # tests point this at their own file
+JOURNAL = CONFIG_DIR / "rename_journal.json"  # tests point this at their own file
 MAX_BATCHES = 5
 EXACT, POSSIBLE = "exact", "possible"
 _SIDECAR = re.compile(r"^\.(ips|ups|bps|cht|srm|sav|rtc|state\d*|state\.auto|ss\d|mcr|dsv|eep|fla|sra|mpk|bsv)$", re.IGNORECASE)

@@ -23,6 +23,19 @@ class Centered(unittest.TestCase):
         for key in ("chd", "cso", "dl", "convert"):
             self.assertIn(key, CENTERED_PAGES)
 
+    def test_every_organise_page_is_centred_too(self):
+        organise = dict(NAV_GROUPS)["ORGANISE LIBRARY"]
+        self.assertTrue(organise)
+        for key, _title in organise:
+            self.assertIn(key, CENTERED_PAGES)
+
+    def test_settings_use_the_same_column_as_the_tools(self):
+        try:
+            from distill.ui.widgets import SETTINGS_WIDTH
+        except ImportError:  # (no Qt here: the pure-Python tests of this file still run)
+            self.skipTest("PySide6 is not installed")
+        self.assertEqual(SETTINGS_WIDTH, PAGE_COLUMN_WIDTH)
+
     def test_the_list_and_grid_pages_use_the_whole_width(self):
         for key in ("games", "recomps", "emus", "sound"):
             self.assertNotIn(key, CENTERED_PAGES)

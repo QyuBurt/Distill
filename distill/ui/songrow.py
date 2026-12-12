@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLay
 
 from . import posterart
 from .albumview import Cover, IconButton
-from .theme import T
+from .theme import T, restate, role
 
 SONG_ROW_H = 54
 
@@ -81,8 +81,9 @@ class SongRow(QWidget):
         self.length = QLabel(length)
         self.length.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         lay.addWidget(self.length)
-        ref = weakref.ref(self)
-        T.bind(self, lambda: ref() is not None and ref()._style())
+        role(self.title, "name", cur=current)
+        role(self.by, "dim")
+        role(self.length, "dim")
         self.play_btn = IconButton("play", "Play", 30, 16, filled=True)
         self.play_btn.clicked.connect(self.play)
         self.more_btn = IconButton("more", "More", 30, 18)
@@ -92,10 +93,8 @@ class SongRow(QWidget):
             lay.addWidget(b)
 
     def _style(self) -> None:
-        self.title.setStyleSheet(f"color: {(T.accent_text if self._current else T.title).name()}; "
-                                 f"font-weight: {600 if self._current else 500};")
-        self.by.setStyleSheet(f"color: {T.fg3.name()}; font-size: 9pt;")
-        self.length.setStyleSheet(f"color: {T.fg3.name()}; font-size: 9pt;")
+        self.title.setProperty("cur", self._current)
+        restate(self.title)
 
     def set_cover(self, pix: QPixmap | None) -> None:
         self.cover.set_pixmap(pix)

@@ -14,14 +14,14 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .constants import APP_DIR
+from .layout import CONFIG_DIR, TORRENTS_DIR
 from .downloads import LinkError, RemoteFile
 
 
-TORRENT_FILE = APP_DIR / "distill_torrent_settings.json"
+TORRENT_FILE = CONFIG_DIR / "distill_torrent_settings.json"
 
 
-TORRENT_DIR = APP_DIR / "distill_torrents"  # a copy of each torrent's details, so a restored list can resume
+TORRENT_DIR = TORRENTS_DIR  # a copy of each torrent's details, so a restored list can resume
 
 
 TORRENT_DEFAULTS = {"adapter": "", "require_vpn": True, "dht": True}

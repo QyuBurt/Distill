@@ -29,9 +29,9 @@ from . import artsources
 from . import lbdump
 from . import lbthrottle
 from . import recomps as rc
-from .constants import APP_DIR
+from .layout import GAME_MEDIA_DIR
 
-MEDIA_DIR = APP_DIR / "game_media"
+MEDIA_DIR = GAME_MEDIA_DIR
 MISS_TTL = 7 * 86400  # how long "nothing online" is believed
 LIST_TTL = 7 * 86400  # how long a console's game list from RetroAchievements is kept
 PROGRESS_TTL = 6 * 3600  # how long a game's achievements are kept before being asked for again

@@ -118,7 +118,7 @@ def best_method() -> str:
 def describe(method: str | None = None) -> str:
     return {"dpapi": "encrypted so only your Windows account can read it",
             "keyring": "encrypted, with the key kept in your system keyring",
-            "plain": "stored as plain text next to this app"}[method or best_method()]
+            "plain": "stored as plain text (this computer has no way to encrypt it)"}[method or best_method()]
 
 
 def seal(data: bytes, method: str | None = None) -> dict:

@@ -3,7 +3,7 @@
 Nothing here imports Qt. It sits on the PC Recomps engine (`distill.recomps`): the same Store, release picking, download +
 checksum, unpack and launch code, with four differences.
 
-    catalog (assets/emulators.json, plus an optional distill_emulators_catalog.json beside the app)
+    catalog (assets/emulators.json, plus an optional distill_emulators_catalog.json in the data folder)
       -> Emulator                     one emulator: systems it plays, where its builds come from, how to find its exe
     fetch_releases()                  GitHub, GitLab, Forgejo, or a small adapter for sites that publish no release feed
     scan_folder() / link()            find installs the person already has (their Emulators folder, the usual places) and
@@ -30,7 +30,8 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from . import recomps as rc
-from .constants import APP_DIR, ASSETS_DIR, ILLEGAL_NAME_CHARS
+from .constants import ASSETS_DIR, ILLEGAL_NAME_CHARS
+from .layout import CONFIG_DIR
 from .systems import system_of_name
 
 SIDECAR = ".distill.json"  # written beside an install so its version survives a lost state file
@@ -129,7 +130,7 @@ def bundled_image(em: Emulator) -> Path | None:
 
 
 def user_manifest() -> Path:
-    return APP_DIR / "distill_emulators_catalog.json"  # the person's own additions and overrides, same format
+    return CONFIG_DIR / "distill_emulators_catalog.json"  # the person's own additions and overrides, same format
 
 
 def load_catalog(paths: Iterable[Path] | None = None, plat: str = "") -> list[Emulator]:
@@ -1085,7 +1086,7 @@ def status_text(em: Emulator, inst: rc.Installed | None, latest) -> tuple[str, s
 
 # ---- forks: community builds the person adds under an emulator ---------------------------------------------------
 def forks_manifest() -> Path:
-    return APP_DIR / "distill_forks.json"  # written by the app (Add fork / Remove fork); kept apart from the hand-edited catalog
+    return CONFIG_DIR / "distill_forks.json"  # written by the app (Add fork / Remove fork); kept apart from the hand-edited catalog
 
 
 def parse_repo(text: str) -> str:

@@ -14,11 +14,11 @@ from tests.helpers import (FAKE_CHDMAN, FAKE_PKG_EXTRACTOR, POSIX_ONLY, TempDirT
 
 
 class IsolatedAppDir(TempDirTest):
-    """Engine runs write logs under APP_DIR; keep that out of the source tree."""
+    """Engine runs write logs under the logs folder; keep that out of the source tree."""
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch("distill.batch.APP_DIR", self.tmp / "app")
+        patcher = mock.patch("distill.batch.LOGS_DIR", self.tmp / "app" / "logs")
         patcher.start()
         self.addCleanup(patcher.stop)
 

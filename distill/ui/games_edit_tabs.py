@@ -31,7 +31,7 @@ from .recomp_dialog import _caption, _icon_button, _stack
 from . import shimmermath
 from .shimmer import Shimmer, busy
 from .theme import T
-from .widgets import cancel_button, AnimCheckBox, accent_button, hint, symbolize
+from .widgets import cancel_button, AnimCheckBox, accent_button, hint, symbolize, ToggleCheckBox
 
 PICTURES = "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;All files (*)"
 PREVIEW_W, PREVIEW_H = 128, 96  # the box every picture sits in, whatever its shape
@@ -893,7 +893,7 @@ class EmulatorTab(QWidget):
         self.p_cwd = QLineEdit(p.cwd)
         self.p_cwd.setClearButtonEnabled(True)
         self.p_cwd.setPlaceholderText("The emulator's own folder")
-        browse = QPushButton("Browse...")
+        browse = symbolize(QPushButton("Browse..."), "folder-open", "Browse...", width=44)
         browse.setAutoDefault(False)
         browse.clicked.connect(self._browse_cwd)
         folder_row = QWidget()
@@ -916,7 +916,7 @@ class EmulatorTab(QWidget):
         self.p_post.setClearButtonEnabled(True)
         self.p_post.setPlaceholderText("A command to run after it closes")
         lay.addLayout(_stack("Run after", self.p_post))
-        self.p_admin = AnimCheckBox("Run as administrator")
+        self.p_admin = ToggleCheckBox("Run as administrator")
         self.p_admin.setChecked(p.admin)
         self.p_admin.setToolTip("Windows asks for permission each time. Distill can't count the playtime of a game started this way.")
         self.p_admin.setVisible(sys.platform == "win32")

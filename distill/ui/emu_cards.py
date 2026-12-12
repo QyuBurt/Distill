@@ -17,7 +17,7 @@ from .theme import T
 
 
 GROUP_COLOURS = {"Sony": "#4d9bff", "Nintendo": "#8a7cf5", "Microsoft": "#5fd4a0", "Sega": "#3f74e8", "Arcade": "#b585f4", "Frontend": "#f2f4f8", "Atari": "#f5a742",
-                 "PC": "#22c1dc"}
+                 "PC": "#22c1dc", "Installed": "#4cc38a"}
 
 
 GROUP_LOGOS = {"Sony": "playstation", "Nintendo": "gamecube", "Microsoft": "xbox", "Sega": "dreamcast", "Atari": "atari",
@@ -53,7 +53,7 @@ def group_chip(group: str, count: int) -> QFrame:
         logo = QLabel()
         logo.setFixedSize(12, 12)
         logo.setPixmap(pixmap(name, colour, 12))
-        logo.setStyleSheet("background: transparent; border: none; border-radius: 0; padding: 0; margin: 0;")
+        logo.setProperty("bare", True)
         lay.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
     text = QLabel(f"{group.upper()}  \u00b7  {count}")
     T.bind_css(text, lambda: f"background: transparent; border: none; border-radius: 0; padding: 0; color: {colour.name()}; font-size: 9pt; font-weight: 700;")
@@ -507,22 +507,32 @@ class Callout(QFrame):
 
     KINDS = {"ok": ("shield-check", "ok"), "warn": ("alert", "warn"), "bad": ("alert", "bad"), "info": ("info", "accent_text")}
 
-    def __init__(self, kind: str, text: str):
+    LOUD = ("warn", "bad")  # these two are drawn as a box with a bar down its left edge; the others are a quiet line of text
+
+    def __init__(self, kind: str, text: str, title: str = ""):
         super().__init__()
         icon_name, attr = self.KINDS.get(kind, self.KINDS["info"])
         colour = getattr(T, attr)
+        loud = kind in self.LOUD
         self.setObjectName("callout")
-        T.bind_css(self, lambda: f"QFrame#callout {{ background: {tint(colour, 22)}; border: 1px solid {tint(colour, 70)}; border-radius: 10px; }}")
+        if loud:  # something to be careful about: a faint wash, a bar in the note's colour, a bold title over the words
+            T.bind_css(self, lambda: f"QFrame#callout {{ background: {tint(colour, 16)}; border: none; border-left: 3px solid {colour.name()}; border-radius: 8px; }}")
+        else:  # good to know: no box at all, so a page with three of them is not three boxes
+            T.bind_css(self, lambda: "QFrame#callout { background: transparent; border: none; }")
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 10, 14, 10)
+        lay.setContentsMargins(12 if loud else 2, 9 if loud else 3, 14 if loud else 2, 9 if loud else 3)
         lay.setSpacing(10)
         glyph = QLabel()
-        glyph.setPixmap(pixmap(icon_name, colour, 18))
-        glyph.setFixedSize(18, 18)
-        glyph.setStyleSheet("background: transparent; border: none;")
+        glyph.setPixmap(pixmap(icon_name, colour, 18 if loud else 15))
+        glyph.setFixedSize(18 if loud else 15, 18 if loud else 15)
+        glyph.setProperty("bare", True)
         lay.addWidget(glyph, 0, Qt.AlignmentFlag.AlignTop)
-        body = _label(text, f"background: transparent; border: none; color: {T.fg.name()};", wrap=True)
-        lay.addWidget(body, 1)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        if title:
+            col.addWidget(_label(title, f"background: transparent; border: none; color: {T.title.name() if loud else T.fg2.name()}; font-weight: 600;"))
+        col.addWidget(_label(text, f"background: transparent; border: none; color: {T.fg.name() if loud else T.fg2.name()};" + ("" if loud else " font-size: 9.5pt;"), wrap=True))
+        lay.addLayout(col, 1)
 
 
 class FactList(QWidget):
@@ -715,7 +725,7 @@ class EmulatorTile(Clickable):
         b.setIcon(icons.icon(glyph, "#ffffff" if accent else T.fg, 14))
         b.setIconSize(QSize(14, 14))
         b.setFixedSize(30, 28)
-        b.setStyleSheet("padding: 0;")  # the global button padding would crowd the icon out
+        b.setProperty("tight", True)  # the global button padding would crowd the icon out
         b.setToolTip(verb)
         b.setAccessibleName(f"{verb} {self._name}")
         if accent:
@@ -799,6 +809,37 @@ class ForkRow(QFrame):
 
     def set_busy_text(self, text: str) -> None:
         self.pill.setText(text[:28])
+
+
+class StatChip(Clickable):
+    """A count with its caption in one slim line ('9 installed'), quiet until something is worth a look: it is the compact form of StatTile
+    and has the same interface. Pressing it applies the matching filter."""
+
+    def __init__(self, key: str, caption: str, tip: str = ""):
+        super().__init__(key, "statChip", radius=11)
+        self.setFixedHeight(30)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(11, 0, 12, 0)
+        lay.setSpacing(7)
+        self.number = _label("0")
+        self.caption = _label(caption)
+        lay.addWidget(self.number)
+        lay.addWidget(self.caption)
+        self._hot = False
+        T.bind_css(self, lambda: f"QFrame#statChip {{ background: transparent; border: 1px solid {T.card_border.name()}; border-radius: 11px; }}"
+                   f"QFrame#statChip:hover, QFrame#statChip:focus {{ border-color: {T.accent.name()}; background: {T.hover.name()}; }}")
+        T.bind_css(self.caption, lambda: f"color: {T.fg3.name()}; background: transparent; border: none;")
+        self._paint_number()
+        if tip:
+            self.setToolTip(tip)
+
+    def _paint_number(self) -> None:
+        T.bind_css(self.number, lambda: f"color: {(T.warn if self._hot else T.title).name()}; font-weight: 700; background: transparent; border: none;")
+
+    def set_value(self, n: int, hot: bool = False) -> None:
+        self._hot = hot
+        self._paint_number()
+        self.number.setText(f"{n:,}")
 
 
 class StatTile(Clickable):

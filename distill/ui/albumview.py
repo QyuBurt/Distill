@@ -12,10 +12,11 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
 
+from ..homefeed import artist_of
 from . import icons, motion
 from .shimmer import Shimmer
 from .shimmermath import stagger
-from .theme import T
+from .theme import T, restate, role, set_css
 from .trackrow import PlayToggle
 from .widgets import AnimCheckBox
 
@@ -135,9 +136,10 @@ def _glide(owner: QWidget, name: str, goal: float, duration: int, apply) -> None
 
 
 # The play triangle and the pause bars, each as two four-cornered shapes (left, right) so one slides into the other. The
-# triangle is cut at x = 2.5 (halfway along it); both are drawn about the button's centre with their corners rounded.
+# triangle is cut at x = 2.5 (halfway along it); both are drawn about the button's centre with their corners rounded. The
+# pen that rounds the corners adds 1.2 either side, so the bars are 2.4 wide here (about 4.8 as drawn) with about 4.8 between them.
 _TRI_HALF = (((-5.5, -9.5), (2.5, -4.75), (2.5, 4.75), (-5.5, 9.5)), ((2.5, -4.75), (10.5, 0.0), (10.5, 0.0), (2.5, 4.75)))
-_BAR_HALF = (((-6.5, -8.5), (-1.5, -8.5), (-1.5, 8.5), (-6.5, 8.5)), ((1.5, -8.5), (6.5, -8.5), (6.5, 8.5), (1.5, 8.5)))
+_BAR_HALF = (((-6.0, -8.0), (-3.6, -8.0), (-3.6, 8.0), (-6.0, 8.0)), ((3.6, -8.0), (6.0, -8.0), (6.0, 8.0), (3.6, 8.0)))
 
 
 def _paint_play_glyph(p: QPainter, c: QPointF, k: float, morph: float, colour: QColor) -> None:
@@ -270,6 +272,7 @@ class IconButton(QToolButton):
         self.setFixedSize(side, side)
         self.setIconSize(QSize(glyph, glyph))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setProperty("ib", "scrim" if scrim else "filled" if filled else "soft")  # its look is a rule in the app sheet
         ref = weakref.ref(self)  # (so the theme's list of restyling widgets doesn't keep a deleted button alive)
         T.bind(self, lambda: ref() is not None and ref()._apply())
 
@@ -281,16 +284,9 @@ class IconButton(QToolButton):
     def _apply(self) -> None:
         colour = {"accent": T.accent_text, "pink": T.group_dl}.get(self._tone, T.fg2)
         hover = {"accent": T.accent_text, "pink": T.group_dl}.get(self._tone, T.title)
-        rest = T.btn[0].name() if self._filled else "transparent"
-        over = T.btn_hover[0].name() if self._filled else T.hover.name()
         if self._scrim:  # on a cover: white on the dark, slightly see-through scrim (as TilePlay)
             colour = hover = QColor("#ffffff")
-            rest, over = f"rgba({SCRIM[0]}, {SCRIM[1]}, {SCRIM[2]}, {SCRIM_ALPHA})", f"rgba({SCRIM[0]}, {SCRIM[1]}, {SCRIM[2]}, {SCRIM_ALPHA_HOVER})"
         self.setIcon(icons.button_icon(self._name, colour, hover, self._glyph))
-        self.setStyleSheet(f"QToolButton {{ background: {rest}; border: none; border-radius: {self.width() // 2}px; }} "
-                           f"QToolButton:hover {{ background: {over}; }} "
-                           f"QToolButton:disabled {{ background: transparent; }} "
-                           f"QToolButton::menu-indicator {{ image: none; }}")
 
 
 class EmptyState(QWidget):
@@ -317,8 +313,8 @@ class EmptyState(QWidget):
 
     def _style(self) -> None:
         self._glyph.setPixmap(icons.pixmap(self._icon, T.disabled_fg, 40))
-        self._head.setStyleSheet(f"color: {T.title.name()}; font-size: 13pt; font-weight: 600;")
-        self._body.setStyleSheet(f"color: {T.fg3.name()};")
+        set_css(self._head, f"color: {T.title.name()}; font-size: 13pt; font-weight: 600;")
+        set_css(self._body, f"color: {T.fg3.name()};")
 
     def set_icon(self, name: str) -> None:
         self._icon = name
@@ -362,7 +358,7 @@ class TrackLine(QWidget):
         self.index = QLabel(info.number)
         self.index.setFixedWidth(32)
         self.index.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        T.bind_css(self.index, lambda: f"color: {T.fg3.name()};")
+        role(self.index, "dim0")
         self.index.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.playbtn = PlayToggle() if can_play else None
         if self.playbtn is not None:
@@ -390,7 +386,7 @@ class TrackLine(QWidget):
             self.sub.hide()  # (hide, not setVisible: a label with no parent yet would open as a window of its own)
         self.sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.sub.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        T.bind_css(self.sub, lambda: f"color: {T.fg3.name()}; font-size: 9pt;")
+        role(self.sub, "dim")
         self._style_title()
         text.addStretch(1)
         text.addWidget(self.title)
@@ -401,7 +397,7 @@ class TrackLine(QWidget):
         self.facts = QLabel(info.detail, self)  # format and size, in the middle of the row (placed in resizeEvent)
         self.facts.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.facts.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        T.bind_css(self.facts, lambda: f"color: {T.fg3.name()}; font-size: 9pt;")
+        role(self.facts, "dim")
         self._facts_text = info.detail
         self._pressed = False
         self.heart = IconButton("heart", "Add to your favourites", 30, 17)
@@ -425,9 +421,8 @@ class TrackLine(QWidget):
 
     # ---- look -----------------------------------------------------------------------------------
     def _style_title(self) -> None:
-        on = self._current
-        T.bind_css(self.title, lambda: f"color: {T.accent_text.name() if on else T.title.name()}; "
-                                       f"font-weight: {600 if on else 500};")
+        role(self.title, "name", cur=self._current)
+        restate(self.title)
 
     def _style_heart(self) -> None:
         liked = self._liked
@@ -596,16 +591,15 @@ class AlbumView(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(14)
         buttons.addStretch(1)
-        self.lib_btn = IconButton("star-outline", "Add to your library (stream it later without downloading)", 40, 20,
-                                  filled=True)
+        self.lib_btn = IconButton("star-outline", "Add to your library (stream it later without downloading)", 40, 20)
         self.lib_btn.clicked.connect(self.libraryToggled)
-        self.save_btn = IconButton("download", "Save this album", 40, 20, filled=True)
+        self.save_btn = IconButton("download", "Save this album", 40, 20)
         self.save_btn.clicked.connect(self.saveAlbum)
         if not can_save:
             self.save_btn.setVisible(False)
         self.play_btn = RoundPlay()
         self.play_btn.clicked.connect(self.playAlbum)
-        self.more_btn = IconButton("more", "More", 40, 20, filled=True)
+        self.more_btn = IconButton("more", "More", 40, 20)
         self.more_btn.clicked.connect(lambda: self.moreMenu.emit(self.more_btn))
         for b in (self.lib_btn, self.save_btn, self.play_btn, self.more_btn):
             buttons.addWidget(b)
@@ -820,11 +814,19 @@ class AlbumTile(QWidget):
     played = Signal()
     moreClicked = Signal(object)  # the widget to pop the album's menu from
     downloadClicked = Signal()  # the Download button on the cover (only shown once a source for the album is known)
+    artistClicked = Signal(str)  # the artist's name under the title was clicked (instead of the tile opening)
+    artist_opener = None  # set once by the window: what a click on an artist's name does for every tile (a function of the name)
 
     def __init__(self, title: str, sub: str = "", meta: str = "", art: str = "", can_play: bool = True, *,
-                 can_more: bool = True, round_cover: bool = False):
+                 can_more: bool = True, round_cover: bool = False, artist: str = "", center: bool = False):
         super().__init__()
         self.art = art
+        # the artist named at the start of the line under the title is a link to their page (underlined under the pointer)
+        self._artist = artist if artist and sub.startswith(artist) else ""
+        self._artist_hot = False
+        self._artist_w = 0  # how wide that name is as drawn, for telling a click on it from a click on the tile
+        self._center = center
+        self.setMouseTracking(True)
         self._downloadable = False
         self._can_more = can_more  # an artist's tile has no menu
         self._title, self._sub, self._meta = title, sub, meta
@@ -868,22 +870,59 @@ class AlbumTile(QWidget):
         self.dl_btn.move(TILE_W - 30 - 8, TILE_W - 30 - 8)  # bottom right, across from the play button
         self.dl_btn.clicked.connect(self.downloadClicked)
         self.dl_btn.hide()
+        role(self.title, "tile")
+        role(self.sub, "mid")
+        role(self.meta, "dim", lit=False)
+        role(self.star, "star")
         ref = weakref.ref(self)
         T.bind(self, lambda: ref() is not None and ref()._style())
         self._fill()
 
     def _style(self) -> None:
-        self.title.setStyleSheet(f"color: {T.title.name()}; font-weight: 600;")
-        self.sub.setStyleSheet(f"color: {T.fg2.name()}; font-size: 9pt;")
-        self.meta.setStyleSheet(f"color: {(T.accent_text if self._meta_lit else T.fg3).name()}; font-size: 9pt;")
+        if self.meta.property("lit") != self._meta_lit:
+            self.meta.setProperty("lit", self._meta_lit)
+            restate(self.meta)
         self.star.setPixmap(icons.pixmap("star", T.accent_text, 14))
-        self.star.setStyleSheet("background: rgba(10, 12, 18, 170); border-radius: 12px;")
 
     def _fill(self) -> None:
         for label, text in ((self.title, self._title), (self.sub, self._sub), (self.meta, self._meta)):
             label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, TILE_W - 4))
             label.setVisible(bool(text))
         self.title.setToolTip(self._title)
+        align = Qt.AlignmentFlag.AlignHCenter if self._center else Qt.AlignmentFlag.AlignLeft
+        for label in (self.title, self.sub, self.meta):
+            label.setAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+        self._fill_artist()
+
+    def _fill_artist(self) -> None:
+        """The line under the title, with the artist's name underlined while the pointer is on it."""
+        self._artist_w = 0
+        if not self._artist or not self._sub:
+            self.sub.setTextFormat(Qt.TextFormat.PlainText)
+            return
+        shown = self.sub.fontMetrics().elidedText(self._sub, Qt.TextElideMode.ElideRight, TILE_W - 4)
+        name = self._artist if shown.startswith(self._artist) else shown  # (elided inside the name: all of what shows is the link)
+        self._artist_w = self.sub.fontMetrics().horizontalAdvance(name)
+        if self._artist_hot and name:
+            from html import escape
+            self.sub.setTextFormat(Qt.TextFormat.RichText)
+            self.sub.setText(f"<u>{escape(name)}</u>{escape(shown[len(name):])}")
+        else:
+            self.sub.setTextFormat(Qt.TextFormat.PlainText)
+            self.sub.setText(shown)
+
+    def _over_artist(self, pos) -> bool:
+        if not (self._artist and self._artist_w and self.sub.isVisible()):
+            return False
+        box = self.sub.geometry()
+        return box.contains(pos) and pos.x() - box.x() <= self._artist_w + 2
+
+    def mouseMoveEvent(self, event) -> None:
+        hot = self._over_artist(event.position().toPoint())
+        if hot != self._artist_hot:
+            self._artist_hot = hot
+            self._fill_artist()
+        super().mouseMoveEvent(event)
 
     def set_cover(self, pix: QPixmap | None) -> None:
         self.cover.set_pixmap(pix)
@@ -917,10 +956,18 @@ class AlbumTile(QWidget):
 
     def leaveEvent(self, event) -> None:
         self._hover(False)
+        if self._artist_hot:
+            self._artist_hot = False
+            self._fill_artist()
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            if self._over_artist(event.position().toPoint()):
+                self.artistClicked.emit(self._artist)
+                if AlbumTile.artist_opener is not None:
+                    AlbumTile.artist_opener(self._artist.removesuffix(" - Topic"))
+                return
             self.opened.emit()
         super().mouseReleaseEvent(event)
 
@@ -1061,9 +1108,9 @@ class QueueRow(QWidget):
         text.setSpacing(0)
         text.addStretch(1)
         t = QLabel(title)
-        T.bind_css(t, lambda: f"color: {(T.accent_text if current else T.title).name()}; font-weight: {600 if current else 500};")
+        role(t, "name", cur=current)
         a = QLabel(album)
-        T.bind_css(a, lambda: f"color: {T.fg3.name()}; font-size: 9pt;")
+        role(a, "dim")
         for label in (t, a):
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         text.addWidget(t)
@@ -1269,7 +1316,8 @@ class HomeStrip(QWidget):
         self.all_btn.setVisible(self._can_see_all)
         for i, album in enumerate(albums):
             tile = AlbumTile(album.title, subtitle(album), meta(album), album.art,
-                             self._can_play and can_play(album) and not round_cover, can_more=not round_cover, round_cover=round_cover)
+                             self._can_play and can_play(album) and not round_cover, can_more=not round_cover, round_cover=round_cover,
+                             artist="" if round_cover else artist_of(album))
             tile.album = album  # so a cover that turns up later (MusicBrainz) finds its tile
             tile.opened.connect(lambda a=album: self.opened.emit(a))
             tile.played.connect(lambda a=album: self.played.emit(a))

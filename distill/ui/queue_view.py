@@ -226,7 +226,9 @@ class QueueView(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
-        head = QHBoxLayout()
+        self.head_box = QWidget()  # the headline and the filters: nothing to say (or filter) until a run has put rows in the queue
+        head = QHBoxLayout(self.head_box)
+        head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(8)
         self.headline = QLabel("")
         self.headline.setObjectName("muted")
@@ -245,7 +247,8 @@ class QueueView(QWidget):
             self._group.addButton(button)
             self.filters[key] = button
             head.addWidget(button)
-        lay.addLayout(head)
+        lay.addWidget(self.head_box)
+        self.head_box.setVisible(False)
 
         self.model = QueueModel(self.queue, self)
         self.list = _List()
@@ -314,6 +317,7 @@ class QueueView(QWidget):
 
     def _refresh(self) -> None:
         self._refresh_due = False
+        self.head_box.setVisible(len(self.queue) > 0)
         self.headline.setText(self.queue.tally().headline(self.running))
         if self._follow and self.running:
             self._scroll_to_work()

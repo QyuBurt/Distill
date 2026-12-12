@@ -36,9 +36,9 @@ from typing import Callable, Iterator
 
 from . import apikeys
 from . import recomps as rc
-from .constants import APP_DIR
+from .layout import CONFIG_DIR
 
-FILE = APP_DIR / "distill_artsources.json"  # tests point this at their own file
+FILE = CONFIG_DIR / "distill_artsources.json"  # tests point this at their own file
 LIBRETRO = "https://thumbnails.libretro.com"
 GAMETDB_LIST = "https://www.gametdb.com/{db}tdb.txt?LANG=EN"
 GAMETDB_ART = "https://art.gametdb.com/{db}/cover/{folder}/{id}{ext}"

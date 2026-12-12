@@ -45,7 +45,7 @@ from .torrent_search import TorrentSearchDialog
 from .after_fold import AfterFold
 from .emu_cards import hairline, labelled, section_header, TwoColumn
 from .review_bar import ReviewBar
-from .widgets import (accent_button, AnimCheckBox, Card, Expander, hint, link_expanders, PathRow, ToggleTable)
+from .widgets import (accent_button, Card, Expander, hint, link_expanders, PathRow, symbolize, ToggleCheckBox, ToggleTable)
 from .dl_progress import ProgressDelegate
 from .ytdlp_picker import FormatRows
 
@@ -92,15 +92,12 @@ class DownloadMixin:
         self.dl_fetch_btn = accent_button("Fetch file list")
         self.dl_fetch_btn.setMinimumWidth(140)
         self.dl_fetch_btn.clicked.connect(self._dl_fetch)
-        self.dl_torrent_btn = QPushButton("Open .torrent...")
-        self.dl_torrent_btn.setToolTip("Pick .torrent files to add (you can also drop them on the window)")
+        self.dl_torrent_btn = symbolize(QPushButton("Open .torrent files"), "folder-open",
+                                        "Open .torrent files... (or drop them on the window)", width=44)
         self.dl_torrent_btn.clicked.connect(self._dl_open_torrents)
-        self.dl_search_btn = QPushButton("Search torrents...")
-        self.dl_search_btn.setToolTip("Search for a torrent by name and add it to the list")
+        self.dl_search_btn = symbolize(QPushButton("Search torrents"), "search", "Search for a torrent by name and add it to the list", width=44)
         self.dl_search_btn.clicked.connect(self._dl_search_torrents)
-        self.dl_clear_btn = QPushButton("Clear")
-        self.dl_clear_btn.setFlat(True)
-        self.dl_clear_btn.setToolTip("Empty the Links box")
+        self.dl_clear_btn = symbolize(QPushButton("Clear the links"), "eraser", "Empty the Links box", width=44)
         self.dl_clear_btn.clicked.connect(self.dl_url_text.clear)
         self.dl_status = hint("", live=True)
         top = QHBoxLayout()  # one slim row: the box, and the one thing to press beside it
@@ -128,7 +125,7 @@ class DownloadMixin:
         self.dl_post.setToolTip("What to do with .zip, .7z and .rar files once every download has finished. "
                                 "7z and rar need 7-Zip installed.")
         self.dl_post.currentIndexChanged.connect(lambda *_: self._dl_save_soon())
-        self.dl_organize = AnimCheckBox("Then open Sort by System")
+        self.dl_organize = ToggleCheckBox("Then open Sort by System")
         self.dl_organize.setToolTip("When everything finished without errors, open the Organise page on the "
                                     "download folder so you can scan and sort it.")
         self.dl_organize.toggled.connect(lambda *_: self._dl_save_soon())
@@ -148,7 +145,7 @@ class DownloadMixin:
         self._dl_cmd_timer = QTimer(self)
         self._dl_cmd_timer.setInterval(1000)
         self._dl_cmd_timer.timeout.connect(self._dl_cmd_poll)
-        self.dl_autoresume = AnimCheckBox("Resume on startup")
+        self.dl_autoresume = ToggleCheckBox("Resume on startup")
         self.dl_autoresume.setToolTip("If Distill is closed (or crashes) mid-download, carry on automatically next time it "
                                       "starts. Finished files are skipped and partial ones resume.")
         self.dl_autoresume.toggled.connect(lambda *_: self._dl_save_soon())
@@ -199,12 +196,11 @@ class DownloadMixin:
         self.dl_filter.setAcceptDrops(False)
         self.dl_filter.setMaximumWidth(260)
         self.dl_filter.textChanged.connect(lambda *_: self._dl_filter_timer.start())
-        select = QPushButton("Select all")
+        select = symbolize(QPushButton("Select all"), "select-all", "Select every file in the list", width=44)
         select.clicked.connect(lambda: self._dl_select(True))
-        clear = QPushButton("Select none")
+        clear = symbolize(QPushButton("Select none"), "select-none", "Untick every file", width=44)
         clear.clicked.connect(lambda: self._dl_select(False))
-        remove = QPushButton("Remove selected")
-        remove.setToolTip("Remove the selected files from the list")
+        remove = symbolize(QPushButton("Remove selected"), "trash", "Remove the selected files from the list", width=44, danger=True)
         remove.clicked.connect(lambda: self._dl_delete(sorted(self.dl_checked)))
         # the toolbar acts on the list: find files, tick them, drop them (the one destructive button sits apart, at the end)
         bar.addWidget(self.dl_filter)
@@ -236,6 +232,7 @@ class DownloadMixin:
         hdr = table.horizontalHeader()
         hdr.setStretchLastSection(True)  # the last column soaks up slack, so dragging a border never moves the one before it
         hdr.setHighlightSections(False)
+        hdr.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)  # a title sits over its own cells
         hdr.setMinimumSectionSize(40)
         for col in range(1, 6):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
@@ -1134,7 +1131,7 @@ class DownloadMixin:
         self._dl_save_timer.start()  # restarts the 1.5 s countdown
 
     def _dl_save_session(self) -> None:
-        """Write the file list, ticks, filter and options next to the app so a restart can pick up where this left off."""
+        """Write the file list, ticks, filter and options to the data folder so a restart can pick up where this left off."""
         self._dl_save_timer.stop()
         gone, files = self.dl_model.removed, self.dl_files
         if len(files) == len(gone):  # nothing left to remember

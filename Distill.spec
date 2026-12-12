@@ -3,7 +3,7 @@
 #                       Single .exe:             set DISTILL_ONEFILE=1 first
 #
 # A folder build starts fastest and trips antivirus scanners least; a single .exe unpacks itself to a temp folder
-# on every start. Either way tools/ and the saved settings live next to the .exe (see distill.constants.APP_DIR).
+# on every start. Either way tools/ and the saved settings live in a data/ folder next to the .exe (see distill.layout).
 import os
 
 from PyInstaller.utils.hooks import collect_all
@@ -37,6 +37,7 @@ for package in ("pybcj", "pyppmd", "pyzstd", "inflate64", "brotli", "Cryptodome"
 # Cloudflare check. Without it in the build, only archive.org is searched there.
 for package in ("curl_cffi", "cffi", "certifi"):
     bundle(package, required=False)
+bundle("vtracer", required=False)  # the logo editor's "Crisp (vector)" button; greyed out without it
 for package in ("py7zr", "libtorrent", "mutagen"):  # the app degrades without these when run from source, but a release must have them
     bundle(package, required=True)
 bundle("ytmusicapi", required=True)  # the client reads its translation catalogs at runtime

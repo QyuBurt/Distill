@@ -23,7 +23,10 @@ distill/local_keys.py
 *.keys
 keys/
 
-# Everything the app writes next to itself when run from a source checkout
+# Everything the app writes when run from a source checkout lives in this one folder (see distill/layout.py)
+/data/
+
+# What older versions wrote loose beside the source, in case a checkout has not been migrated yet
 /tools/
 /recomps/
 /changes/
@@ -52,3 +55,7 @@ distill-project-20261207-1015.zip
 devtools/emulator_audit_report.md
 
 devtools/emulator_audit.py
+
+distill-project-20261212-1943.zip
+
+clean_for_sharing.bat

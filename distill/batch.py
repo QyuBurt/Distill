@@ -19,11 +19,12 @@ from pathlib import Path, PureWindowsPath
 from typing import Callable
 
 from .constants import (
-    APP_DIR, APP_NAME, APP_VERSION, ARCHIVE_EXTENSIONS,
+    APP_NAME, APP_VERSION, ARCHIVE_EXTENSIONS,
     CHD_CODECS, CHD_DONE_RE, DVD_HUNK_SIZE, ILLEGAL_NAME_CHARS, LINE_SPLIT_RE,
     MAXCSO_FORMAT, NO_PROGRESS_RE, PERCENT_RE, PHASE_WORK,
     PROGRESS_RE, RVZ_BLOCK_SIZE, SUBPROCESS_FLAGS,
 )
+from .layout import LOGS_DIR
 from .formats import (
     check_pkg_folder, compare_trees, extract_iso, PkgInfo,
     find_anyps5_libs, is_ps4_game_folder, iso_wants_dvd_mode, locate_pkg_root,
@@ -780,7 +781,7 @@ class BatchRunner:
         if info:
             label = f"{label} ({info.kind}{f' v{info.version}' if info.version else ''})"
         self._set(tid, "[ EXTRACTING ]", f"(00.0%) {label}")
-        logs: Path | None = APP_DIR / "pkg_logs"  # an extractor may write debug_log.txt into its working folder
+        logs: Path | None = LOGS_DIR / "pkg_logs"  # an extractor may write debug_log.txt into its working folder
         try:
             logs.mkdir(parents=True, exist_ok=True)
         except OSError:

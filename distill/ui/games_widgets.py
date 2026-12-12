@@ -10,7 +10,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QEasingCurve, QEvent, QIODevice,
 from PySide6.QtGui import QColor, QConicalGradient, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle,
-                               QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
+                               QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from .. import dumpstatus
 from .. import games as gm
@@ -21,7 +21,7 @@ from .shimmer import paint_band
 from .emu_cards import SourceChip, clear_layout
 from .recomp_page import CELL_W, ID_ROLE, POSTER_H, POSTER_W, art_rect, rounded_pixmap, star_polygon
 from .assets import asset
-from .theme import AlignC, T
+from .theme import AlignC, T, set_css
 from .widgets import accent_button, BackdropView, SegmentedStrip, symbolize  # noqa: F401  (BackdropView lives in widgets.py now; the Recomp page uses it too)
 
 CELL_H = 322  # a poster, then the title and the system under it
@@ -77,6 +77,13 @@ BADGE = 64  # an achievement's rounded square
 ROMM_COLOUR = "#8B74E8"  # the RomM chip (a game from the player's RomM server): RomM's own violet-blue, a shade apart from the Recently played pill
 RA_COLOUR = "#DDB13B"  # RetroAchievements' chip: a gold that sits well with the accent on both themes
 PLAY_BTN = 54  # the play button that appears in the middle of a poster under the pointer
+
+
+SOURCE_CHIP_W, SOURCE_CHIP_H = 30, 20  # the RomM chip: an icon in a violet pill, bottom-left of the poster
+
+
+def source_chip_rect(poster: QRectF) -> QRectF:
+    return QRectF(poster.x() + 9, poster.bottom() - 29, SOURCE_CHIP_W, SOURCE_CHIP_H)
 
 
 def play_rect(poster: QRectF) -> QRectF:
@@ -153,11 +160,12 @@ class GameDelegate(QStyledItemDelegate):
         p.setPen(QPen(T.accent if hovered or selected else T.card_border, 3 if selected else 2 if hovered else 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(clip)
-        # the select dot: a quiet ring, filled with a tick once the game is selected
+        # the select dot: only under the pointer, or on every poster once something is selected (so more can be added); a tick when selected
         dot = dot_rect(poster)
-        p.setPen(QPen(QColor(255, 255, 255, 215 if selected or hovered else 150), 1.6))
-        p.setBrush(T.accent if selected else QColor(0, 0, 0, 150))
-        p.drawEllipse(dot)
+        if hovered or selected or self.win._gm_selected:
+            p.setPen(QPen(QColor(255, 255, 255, 215 if selected or hovered else 150), 1.6))
+            p.setBrush(T.accent if selected else QColor(0, 0, 0, 150))
+            p.drawEllipse(dot)
         if selected:
             p.drawPixmap(int(dot.center().x() - 6), int(dot.center().y() - 6), icons.pixmap("check", QColor("#ffffff"), 12, stroke=2.6))
         if g.favorite:  # beside the select dot, which is in the top-right corner
@@ -166,21 +174,17 @@ class GameDelegate(QStyledItemDelegate):
             p.setBrush(QColor(0, 0, 0, 190))
             p.drawRoundedRect(box, 10, 10)
             p.drawPixmap(int(box.center().x() - 7), int(box.center().y() - 7), icons.pixmap("heart-filled", FAV_COLOUR, 14))  # a heart: a star here means a rating
-        self._paint_rating(p, option, poster, g, gid)
+        if hovered or g.rating or self.win.gm_list.rate_state(gid)[0] > 0:  # an unrated game's empty star waits for the pointer; a rating always shows
+            self._paint_rating(p, option, poster, g, gid)
         versions = len(self.win._gm_groups.get(gid, ()))
         lift = 0
-        if g.source:  # a game from the player's RomM server wears its chip bottom-left, and a bar fills along the bottom while it installs
-            f = QFont(option.font)
-            f.setPointSizeF(8.5)
-            f.setBold(True)
-            p.setFont(f)
-            chip = QRectF(poster.x() + 9, poster.bottom() - 29, p.fontMetrics().horizontalAdvance(gm.source_label(g.source).upper()) + 16, 20)
+        if g.source:  # a game from the player's RomM server wears its chip bottom-left (an icon; the server's name is its tooltip), and a bar fills along the bottom while it installs
+            chip = source_chip_rect(poster)
             colour = QColor(ROMM_COLOUR)
             p.setPen(QPen(QColor(colour.red(), colour.green(), colour.blue(), 200), 1))
-            p.setBrush(QColor(14, 14, 20, 215))
+            p.setBrush(QColor(colour.red() // 4, colour.green() // 4, colour.blue() // 3, 225))
             p.drawRoundedRect(chip, 10, 10)
-            p.setPen(colour.lighter(125))
-            p.drawText(chip, AlignC, gm.source_label(g.source).upper())
+            p.drawPixmap(int(chip.center().x() - 7), int(chip.center().y() - 7), icons.pixmap("server", colour.lighter(135), 14, stroke=2.0))
             lift = 26
             frac = self.win._gm_installs.get(gid)
             if frac is not None:
@@ -280,6 +284,7 @@ class GameDelegate(QStyledItemDelegate):
         p.restore()
 
 
+RAIL_COUNT_W, RAIL_COUNT_PAD = 44, 8  # the count column in the platform sidebar, and the space at its right edge
 COUNT_ROLE = Qt.ItemDataRole.UserRole + 7  # a rail row's game count
 HEALTH_ROLE = Qt.ItemDataRole.UserRole + 8  # a platform row's setup health: 'ok', 'warn' or 'bad' (a dot is drawn for the last two)
 LOGO_BOX = QSize(112, 30)  # the room a platform's logo gets in the sidebar
@@ -297,6 +302,12 @@ def platform_logo(system: str, dark: bool, dpr: float = 2.0, box: QSize = LOGO_B
         return _logos[key]
     pix = None
     path = pl.find_logo(system, dark, (LOGO_NAMES.get(system, ""), gm.LB_PLATFORM_NAMES.get(system, "")))
+    if path is not None and path.suffix.lower() == ".svg":  # a traced logo: drawn at the size it is shown, so its edges are as sharp as the screen can be
+        pix = _svg_pixmap(path, int(box.width() * dpr), int(box.height() * dpr))
+        if pix is not None:
+            pix.setDevicePixelRatio(dpr)
+        _logos[key] = pix
+        return pix
     if path is not None:
         src = QPixmap(str(path))
         if not src.isNull() and pl.is_custom_file(path):  # the user's own: its empty margins don't count, so it fills its box like the bundled ones
@@ -307,6 +318,24 @@ def platform_logo(system: str, dark: bool, dpr: float = 2.0, box: QSize = LOGO_B
                              Qt.TransformationMode.SmoothTransformation)
             pix.setDevicePixelRatio(dpr)
     _logos[key] = pix
+    return pix
+
+
+def _svg_pixmap(path: Path, width: int, height: int) -> QPixmap | None:
+    """The vector at `path` fitted inside width x height (never stretched), or None when it cannot be drawn."""
+    renderer = QSvgRenderer(str(path))
+    if not renderer.isValid():
+        return None
+    size = renderer.defaultSize()
+    if size.width() <= 0 or size.height() <= 0:
+        return None
+    fitted = size.scaled(max(1, width), max(1, height), Qt.AspectRatioMode.KeepAspectRatio)
+    pix = QPixmap(fitted)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter)
+    painter.end()
     return pix
 
 
@@ -370,13 +399,14 @@ def _png(image: QImage) -> bytes:
     return bytes(buf.data())
 
 
-def save_platform_logo(system: str, edited: QImage, original: QImage, theme: str = "") -> str:
+def save_platform_logo(system: str, edited: QImage, original: QImage, theme: str = "", svg: str = "") -> str:
     """Keep `edited` as the logo for a platform (for both themes, or for 'on-dark' / 'on-light' only), and `original` (the picture it was made
-    from, the same size) beside it so the editor can bring parts back later. Returns '' when it worked, or what went wrong in words."""
+    from, the same size) beside it so the editor can bring parts back later, and `svg` (the logo traced as a vector, when it could be) which is the
+    copy the app draws. Returns '' when it worked, or what went wrong in words."""
     try:
         if not _has_content(edited):
             return "That logo is empty: everything in it was taken away."
-        pl.save_custom(system, _png(edited), theme, original=_png(original))
+        pl.save_custom(system, _png(edited), theme, original=_png(original), svg=svg or None)
     except Exception as exc:  # an unwritable folder: say so
         return f"The logo could not be saved ({exc})."
     clear_logo_cache()
@@ -455,12 +485,14 @@ class RailDelegate(QStyledItemDelegate):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(T.select if selected else T.hover)
             p.drawRoundedRect(r, 9, 9)
-        num_w = 30
+        num_w = RAIL_COUNT_W
         if index.data(HEALTH_ROLE) in ("warn", "bad"):  # the platform's setup needs attention (right-click > Platform setup)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(T.bad if index.data(HEALTH_ROLE) == "bad" else T.warn)
-            p.drawEllipse(QPointF(r.x() + 15, r.center().y()), 4.5, 4.5)
-        mid = QRectF(r.x() + 36, r.y(), r.width() - 72, r.height())  # the same room either side: what is in it is centred in the row
+            p.drawEllipse(QPointF(r.x() + 14, r.center().y()), 4.5, 4.5)
+        # three columns: the status dot, the logo (or name) centred in what is left, and the count right-aligned in a column of its own, so
+        # a four- or five-digit count never touches a logo
+        mid = QRectF(r.x() + 28, r.y(), r.width() - 28 - num_w - RAIL_COUNT_PAD * 2, r.height())
         is_collection = str(system).startswith(("@c:", "@s:"))
         pix = None if is_collection else platform_logo(str(system), T.dark)
         name = str(index.data(Qt.ItemDataRole.DisplayRole))
@@ -479,11 +511,12 @@ class RailDelegate(QStyledItemDelegate):
             p.drawPixmap(QRectF(r.center().x() - w / 2, r.center().y() - h / 2, w, h), pix, QRectF(pix.rect()))
         else:
             p.drawText(mid, int(Qt.AlignmentFlag.AlignCenter), p.fontMetrics().elidedText(str(system), Qt.TextElideMode.ElideRight, int(mid.width())))
-        f = QFont(option.font)
-        f.setPointSizeF(9.0)
+        f = QFont(option.font)  # the count: a size up, a weight up and a colour up from before, which read as faint next to the logos
+        f.setPointSizeF(10.0)
+        f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
-        p.setPen(T.fg3)
-        p.drawText(QRectF(r.right() - 8 - num_w, r.y(), num_w, r.height()), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight), str(count))
+        p.setPen(T.fg if selected else T.fg2)
+        p.drawText(QRectF(r.right() - RAIL_COUNT_PAD - num_w, r.y(), num_w, r.height()), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight), f"{int(count):,}")
         p.restore()
 
 
@@ -571,6 +604,19 @@ class GameGrid(QListWidget):
     def leaveEvent(self, event) -> None:
         self._rate_snap()
         super().leaveEvent(event)
+
+    def viewportEvent(self, event) -> bool:
+        """The RomM chip is only an icon, so the server it came from is its tooltip."""
+        if event.type() == QEvent.Type.ToolTip:
+            pos = event.pos()
+            item = self.itemAt(pos)
+            g = self.win._gm_by_id.get(str(item.data(ID_ROLE))) if item is not None else None
+            if g is not None and g.source:
+                poster = poster_rect(self.visualItemRect(item), self.win._gm_art.get(g.id), self.win._gm_zoom)
+                if source_chip_rect(poster).adjusted(-3, -3, 3, 3).contains(QPointF(pos)):
+                    QToolTip.showText(event.globalPos(), f"On your RomM server: {gm.source_label(g.source)}", self.viewport())
+                    return True
+        return super().viewportEvent(event)
 
     def _hit(self, pos) -> tuple[str, str]:
         item = self.itemAt(pos)
@@ -1544,8 +1590,8 @@ class StatTile(QFrame):
                            "QLabel { background: transparent; border: none; }")
         self.glyph.setStyleSheet(f"background: rgba({a.red()}, {a.green()}, {a.blue()}, 38); border-radius: 17px;")  # a soft chip of the accent colour
         self.glyph.setPixmap(icons.pixmap(self._icon, a if not self._empty else T.fg3, 17))
-        self.caption.setStyleSheet(f"color: {T.fg3.name()}; font-size: 9pt; font-weight: 600;")
-        self.value.setStyleSheet(f"color: {(T.fg3 if self._empty else T.title).name()}; font-size: 11.5pt; font-weight: 700;")
+        set_css(self.caption, f"color: {T.fg3.name()}; font-size: 9pt; font-weight: 600;")
+        set_css(self.value, f"color: {(T.fg3 if self._empty else T.title).name()}; font-size: 11.5pt; font-weight: 700;")
 
 
 class StarRating(QWidget):
@@ -1607,16 +1653,25 @@ class NotesEdit(QPlainTextEdit):
     """The notes box on a game's page. `committed` is sent with the text shortly after typing stops, and at once when the box loses focus."""
 
     committed = Signal(str)
+    MIN_H, MAX_H = 64, 360  # the box is two lines tall while empty, grows with what is typed, and scrolls past MAX_H
 
     def __init__(self):
         super().__init__()
         self.setPlaceholderText("Your own notes: where you got to, tips, what to try next")
-        self.setMinimumHeight(96)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        self._fit()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(700)
         self._timer.timeout.connect(lambda: self.committed.emit(self.toPlainText()))
         self.textChanged.connect(self._timer.start)
+
+    def _fit(self, *_args) -> None:
+        """Be as tall as the text needs (a plain-text document counts its height in lines, wrapped ones included)."""
+        lines = max(1, int(self.document().size().height()))
+        need = lines * self.fontMetrics().lineSpacing() + int(self.document().documentMargin() * 2) + self.frameWidth() * 2 + 14
+        self.setFixedHeight(max(self.MIN_H, min(self.MAX_H, need)))
 
     def set_text(self, text: str) -> None:
         """Show another game's notes (nothing is sent; call `flush` first if the last game's are still pending)."""
@@ -1625,6 +1680,7 @@ class NotesEdit(QPlainTextEdit):
             self.blockSignals(True)
             self.setPlainText(text)
             self.blockSignals(False)
+        self._fit()
 
     def flush(self) -> None:
         """Send what was typed now, if it has not been sent yet."""
@@ -1822,7 +1878,7 @@ class SelectionBar(QFrame):
         self.fav_btn.setText("")
         self.fav_btn.setFixedSize(44, 36)
         self.fav_btn.setIconSize(QSize(18, 18))
-        self.fav_btn.setStyleSheet("padding: 0;")
+        self.fav_btn.setProperty("tight", True)
         T.bind(self.fav_btn, self._paint_fav)
         self.set_all_favourite(False)
         lay.addWidget(self.count)

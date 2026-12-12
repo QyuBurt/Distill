@@ -24,10 +24,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="distill_feat_")).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
-        patcher = mock.patch.object(organize, "APP_DIR", self.root / "_app")
         (self.root / "_app").mkdir()
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name in ("CONFIG_DIR", "LOGS_DIR"):  # undo journals and run logs stay out of the real data folder
+            patcher = mock.patch.object(organize, name, self.root / "_app")
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def make(self, rel: str, data: bytes = b"x" * 3000) -> Path:
         p = self.root / rel
@@ -331,7 +332,7 @@ class OrgPageTests(unittest.TestCase):
         self.assertEqual(orgpages.scan_page(page, Path("."), True, {}, threading.Event()), ([], "note", "solo"))
 
     def test_one_undo_covers_the_whole_page(self):
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(organize, "APP_DIR", Path(td)):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(organize, "CONFIG_DIR", Path(td)):
             self.assertIsNone(orgpages.newest_undo_step(["tidy", "multi", "playlists"]))
             organize._save_undo("tidy", [{"name": "n", "ops": []}], "2026-01-01T10:00:00.000000")
             organize._save_undo("playlists", [{"name": "n", "ops": []}], "2026-01-02T10:00:00.000000")

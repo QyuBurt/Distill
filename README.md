@@ -26,7 +26,21 @@ Grab a build from the [Releases](../../releases/latest) page:
 | `Distill-portable.zip` | Folder build. Starts fastest and trips antivirus the least. Unzip anywhere and run `Distill.exe`. |
 | `Distill.exe` | Single file. Slower to start, since it unpacks itself to a temp folder each time. |
 
-Settings and tools are kept next to the `.exe`, so both builds are portable. Each release has a `SHA256SUMS.txt` to verify your download. Distill checks GitHub for a newer release on start and offers a one-click update (your settings and tools are kept).
+Everything Distill saves lives in one `data` folder next to the `.exe`, so both builds are portable and the program folder stays tidy: `Distill.exe`, `_internal` and `data`. Moving or backing up your setup means copying that one folder. Each release has a `SHA256SUMS.txt` to verify your download. Distill checks GitHub for a newer release on start and offers a one-click update (your `data` folder is never touched).
+
+### What is in `data`
+
+| Folder | Holds | Safe to delete? |
+| --- | --- | --- |
+| `config` | Settings, saved keys, rules, search history, undo journals | No: this is your setup |
+| `recomps` | Installed recomps and emulators, downloaded games, the games library | No |
+| `tools` | The command-line tools Distill downloads | Yes, they are fetched again |
+| `game_media`, `save_backups`, `torrents`, `keys`, `Watch` | Your media, save backups, torrent copies, key files, the drop folder | No |
+| `music` | Resonance: library, kept covers, streamed audio | Covers and audio are re-fetched; the library is not |
+| `cache` | Pictures, LaunchBox data, tracker lists | Yes |
+| `logs` | Crash and run logs, and the backup made when an older layout was tidied | Yes |
+
+Older versions kept all of this loose beside the `.exe`. The first start of a newer version moves it into `data` by itself and updates the paths saved inside it; `data/logs/migration.log` lists what was moved.
 
 ## Features
 
@@ -34,6 +48,7 @@ The short version. The [feature guide](docs/FEATURES.md) has the detail.
 
 - **PC Recomps:** a poster grid of native PC ports of console games. Install, update, roll back and play with one click, checked against each project's published checksum. Add your own or bookmark projects to watch.
 - **Emulators:** a catalog of about 36 emulators with install, update and launch.
+  Ryubing's page lists the public local-wireless lobbies and can host or join a private party from an invite code, checking first that everyone has the same game, update, DLC and mods.
 - **Games library:** edit details, covers, discs, screenshots and manuals (read as a book). Fetch missing pictures, drop a folder of box art, back up saves, check library health.
 - **Import / export:** RetroArch playlists, Sunshine (Moonlight) entries, and history from LaunchBox or Playnite.
 - **Files & Torrents:** a download queue for direct links, archive.org, torrents, debrid services (including TorBox), FTP and video sites (yt-dlp). Page scanning, a watch folder, multi-part unpacking, speed limits and schedules.
@@ -78,7 +93,7 @@ python -m distill
 
 On Windows you can also double-click `Distill.pyw`.
 
-**API keys are optional.** They only raise rate limits, add artwork or sign you in to a file host, and are managed under **Settings > API keys** (SteamGridDB, RetroAchievements, archive.org, 1fichier, TorBox and other debrid services, Prowlarr, GitHub). They are stored in one file, `distill_keys.json`, encrypted for your Windows account. You can also set `GITHUB_TOKEN` / `SGDB_API_KEY` as environment variables or use a git-ignored `distill/local_keys.py` (see `local_keys.example.py`). Never put a key you care about in a build you share.
+**API keys are optional.** They only raise rate limits, add artwork or sign you in to a file host, and are managed under **Settings > API keys** (SteamGridDB, RetroAchievements, archive.org, 1fichier, TorBox and other debrid services, Prowlarr, GitHub). They are stored in one file, `data/config/distill_keys.json`, encrypted for your Windows account. You can also set `GITHUB_TOKEN` / `SGDB_API_KEY` as environment variables or use a git-ignored `distill/local_keys.py` (see `local_keys.example.py`). Never put a key you care about in a build you share.
 
 ## Development
 

@@ -2,6 +2,6 @@
 The files an egg keeps are named here (not inside the egg) so tests/__init__.py moves them into the test sandbox."""
 from __future__ import annotations
 
-from ..constants import APP_DIR
+from ..layout import CONFIG_DIR
 
-AQUARIUM_FILE = APP_DIR / "distill_aquarium.json"  # the aquarium's save: unlocked, shown, kelp, seaweed, fish, upgrades, last-saved time
+AQUARIUM_FILE = CONFIG_DIR / "distill_aquarium.json"  # the aquarium's save: unlocked, shown, kelp, seaweed, fish, upgrades, last-saved time

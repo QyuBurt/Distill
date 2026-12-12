@@ -5,6 +5,8 @@ display version, icon and file name can be changed; the title id, format and siz
 blank means 'use the game's own', so only what is typed here overrides anything."""
 from __future__ import annotations
 
+from .widgets import symbolize
+
 import threading
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..constants import APP_DIR
+from ..layout import CACHE_DIR
 from ..iconfinder import find_icon, IconHit, IconLookupError, sgdb_key
 from ..models import fmt_size
 from ..switchconv import clean_name, find_image, TitleEdit, TitleEntry
@@ -24,7 +26,7 @@ from .theme import T
 
 IMAGE_FILTER = "Pictures (*.png *.jpg *.jpeg *.dat);;All files (*)"
 ICON_SIDE = 240
-ICON_CACHE = APP_DIR / "icon_cache"  # pictures found online are kept here, so a run can use them later
+ICON_CACHE = CACHE_DIR / "icons"  # pictures found online are kept here, so a run can use them later
 
 
 class TitleDialog(FramelessDialog):
@@ -53,10 +55,10 @@ class TitleDialog(FramelessDialog):
         lay.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignHCenter)
 
         buttons = QHBoxLayout()
-        self.detect_btn = QPushButton("Detect Icon")
+        self.detect_btn = symbolize(QPushButton("Detect Icon"), "wand", "Detect Icon", width=44)
         self.detect_btn.setToolTip("Look for a picture named like this title (in the artwork folder, then beside the source).")
         self.detect_btn.clicked.connect(self._detect)
-        self.upload_btn = QPushButton("Upload Icon...")
+        self.upload_btn = symbolize(QPushButton("Upload Icon..."), "upload", "Upload Icon...", width=44)
         self.upload_btn.clicked.connect(self._upload)
         buttons.addWidget(self.detect_btn)
         buttons.addWidget(self.upload_btn)

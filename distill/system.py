@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .constants import APP_DIR
+from .layout import modernise
 
 
 @functools.cache
@@ -64,15 +65,17 @@ def resolve_tool_path(value: str) -> str:
     Bare names such as "chdman" and absolute paths are returned unchanged, so PATH lookups still work.
     """
     path = Path(value)
-    if value and not path.is_absolute() and (anchored := APP_DIR / path).exists():
-        return str(anchored)
+    if value and not path.is_absolute():
+        for candidate in (value, modernise(value)):  # (a path saved before the data folder existed: ./tools/x is now ./data/tools/x)
+            if (anchored := APP_DIR / candidate).exists():
+                return str(anchored)
     return value
 
 
 def resolve_dolphintool(value: str) -> str:
     """Accept DolphinTool itself, the Dolphin.exe beside it, or the Dolphin folder.
 
-    A relative value such as ./tools/dolphintool/2506/DolphinTool.exe is relative to the app folder, not to
+    A relative value such as ./data/tools/dolphintool/2506/DolphinTool.exe is relative to the app folder, not to
     whatever directory the app happened to be launched from. The result is always safe to execute.
     """
     if not value:
@@ -80,8 +83,10 @@ def resolve_dolphintool(value: str) -> str:
     names = ("DolphinTool.exe", "dolphin-tool", "DolphinTool")
     lowered = {n.lower() for n in names}
     path = Path(value)
-    if not path.is_absolute() and (anchored := APP_DIR / path).exists():
-        path = anchored
+    if not path.is_absolute():
+        anchored = next((a for c in (value, modernise(value)) if (a := APP_DIR / c).exists()), None)
+        if anchored is not None:
+            path = anchored
     if path.is_file() and path.name.lower() in lowered:
         return str(path)
     if (found := shutil.which(value)) and Path(found).name.lower() in lowered:

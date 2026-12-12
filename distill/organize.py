@@ -17,7 +17,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable
 
-from .constants import APP_DIR, ILLEGAL_NAME_CHARS
+from .constants import ILLEGAL_NAME_CHARS
+from .layout import CONFIG_DIR, LOGS_DIR
 from . import bios as biosmod, cuebin, foldergames, patcher
 from .datverify import load_dat, verify as dat_verify
 from .fingerprint import find_same_content
@@ -527,14 +528,14 @@ def _undo_ops(done: list[dict]) -> list[str]:
 
 
 def undo_file(tool: str) -> Path:
-    return APP_DIR / f"distill_undo_{tool}.json"
+    return CONFIG_DIR / f"distill_undo_{tool}.json"
 
 
 UNDO_RUNS_KEPT = 20  # how many runs of each tool can be undone, newest first
 
 
 def run_log_file() -> Path:
-    return APP_DIR / "distill_organise_log.txt"
+    return LOGS_DIR / "distill_organise_log.txt"
 
 
 def _load_runs(tool: str) -> list[dict]:
@@ -607,7 +608,7 @@ def op_description(op: tuple) -> tuple[str, str, str]:
 
 
 def _append_run_log(title: str, made: str, done: list[Finding]) -> None:
-    """Keep a readable record of every run next to the app (what moved where), whatever happens to the undo files."""
+    """Keep a readable record of every run in the logs folder (what moved where), whatever happens to the undo files."""
     if not done:
         return
     lines = [f"=== {made.replace('T', ' ')[:19]}  {title}: {len(done)} item(s) ==="]

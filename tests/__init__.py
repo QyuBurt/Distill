@@ -60,6 +60,9 @@ def isolate_app_folder() -> Path:
         for name, value in list(vars(module).items()):
             if is_app_data(value, app_dir, package_dir):
                 mock.patch.object(module, name, sandbox / value.relative_to(app_dir)).start()
+    from distill import layout
+
+    layout.ensure_dirs()  # (the folders run() makes at start-up: small-file writers do not make their own parent)
     return sandbox
 
 

@@ -144,6 +144,7 @@ class OrgPage:
     title: str
     blurb: str  # under the page title: what it is for, and when to use it
     steps: tuple[OrgTool, ...]
+    idle_label: str = ""  # the Start button's words before a scan has found anything ("" = the first step's own)
 
     @property
     def multi(self) -> bool:
@@ -165,7 +166,8 @@ ORG_PAGES: tuple[OrgPage, ...] = (
             ORG_TOOLS["bysystem"].blurb + " Best done last.", (ORG_TOOLS["bysystem"],)),
     OrgPage("report", "Library Report", "Library Report",
             ORG_TOOLS["report"].blurb + " Changes nothing. Add a DAT or BIOS list to check against; "
-            "with no path, that step is skipped.", (ORG_TOOLS["datcheck"], ORG_TOOLS["bioscheck"], ORG_TOOLS["report"])),
+            "with no path, that step is skipped.", (ORG_TOOLS["datcheck"], ORG_TOOLS["bioscheck"], ORG_TOOLS["report"]),
+            idle_label="Run Report"),  # (its first step renames files from a DAT: not what a report page should say before it has run)
 )
 
 PAGES_BY_KEY: dict[str, OrgPage] = {p.key: p for p in ORG_PAGES}

@@ -1,6 +1,6 @@
 import unittest
 
-from distill.runview import ART, DL, TOOL, Controls, RunFacts, bar_jobs, bar_targets, controls, eta_bits, view_of
+from distill.runview import ART, DL, IMPORT, TOOL, Controls, RunFacts, bar_jobs, bar_targets, controls, eta_bits, view_of
 
 
 class Views(unittest.TestCase):
@@ -80,6 +80,15 @@ class TheOneBar(unittest.TestCase):
     def test_the_conversion_comes_first_and_the_download_follows(self):
         got = bar_jobs(("chd", "Converting..."), ("sound", "Downloading..."))
         self.assertEqual(got, [(TOOL, "chd", "Converting..."), (DL, "sound", "Downloading...")])
+
+
+class ImportJob(unittest.TestCase):
+    def test_a_youtube_music_import_is_a_job_the_bar_stands_for(self):
+        self.assertEqual(bar_jobs(None, None, None, ("sound", "Importing")), [(IMPORT, "sound", "Importing")])
+
+    def test_it_comes_after_the_covers(self):
+        jobs = bar_jobs(("chd", "x"), ("dl", "y"), ("games", "z"), ("sound", "w"))
+        self.assertEqual([j[0] for j in jobs], [TOOL, DL, ART, IMPORT])
 
 
 class ShortTime(unittest.TestCase):

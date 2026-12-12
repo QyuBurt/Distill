@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QProgressBar, 
 from .. import recompcard as cc
 from . import icons, motion
 from .emu_cards import clear_layout, pill_css
-from .theme import T
+from .theme import T, set_css
 from .widgets import accent_button, SegmentedStrip, symbolize
 
 POSTER = QSize(92, 130)  # the game's cover, 7:10 like the grid's posters
@@ -95,7 +95,7 @@ class GameCard(QFrame):
         self.poster = QLabel()
         self.poster.setFixedSize(POSTER)
         self.poster.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.poster.setStyleSheet("background: transparent; border: none;")
+        self.poster.setProperty("bare", True)
         row.addWidget(self.poster, 0, Qt.AlignmentFlag.AlignTop)
 
         col = QVBoxLayout()
@@ -178,7 +178,7 @@ class GameCard(QFrame):
     def paint(self, v: CardView, animate: bool = False) -> None:
         tone = _TONES[_PHASE_TONE.get(v.phase, "muted")]()
         self.status.setText(v.status)
-        self.status.setStyleSheet(pill_css(tone))
+        set_css(self.status, pill_css(tone))
         self.title.setText(v.title)
         self.place.set_full(v.place, v.place_tip)
         self.place.setVisible(bool(v.place))
@@ -188,11 +188,11 @@ class GameCard(QFrame):
         clear_layout(self.chips)
         if v.chips:
             caption = QLabel("Wants")
-            caption.setStyleSheet(f"color: {T.fg3.name()}; font-size: 9pt; background: transparent;")
+            set_css(caption, f"color: {T.fg3.name()}; font-size: 9pt; background: transparent;")
             self.chips.addWidget(caption)
             for text, kind in v.chips[:5]:
                 chip = QLabel(text)
-                chip.setStyleSheet(pill_css(_TONES.get(kind, _TONES["muted"])()))
+                set_css(chip, pill_css(_TONES.get(kind, _TONES["muted"])()))
                 self.chips.addWidget(chip)
             self.chips.addStretch(1)
         self.chip_box.setVisible(bool(v.chips))
@@ -200,7 +200,7 @@ class GameCard(QFrame):
         for kind, text in v.extras[:2]:
             line = QLabel(text)
             line.setWordWrap(True)
-            line.setStyleSheet(f"color: {_TONES.get(kind, _TONES['muted'])().name()}; font-size: 9pt; background: transparent;")
+            set_css(line, f"color: {_TONES.get(kind, _TONES['muted'])().name()}; font-size: 9pt; background: transparent;")
             self.extras.addWidget(line)
         self._action = v.action
         self.primary.setText(v.action_text)

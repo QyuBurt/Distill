@@ -4,7 +4,7 @@ own GitHub releases, update checks, "do I own the game?" matching against the li
 Nothing here imports Qt. Nothing here ships, fetches or copies a game, ROM or asset: a project's own release is
 downloaded, and the player's own dump is only ever read (hashed) to see whether it is the right one.
 
-    catalog (assets/recomps.json, plus an optional distill_recomps_catalog.json beside the app)
+    catalog (assets/recomps.json, plus an optional distill_recomps_catalog.json in the data folder)
       -> Recomp                      one project: game, console, repo, which dump it needs
     GitHub releases API              latest_release() / pick_asset() choose the download for this OS
     Installer                        download, verify, unpack, find the executable; records it in the Store
@@ -44,8 +44,9 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Callable, Iterable
 
-from . import apikeys, lbthrottle, needs
-from .constants import APP_DIR, APP_NAME, ASSETS_DIR
+from . import apikeys, layout, lbthrottle, needs
+from .constants import APP_NAME, ASSETS_DIR
+from .layout import CONFIG_DIR, RECOMPS_DIR
 from .github_auth import github_token, reveal
 from .models import fmt_size
 from .systems import system_of_name
@@ -69,31 +70,24 @@ SKIP_SUFFIXES = (".sha256", ".sha1", ".md5", ".sig", ".asc", ".txt", ".md", ".pd
 ROOT: Path | None = None  # tests point this at a temp folder
 
 
+LIBRARY_MARKERS = ("games.db", "state.json", "emulators_state.json")  # what says a folder already holds the player's library and installs
+
+
+def holds_library(folder: Path) -> bool:
+    return any((folder / name).is_file() for name in LIBRARY_MARKERS)
+
+
 def root() -> Path:
-    """./recomps beside the app, or under %LOCALAPPDATA% / ~/.local/share when the app folder isn't writable."""
+    """./data/recomps beside the app. Only a source checkout falls back to %LOCALAPPDATA% / ~/.local/share, and only for a library that
+    doesn't exist yet: the packaged builds are portable (see layout.home).
+
+    The folder that already holds the library always wins, even when it can't be written to right now. Falling through to the next folder
+    used to open a fresh, empty games.db there, and to the player that looks like every library folder, RomM server and play time being
+    forgotten (it happened on the first start after an update, while a virus scanner was busy with the new files)."""
     global ROOT
-    if ROOT is not None:
-        return ROOT
-    bases = [APP_DIR]
-    if local := os.environ.get("LOCALAPPDATA"):
-        bases.append(Path(local) / APP_NAME)
-    bases.append(Path.home() / ".local" / "share" / APP_NAME)
-    # A folder that already holds the library comes first. If the app folder could not be written to for a moment (an update, a virus
-    # scanner holding the new files), the next one down used to win, and the library "vanished" into a fresh, empty games.db there.
-    bases.sort(key=lambda b: not (b / "recomps" / "games.db").is_file())
-    for base in bases:
-        target = base / "recomps"
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-            probe = target / ".write_test"
-            probe.write_text("x")
-            probe.unlink()
-            ROOT = target
-            return target
-        except OSError:
-            continue
-    ROOT = Path(tempfile.gettempdir()) / f"{APP_NAME.lower()}_recomps"
-    ROOT.mkdir(parents=True, exist_ok=True)
+    if ROOT is None:
+        ROOT = layout.home(RECOMPS_DIR, layout.fallback_bases("recomps"), holds_library, f"{APP_NAME.lower()}_recomps",
+                           rank=lambda h: not (h / "games.db").is_file())  # the Games library first, then a folder with only installs
     return ROOT
 
 
@@ -102,7 +96,7 @@ def bundled_catalog() -> Path:
 
 
 def user_catalog() -> Path:
-    return APP_DIR / "distill_recomps_catalog.json"  # the player's own additions and overrides, same format
+    return CONFIG_DIR / "distill_recomps_catalog.json"  # the player's own additions and overrides, same format
 
 
 def platform_key() -> str:

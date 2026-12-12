@@ -5,6 +5,8 @@ limits the run to the dropped files when only some of a folder were dropped, swi
 and opens the page. The Switch page has its own setup (`_sw_handle_drop`); the Organize pages fill their option boxes."""
 from __future__ import annotations
 
+from .widgets import symbolize
+
 from pathlib import Path
 
 from ..droproute import DropTarget, route_drop
@@ -61,7 +63,7 @@ class DropMixin:
         row.setSpacing(10)
         label = hint("", live=True)
         row.addWidget(label, 1)
-        clear = QPushButton("Use the whole folder")
+        clear = symbolize(QPushButton("Use the whole folder"), "close", "Use the whole folder", width=44)
         clear.setFlat(True)
         clear.clicked.connect(lambda *_: self._drop_clear(mode))
         row.addWidget(clear)

@@ -6,7 +6,7 @@
             (Settings > API Keys > Downloads). Only written while "Remember" is ticked there.
 
 The file is sealed the way remembered logins always were (see secretstore.py): encrypted for this Windows account, or with
-a key in the system keyring, or plain text next to the app where neither exists. Older versions kept these in two files
+a key in the system keyring, or plain text in the data folder where neither exists. Older versions kept these in two files
 (distill_apikeys.json and distill_logins.json); they are folded into the new one the first time it is read, and removed once
 the new file has been written. A key saved here is used before one from the environment or from the optional
 distill/local_keys.py, so a build someone else made can still be given a key afterwards.
@@ -21,11 +21,12 @@ import urllib.error
 import urllib.request
 
 from . import secretstore
-from .constants import APP_DIR, APP_NAME
+from .constants import APP_NAME
+from .layout import CONFIG_DIR
 
-FILE = APP_DIR / "distill_keys.json"
-LEGACY_KEYS_FILE = APP_DIR / "distill_apikeys.json"  # before the one file: the four keys below
-LEGACY_LOGINS_FILE = APP_DIR / "distill_logins.json"  # before the one file: the Accounts page's sign-ins
+FILE = CONFIG_DIR / "distill_keys.json"
+LEGACY_KEYS_FILE = CONFIG_DIR / "distill_apikeys.json"  # before the one file: the four keys below
+LEGACY_LOGINS_FILE = CONFIG_DIR / "distill_logins.json"  # before the one file: the Accounts page's sign-ins
 NAMES = ("sgdb", "github", "ra_user", "ra", "romm_url", "romm", "igdb_id", "igdb_secret")  # what can be saved as a key: SteamGridDB (posters, icons), GitHub (rate limit for updates and downloads), RetroAchievements (user name, Web API key), IGDB (a Twitch client ID and secret, for covers and descriptions), RomM's old address and token (no longer set in Settings: sources.bind moves them into a Games source once, then clears them)
 
 _lock = threading.RLock()

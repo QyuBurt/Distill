@@ -165,7 +165,16 @@ jobs:
       - name: Zip the folder build
         if: matrix.variant == 'portable'
         shell: pwsh
-        run: Compress-Archive -Path dist/Distill/* -DestinationPath dist/Distill-portable.zip
+        run: |
+          # The self-test run above made a data/ folder beside the exe. It must not ship: an update extracts the zip over the
+          # user's own folder, so anything in data/ here would land on top of their settings.
+          Remove-Item -Recurse -Force dist/Distill/data -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/Distill/* -DestinationPath dist/Distill-portable.zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path dist/Distill-portable.zip))
+          $stray = @($zip.Entries | Where-Object { $_.FullName -match '^data[\\/]' })
+          $zip.Dispose()
+          if ($stray.Count -gt 0) { throw "The portable zip contains $($stray.Count) entries under data/." }
       - uses: actions/upload-artifact@v7
         with:
           name: Distill-${{ matrix.variant }}

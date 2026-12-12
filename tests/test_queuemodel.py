@@ -210,7 +210,7 @@ class WithTheRealEngine(TempDirTest):
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch("distill.batch.APP_DIR", self.tmp / "app")
+        patcher = mock.patch("distill.batch.LOGS_DIR", self.tmp / "app" / "logs")
         patcher.start()
         self.addCleanup(patcher.stop)
         (self.tmp / "work").mkdir()

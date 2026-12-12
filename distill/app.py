@@ -17,6 +17,7 @@ from .constants import APP_NAME
 from . import crashlog, magnet, selftest
 from .selftest import Report
 from .ui import motion
+from .ui.boot_splash import BootSplash
 from .ui.assets import DISPLAY_FONT, MONO_FONT, TEXT_FONT, load_fonts
 from .ui.popup import install_soft_popups
 from .ui.icon import make_app_icon
@@ -118,8 +119,10 @@ def main() -> int:
     if links and magnet.send_to_running(links):
         return 0  # an open Distill took it
     prepare(app)
+    splash = BootSplash.start()  # the logo, filling while the window is built; nothing else is on screen until it is ready
     window = DistillWindow()
-    window.show()
+    splash.allow(window)
+    splash.finish(window)  # the logo finishes filling, then the window appears under it as it fades
     magnet.serve(window)
     if links:
         QTimer.singleShot(0, lambda: window.open_magnets(links))

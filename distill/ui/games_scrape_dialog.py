@@ -17,7 +17,7 @@ from . import motion
 from .frameless import FramelessDialog, hairline
 from .recomp_dialog import _stack
 from .theme import T
-from .widgets import AnimCheckBox, accent_button, hint
+from .widgets import accent_button, hint, ToggleCheckBox
 
 Entry = tuple[str, str, str, str]  # (the key the game's pictures are kept under, its name, its platform, its own id)
 
@@ -55,18 +55,18 @@ class MediaScrapeDialog(FramelessDialog):
             self.scope.addItem(label)
         self.scope.activated.connect(lambda _i: self._soon())
         body.addLayout(_stack("Games", self.scope))
-        self.boxes: dict[str, AnimCheckBox] = {}
+        self.boxes: dict[str, ToggleCheckBox] = {}
         self.options = QWidget()
         opts = QVBoxLayout(self.options)
         opts.setContentsMargins(0, 0, 0, 0)
         opts.setSpacing(8)
         for kind in ms.KINDS:
-            box = AnimCheckBox(PLURAL[kind])
+            box = ToggleCheckBox(PLURAL[kind])
             box.setChecked(True)
             box.toggled.connect(lambda _on: self._soon())
             self.boxes[kind] = box
             opts.addWidget(box)
-        self.retry = AnimCheckBox("Look again for pictures that weren't found before")
+        self.retry = ToggleCheckBox("Look again for pictures that weren't found before")
         self.retry.setToolTip("A picture that wasn't found is not looked for again for a week. Tick this to look now.")
         self.retry.toggled.connect(lambda _on: self._soon())
         opts.addWidget(self.retry)

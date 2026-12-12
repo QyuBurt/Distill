@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Protocol
 
 from . import fuzzy
-from .constants import APP_DIR
+from .layout import MUSIC_DIR
 from .netrules import RULES
 from .downloads import ARCHIVE_URL, describe_error, http_open, LinkError, parse_archive_url, RemoteFile
 from .formats import associated_files
@@ -1423,7 +1423,7 @@ def _rank_playable(albums: list[Album], providers) -> list[Album]:
     return head + good[VERIFY_TOP:] + [a for a in albums if a.score < MATCH_MIN]
 
 
-CACHE_FILE = APP_DIR / "distill_soundtrack_cache.json"
+CACHE_FILE = MUSIC_DIR / "distill_soundtrack_cache.json"
 CACHE_DAYS = 3
 CACHE_MAX = 400
 
@@ -1732,7 +1732,7 @@ def plan_save(items: list[tuple[str, list[RemoteFile]]], mode: str, dest: Path, 
 
 
 # --- remembered choices ----------------------------------------------------------------------------------
-PREFS_FILE = APP_DIR / "distill_soundtracks.json"
+PREFS_FILE = MUSIC_DIR / "distill_soundtracks.json"
 
 
 def load_prefs() -> dict:
@@ -1751,7 +1751,7 @@ def save_prefs(prefs: dict) -> None:
 
 
 # --- undoing a save --------------------------------------------------------------------------------------
-SAVES_FILE = APP_DIR / "distill_soundtrack_saves.json"
+SAVES_FILE = MUSIC_DIR / "distill_soundtrack_saves.json"
 SAVES_KEEP = 10
 
 

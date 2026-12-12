@@ -9,6 +9,8 @@ paints it.
 """
 from __future__ import annotations
 
+from .widgets import symbolize
+
 import math
 
 from collections import OrderedDict
@@ -954,7 +956,7 @@ class ManualDialog(FramelessDialog):
         super().reject()
 
     def _external_button(self, layout) -> None:
-        open_btn = QPushButton("Open in PDF viewer")
+        open_btn = symbolize(QPushButton("Open in PDF viewer"), "external", "Open in PDF viewer", width=44)
         open_btn.setAutoDefault(False)
         open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.pdf))))

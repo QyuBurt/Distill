@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from ..models import Config
 from ..preview import preview
+from .settings_rows import icon_button, set_symbol
 from .widgets import hint
 
 
@@ -27,10 +28,10 @@ class PreviewMixin:
         lay = QHBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
-        button = QPushButton("Estimate savings")
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setToolTip("Sample the files in the source folder and estimate how much space this conversion would free. "
-                          "Nothing is converted or changed, and it needs no conversion tool.")
+        button = icon_button("chart", "Estimate savings: sample the files in the source folder and estimate how much space this "
+                                      "conversion would free. Nothing is converted or changed, and it needs no conversion tool.",
+                             label="Estimate savings", width=44)
+        self._pv_idle_tip = button.toolTip()
         button.clicked.connect(lambda: self._pv_start(mode))
         label = hint("", live=True)
         lay.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
@@ -53,7 +54,7 @@ class PreviewMixin:
                      delete=False, thread_budget=1, mode=mode)
         token, stop = next(self._pv_tokens), threading.Event()
         self._pv_state[mode] = (token, stop)
-        row.button.setText("Stop estimating")
+        set_symbol(row.button, "stop", "Stop estimating", danger=True)
         row.label.setText("Looking at the files...")
 
         def work() -> None:
@@ -76,5 +77,5 @@ class PreviewMixin:
             return
         got, error = rest
         del self._pv_state[mode]
-        row.button.setText("Estimate savings")
+        set_symbol(row.button, "chart", self._pv_idle_tip, label="Estimate savings")
         row.label.setText(f"Could not estimate: {error}" if error else got.headline() if got else "")

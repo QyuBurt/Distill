@@ -4,17 +4,20 @@ the mode and who is in it, so you can see what is joinable (and whether your gam
 It refreshes while the card is on screen, keeping open rows open and the list where it was scrolled."""
 from __future__ import annotations
 
+from .widgets import symbolize
+
 import threading
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QBrush
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from .. import ldn
 from .. import recomps as rc
+from . import icons
 from .emu_cards import pill_css, section_header
 from .theme import T
-from .widgets import Card, fit_columns, hint
+from .widgets import Card, fit_columns, hint, ToggleCheckBox
 
 LDN_HELP = ("Lobbies on Ryujinx's LDN server right now. Click one to see who is in it. To join, start the same game at the same version with "
             "Multiplayer set to \"Ryujinx Ldn\" in Ryujinx's settings, then use the game's local play menu. Private lobbies show a count only.")
@@ -37,13 +40,25 @@ class LdnMixin:
         card = Card()
         card.lay.setContentsMargins(20, 16, 20, 16)
         card.lay.setSpacing(10)
-        head = section_header("Local wireless", "gamepad")
+        head = section_header("Public lobbies", "gamepad")
         self.emd_ldn_count = QLabel()
         T.bind_css(self.emd_ldn_count, lambda: pill_css(T.fg3))
         head.addWidget(self.emd_ldn_count)
+        # The list is long and only some people want it, so it is folded away until asked for; the count and the totals line above it stay.
+        self.emd_ldn_toggle = QPushButton()
+        self.emd_ldn_toggle.setCheckable(True)
+        self.emd_ldn_toggle.setFlat(True)
+        self.emd_ldn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.emd_ldn_toggle.setIconSize(QSize(icons.CHEVRON_PX, icons.CHEVRON_PX))
+        self.emd_ldn_toggle.toggled.connect(self._ldn_show_list)
+        head.addWidget(self.emd_ldn_toggle)
         card.add(head)
         self.emd_ldn_totals = hint("")
         card.add(self.emd_ldn_totals)
+        self.emd_ldn_body = QWidget()
+        body = QVBoxLayout(self.emd_ldn_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(10)
 
         row = QHBoxLayout()
         self.emd_ldn_search = QLineEdit()
@@ -51,10 +66,10 @@ class LdnMixin:
         self.emd_ldn_search.setClearButtonEnabled(True)
         self.emd_ldn_search.textChanged.connect(lambda _t: self._ldn_fill())
         row.addWidget(self.emd_ldn_search, 1)
-        self.emd_ldn_joinable = QCheckBox("Joinable only")
+        self.emd_ldn_joinable = ToggleCheckBox("Joinable only", leading=True)
         self.emd_ldn_joinable.toggled.connect(lambda _c: self._ldn_fill())
         row.addWidget(self.emd_ldn_joinable)
-        card.add(row)
+        body.addLayout(row)
 
         self.emd_ldn_tree = QTreeWidget()
         self.emd_ldn_tree.setHeaderLabels(COLUMNS)
@@ -69,24 +84,34 @@ class LdnMixin:
         self.emd_ldn_tree.itemExpanded.connect(self._ldn_toggled)
         self.emd_ldn_tree.itemCollapsed.connect(self._ldn_toggled)
         self.emd_ldn_tree.currentItemChanged.connect(lambda cur, _prev: self._ldn_describe(cur))
-        card.add(self.emd_ldn_tree)
+        body.addWidget(self.emd_ldn_tree)
         self.emd_ldn_info = hint(LDN_HELP)
-        card.add(self.emd_ldn_info)
+        body.addWidget(self.emd_ldn_info)
         self.emd_ldn_msg = hint("", live=True)
-        card.add(self.emd_ldn_msg)
+        body.addWidget(self.emd_ldn_msg)
 
         buttons = QHBoxLayout()
-        self.emd_ldn_refresh = QPushButton("Refresh")
+        self.emd_ldn_refresh = symbolize(QPushButton("Refresh"), "refresh", "Refresh", width=44)
         self.emd_ldn_refresh.clicked.connect(lambda: self._ldn_load())
         buttons.addWidget(self.emd_ldn_refresh)
         buttons.addStretch(1)
-        card.add(buttons)
+        body.addLayout(buttons)
+        self.emd_ldn_body.setVisible(False)
+        card.add(self.emd_ldn_body)
+        self._ldn_show_list(False)
 
         self._ldn_timer = QTimer(self)
         self._ldn_timer.setInterval(ldn.REFRESH_SECONDS * 1000)
         self._ldn_timer.timeout.connect(self._ldn_tick)
         card.setVisible(False)
         return card
+
+    def _ldn_show_list(self, on: bool) -> None:
+        self.emd_ldn_body.setVisible(on)
+        self.emd_ldn_toggle.setText("Hide lobbies" if on else "Browse lobbies")
+        self.emd_ldn_toggle.setIcon(icons.icon("chevron-down" if on else "chevron-right", T.fg3, icons.CHEVRON_PX))
+        if on:
+            self._ldn_fill()
 
     # ---- keeping the card in step with the page ---------------------------------------------------------------
     def _ldn_sync(self) -> None:
@@ -95,6 +120,7 @@ class LdnMixin:
         inst = self.em_store.installed(self._em_current) if e else None
         show = bool(e and e.id == ldn.EMULATOR_ID and not e.parent and inst is not None and inst.exe_path().exists())
         self.emd_ldn_card.setVisible(show)
+        self._party_sync(show)
         if not show:
             self._ldn_timer.stop()
             self._ldn_shown = False

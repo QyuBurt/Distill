@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .constants import APP_DIR, APP_NAME, SUBPROCESS_FLAGS, TOOLS_DIR_NAME
+from .constants import APP_NAME, SUBPROCESS_FLAGS, TOOLS_DIR_NAME
+from . import layout
+from .layout import TOOLS_DIR
 from .github_auth import github_headers
 from .system import _py7zr, find_7zip, portable_path, resolve_dolphintool
 
@@ -61,21 +63,11 @@ class ToolManager:
 
     @classmethod
     def _pick_root(cls) -> Path:
-        """./tools/<tool> beside the app, or under %LOCALAPPDATA% when the app folder isn't writable."""
-        bases = [APP_DIR]
-        if local := os.environ.get("LOCALAPPDATA"):
-            bases.append(Path(local) / APP_NAME)
-        for base in bases:
-            target = base / TOOLS_DIR_NAME / cls.SUBDIR
-            try:
-                target.mkdir(parents=True, exist_ok=True)
-                probe = target / ".write_test"
-                probe.write_text("x")
-                probe.unlink()
-                return target
-            except OSError:
-                continue
-        return Path(tempfile.gettempdir()) / f"{APP_NAME.lower()}_{cls.SUBDIR}"
+        """./data/tools/<tool> beside the app. A folder that already has the tool is used whatever happens, so it is never downloaded
+        again because data/ was busy for a moment (a virus scanner on the first start after an update). Only a source checkout falls
+        back to %LOCALAPPDATA%, for a tool it doesn't have yet; the packaged builds are portable (see layout.home)."""
+        return layout.home(TOOLS_DIR / cls.SUBDIR, [b / cls.SUBDIR for b in layout.fallback_bases(TOOLS_DIR_NAME)], layout.has_files,
+                           f"{APP_NAME.lower()}_{cls.SUBDIR}")
 
     def _label(self, tag: str) -> str:
         return tag
@@ -314,7 +306,7 @@ class DolphinToolManager(ToolManager):
 
     The download page lists no checksums, so this copy is protected by HTTPS plus a test run of the
     tool before it is used. Dolphin's 7z is extracted in full so DolphinTool keeps any files beside it.
-    A DolphinTool the user dropped into ./tools/dolphintool by hand is used as is (see _local_copy).
+    A DolphinTool the user dropped into ./data/tools/dolphintool by hand is used as is (see _local_copy).
     """
 
     KEY, NAME, SOURCE = "dolphin", "DolphinTool", "Dolphin"
@@ -322,7 +314,7 @@ class DolphinToolManager(ToolManager):
     PAGE_URL = "https://dolphin-emu.org/download/?nocr=true"
 
     def _local_copy(self) -> Path | None:
-        """DolphinTool dropped into ./tools/dolphintool by hand: directly in it, or inside an unzipped Dolphin
+        """DolphinTool dropped into ./data/tools/dolphintool by hand: directly in it, or inside an unzipped Dolphin
         folder (up to two levels down). Folders the updater manages (release tags, dl_* temp) are skipped,
         so a copy the user placed always wins over an auto-downloaded one."""
         def unmanaged(d: Path) -> bool:
@@ -374,7 +366,7 @@ class MaxCsoManager(ToolManager):
     """maxcso (PSP ISO -> CSO) from the newest release of its GitHub project (Windows only).
 
     The Windows package ships maxcso.exe (64-bit) beside maxcso32.exe; the 64-bit one is used. A maxcso
-    dropped into ./tools/maxcso by hand is used as is (see _local_copy).
+    dropped into ./data/tools/maxcso by hand is used as is (see _local_copy).
     """
 
     KEY, NAME, SOURCE = "maxcso", "maxcso", "maxcso"
@@ -438,7 +430,7 @@ class PkgExtractorManager(ToolManager):
 
     That repository also publishes emulator builds, so the release list is searched for the newest tag that
     starts with PKG_EXTRACTOR_ instead of trusting /releases/latest. The release holds the extractor, an
-    AppImage and install scripts: only the Windows program is taken. A copy dropped into ./tools/pkg-extractor
+    AppImage and install scripts: only the Windows program is taken. A copy dropped into ./data/tools/pkg-extractor
     by hand is used as is. The tool is never started just to test it.
     """
 
@@ -525,7 +517,7 @@ class PkgExtractorManager(ToolManager):
 class PkgToAnyPs5Manager(ToolManager):
     """pkg-to-anyps5 (extracts PS5 debug packages into the layout the AnyPS5 relinker expects) from the newest
     release of its GitHub project (Windows x86-64 only). Its own advice is to build it yourself, so this looks, in
-    order, for: a copy in ./tools/pkg-to-anyps5, one installed by cargo (~/.cargo/bin) and one on PATH, and only then
+    order, for: a copy in ./data/tools/pkg-to-anyps5, one installed by cargo (~/.cargo/bin) and one on PATH, and only then
     downloads the release. The download is checked against GitHub's digest for the file, or failing that against
     the release's SHA256SUMS.txt, and the binary is test-run (--version) before it is used."""
 
@@ -624,7 +616,7 @@ class PkgToAnyPs5Manager(ToolManager):
 
 class ZArchiveManager(ToolManager):
     """ZArchive (zarchive.exe, packs a folder into a .zar and unpacks one) from the newest release of Exzap's
-    GitHub project (Windows only). A copy in ./tools/zarchive (or on PATH) is used as is. The release's file
+    GitHub project (Windows only). A copy in ./data/tools/zarchive (or on PATH) is used as is. The release's file
     names are not assumed: a package or program for Windows is taken, or the one program there is."""
 
     KEY, NAME, SOURCE = "zarchive", "ZArchive", "Exzap/ZArchive"
@@ -700,7 +692,7 @@ class ZArchiveManager(ToolManager):
 class Ps3QddManager(ToolManager):
     """PS3Dec (PS3Dec.exe, the PS3 disc decryptor inside ElektroStudios' PS3 Quick Disc Decryptor) from the newest
     release of that GitHub project (Windows only). The package is kept whole, so its Keys folder of Redump .dkey
-    files is there for the PS3 tab. A PS3Dec.exe you put in ./tools/ps3qdd (or an unpacked PS3QDD folder there) is
+    files is there for the PS3 tab. A PS3Dec.exe you put in ./data/tools/ps3qdd (or an unpacked PS3QDD folder there) is
     used as is. The release's file names are not assumed: the package with keys is taken if there is one."""
 
     KEY, NAME, SOURCE = "ps3qdd", "PS3QDD", "ElektroStudios/PS3-Quick-Disc-Decryptor"
@@ -766,7 +758,7 @@ class Ps3QddManager(ToolManager):
 
 class XdvdfsManager(ToolManager):
     """xdvdfs (xdvdfs.exe, packs and checksums Xbox ISOs) from the newest release of antangelo's GitHub project
-    (Windows only). A copy in ./tools/xdvdfs (or on PATH) is used as is. The release's file names are not assumed:
+    (Windows only). A copy in ./data/tools/xdvdfs (or on PATH) is used as is. The release's file names are not assumed:
     the Windows package is the one with "windows" in its name, else the one program there is."""
 
     KEY, NAME, SOURCE = "xdvdfs", "xdvdfs", "antangelo/xdvdfs"
@@ -841,8 +833,8 @@ class XdvdfsManager(ToolManager):
 
 class AnyPS5Manager(ToolManager):
     """AnyPS5's relinker (relinker.exe) and its system libraries (libs/*.prx) from the newest GitHub release that
-    has both for Windows. They are taken from the SAME release, as AnyPS5 requires, into ./tools/anyps5/<tag>/.
-    A relinker.exe you put in ./tools/anyps5 yourself (e.g. built from source) is used as is; its libraries are found
+    has both for Windows. They are taken from the SAME release, as AnyPS5 requires, into ./data/tools/anyps5/<tag>/.
+    A relinker.exe you put in ./data/tools/anyps5 yourself (e.g. built from source) is used as is; its libraries are found
     beside it or in the source build's build/core/libs/libs."""
 
     KEY, NAME, SOURCE = "relinker", "AnyPS5 relinker", "boykopovar/AnyPS5"
@@ -934,7 +926,7 @@ class AnyPS5Manager(ToolManager):
 
 
 class FlatToolManager(ToolManager):
-    """A tool kept loose in its folder (./tools/ytdlp/yt-dlp.exe) rather than in a folder per release, so other
+    """A tool kept loose in its folder (./data/tools/ytdlp/yt-dlp.exe) rather than in a folder per release, so other
     tools can sit beside it: yt-dlp finds an ffmpeg next to itself with no extra settings. The installed release
     is remembered in <key>_version.txt. Subclasses fill FILES (what ends up in the folder) in _unpack."""
 
@@ -1011,7 +1003,7 @@ class FlatToolManager(ToolManager):
 
 class YtdlpManager(FlatToolManager):
     """yt-dlp, from the newest official release (its own single-file build for this platform). Lives in
-    ./tools/ytdlp beside ffmpeg."""
+    ./data/tools/ytdlp beside ffmpeg."""
 
     KEY, NAME, SOURCE = "ytdlp", "yt-dlp", "yt-dlp"
     SUBDIR, TAG_RE = "ytdlp", r"\d{4}\.\d{2}\.\d{2}(?:\.\d+)?"
@@ -1050,7 +1042,7 @@ class YtdlpManager(FlatToolManager):
 
 class FfmpegManager(FlatToolManager):
     """ffmpeg and ffprobe (Windows builds from BtbN's FFmpeg-Builds, the build yt-dlp itself recommends), put in
-    ./tools/ytdlp beside yt-dlp. The download is a rolling "latest" build, so its upload date is the version."""
+    ./data/tools/ytdlp beside yt-dlp. The download is a rolling "latest" build, so its upload date is the version."""
 
     KEY, NAME, SOURCE = "ffmpeg", "ffmpeg", "BtbN"
     SUBDIR, TAG_RE, EXE_NAME = "ytdlp", r"\d{8}", "ffmpeg.exe"
@@ -1127,7 +1119,7 @@ class NscbManager(_OwnCopyMixin, ToolManager):
     """nscb_rust (the Rust port of NSC_BUILDER's core: compress / decompress / merge / convert Switch files) from the
     newest release of cxfcxf/nscb_rust. Its releases hold one program per system (nscb_rust.exe, nscb_rust-linux-amd64,
     nscb_rust-macos-arm64). The download is checked against GitHub's digest when it has one, and the program is test-run
-    (--help) before it is used. A copy in ./tools/nscb-rust (or an `nscb_rust` on PATH) is used as is."""
+    (--help) before it is used. A copy in ./data/tools/nscb-rust (or an `nscb_rust` on PATH) is used as is."""
 
     KEY, NAME, SOURCE = "nscb", "nscb_rust", "cxfcxf/nscb_rust"
     SUBDIR, TAG_RE = "nscb-rust", r"v?\d+(?:\.\d+)*"
@@ -1186,7 +1178,7 @@ class NscbManager(_OwnCopyMixin, ToolManager):
 class HactoolnetManager(_OwnCopyMixin, ToolManager):
     """hactoolnet (LibHac's command-line tool: opens NSP / XCI / NCA files and extracts their ExeFS and RomFS with your
     keys) from the newest release of Thealexbarney/LibHac. It is a .NET program, so the .NET runtime must be installed.
-    The package is kept whole, DLLs and all. A copy in ./tools/hactoolnet (or on PATH) is used as is."""
+    The package is kept whole, DLLs and all. A copy in ./data/tools/hactoolnet (or on PATH) is used as is."""
 
     KEY, NAME, SOURCE = "hactoolnet", "hactoolnet", "Thealexbarney/LibHac"
     SUBDIR, TAG_RE = "hactoolnet", r"v?\d+(?:\.\d+)+"
@@ -1280,7 +1272,7 @@ class NupManager(_OwnCopyMixin, ToolManager):
     commit of a55uka/nup. The project is a few days old, publishes no releases and is plain Python, so what is fetched
     is the source of one exact commit (its first 7 characters are the version shown), with a small launcher beside it.
     Running it needs Python; a module it asks for that isn't installed (a zstd binding, say) is installed into this
-    tool's own folder with pip, nowhere else. A `nup` on PATH, or a nup.py launcher in ./tools/nup, is used as is."""
+    tool's own folder with pip, nowhere else. A `nup` on PATH, or a nup.py launcher in ./data/tools/nup, is used as is."""
 
     KEY, NAME, SOURCE = "nup", "nup", "a55uka/nup"
     SUBDIR, TAG_RE, EXE_NAME = "nup", r"[0-9a-f]{7}", "nup.py"

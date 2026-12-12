@@ -10,12 +10,12 @@ whole library. Click a game to highlight it, then OK. Nothing is changed until O
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
 from .. import recompmatch
 from .frameless import FramelessDialog, hairline
 from .theme import T
-from .widgets import cancel_button, accent_button, hint
+from .widgets import cancel_button, accent_button, hint, ToggleCheckBox
 
 BROWSE_MAX = 200  # a library of thousands of games is never put in a list all at once: the first of them, then "type to search"
 ID_ROLE, KIND_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
@@ -55,7 +55,7 @@ class MatchGameDialog(FramelessDialog):
         self.search.setPlaceholderText("Search your library by name")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _t: self._later.start())
-        self.everywhere = QCheckBox("All consoles")
+        self.everywhere = ToggleCheckBox("All consoles", leading=True)
         self.everywhere.setToolTip(f"Also show games filed under a console other than {recomp.system}.")
         self.everywhere.toggled.connect(lambda _on: self._fill())
         row.addWidget(self.search, 1)

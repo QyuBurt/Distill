@@ -28,7 +28,8 @@ from .. import organize as org
 from .. import soundtrack_tags as tags
 from .. import soundtracks as st
 import re
-from .. import autoplay, homefeed, musicbrainz, ytartists, ytmusic
+from .. import autoplay, homefeed, libraryview, musicbrainz, ytartists, ytimport, ytmusic
+from ..layout import MUSIC_DIR
 from .perf import debounce_text
 from ..covercache import CoverCache
 from ..downloads import DownloadRunner, http_open, LinkError, RemoteFile
@@ -44,7 +45,8 @@ from .state import LABEL_W
 from .theme import T
 from . import flight, icons, motion, msgbox, scratchmath
 from .discord_mixin import DiscordMixin
-from .widgets import accent_button, AnimCheckBox, Card, centered, hint, PathRow, SegmentedStrip, StageSwitch, SwitchToggle, symbolize
+from .widgets import accent_button, centered, hint, PathRow, SegmentedStrip, StageSwitch, SwitchToggle, symbolize
+from .settings_rows import QuietStatus, SettingRow, SettingsSection, UsageMeter, gap, icon_button, info_mark, lead, set_symbol
 
 ART_CACHE_MAX = 64  # covers kept in memory
 ART_MAX_BYTES = st.COVER_MAX_BYTES
@@ -199,77 +201,49 @@ class SoundtrackMixin(DiscordMixin):
             if (chip := source_chip(provider)) is not None:  # (YouTube had no chip: adding None to a layout was the boot error)
                 bar.addWidget(chip)
 
-        opts = Card("Saving")
-        self.st_options = opts
         self.st_dest = PathRow("Save to", label_width=LABEL_W)
+        self.st_dest.label.setVisible(False)  # the row around it names it
         self.st_dest.edit.setAcceptDrops(False)
+        self.st_dest.edit.setPlaceholderText(self.dl_dest.edit.placeholderText())  # what an empty box means
         self.st_dest.setText(self.dl_dest.text())
         self._sync_group([self.dl_dest.edit, self.st_dest.edit], "text", "setText", "textChanged")  # one setting
-        opts.add(self.st_dest)
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(8)
         self.st_mode = SwitchToggle()  # off = Standard, on = RomM
         self.st_mode.setToolTip(
             "Off:  <Save to>/Soundtracks/<Album>/01 - Title.flac\n\n"
             "RomM:  <Games directory>/<platform>/<Game>/soundtrack/01 - Title.flac\n"
             "The game is found by the name you searched for (right-click an album > Match to game... to pick it).")
-        self.st_mode_off, self.st_mode_on = QLabel("Off"), QLabel("RomM")
-        for lab in (self.st_mode_off, self.st_mode_on):
-            lab.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.st_mode_off.mousePressEvent = lambda _e: self.st_mode.setChecked(False)
-        self.st_mode_on.mousePressEvent = lambda _e: self.st_mode.setChecked(True)
-        label = QLabel("RomM support")
-        label.setFixedWidth(LABEL_W)
-        for w in (label, self.st_mode_off, self.st_mode, self.st_mode_on):
-            mode_row.addWidget(w)
-        self.st_folder_btn = QPushButton("Games directory...")
+        self.st_folder_btn = icon_button("folder", "Choose the games directory...", label="Games directory")
         self.st_folder_btn.clicked.connect(self._st_pick_folder)
-        mode_row.addSpacing(10)
-        mode_row.addWidget(self.st_folder_btn)
-        mode_row.addStretch(1)
-        opts.add(mode_row)
-        self.st_mode_hint = hint("")
-        opts.add(self.st_mode_hint)
-        self.st_quality = StageSwitch()
+        self.st_mode_hint = hint("")  # where tracks go right now (_st_mode_changed words it)
+        self.st_quality = StageSwitch()  # two choices: drawn as a segmented pill
         self.st_quality.addItem("Best (FLAC first)", "best")
         self.st_quality.addItem("MP3 only", "mp3")
         self.st_quality.setToolTip("Best uses FLAC when the album has it and MP3 otherwise; MP3 only skips FLAC.")
-        qrow = QHBoxLayout()
-        qrow.addStretch(1)
-        qrow.addWidget(self.st_quality)
-        qrow.addStretch(1)
-        opts.add(qrow)
-        self.st_tag = AnimCheckBox("Tag the files and save a cover.jpg beside them")
+        self.st_tag = SwitchToggle()
         self.st_tag.setToolTip("Fills in missing title, album, artist, track and disc numbers and the cover. Existing "
                                "tags are never overwritten.\n"
                                + ("" if tags.available() else "Needs the 'mutagen' package: only cover.jpg is saved without it."))
-        opts.add(self.st_tag)
         self._dc_setup()
-        tools = QHBoxLayout()
-        self.st_undo_btn = QPushButton("Undo last save")
+        self.st_undo_btn = icon_button("undo", "Undo last save")
         self.st_undo_btn.clicked.connect(lambda _c=False: self._st_undo_save())
-        symbolize(self.st_undo_btn, "undo", "Undo last save")
-        self.st_log_btn = QPushButton("Open move log")
+        self.st_log_btn = icon_button("file", "Open move log")
         self.st_log_btn.clicked.connect(lambda _c=False: self._st_open_log())
-        self.st_cache_btn = QPushButton("Forget remembered searches")
-        self.st_cache_btn.clicked.connect(lambda _c=False: (st.clear_search_cache(),
-                                                            self._toast("Remembered searches cleared.", "ok", 4000)))
-        self.st_hist_btn = QPushButton("Clear play history")
-        self.st_hist_btn.clicked.connect(self._st_clear_history)
-        for b in (self.st_undo_btn, self.st_log_btn, self.st_cache_btn, self.st_hist_btn):
-            tools.addWidget(b)
-        tools.addStretch(1)
-        opts.add(tools)
+        saving = self.st_options = SettingsSection("Saving", "download", tools=(self.st_undo_btn, self.st_log_btn))
+        saving.add(SettingRow("Save to", below=self.st_dest))
+        saving.add(SettingRow("RomM support", text_label=self.st_mode_hint, controls=(self.st_folder_btn, self.st_mode)))
+        saving.add(SettingRow("Audio quality", "Best uses FLAC when an album has it, and MP3 when it does not.", controls=(self.st_quality,)))
+        saving.add(SettingRow("Tag files", "Fills in missing titles, artists and track numbers, and saves cover.jpg beside the tracks.",
+                              controls=(self.st_tag,)))
         settings = QWidget()
         sl = QVBoxLayout(settings)
-        sl.setContentsMargins(0, 12, 0, 0)
-        sl.setSpacing(12)
-        sl.addWidget(opts)
-        sl.addWidget(self._build_budget_card())
-        sl.addWidget(self._build_source_card())
-        sl.addWidget(self._build_backup_card())
+        sl.setContentsMargins(0, 12, 0, 16)
+        sl.setSpacing(26)
+        sl.addWidget(saving)
+        sl.addWidget(self._build_sources_section())
+        sl.addWidget(self._build_storage_section())
+        sl.addWidget(self._build_library_section())
         sl.addStretch(1)
-        settings_scroll = QScrollArea()  # three cards no longer fit a short window
+        settings_scroll = QScrollArea()  # the sections no longer fit a short window
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
         settings_scroll.setWidget(centered(settings))  # (a column of a respectable width in the middle, not stretched across a full-screen window)
@@ -484,7 +458,7 @@ class SoundtrackMixin(DiscordMixin):
         menu = QMenu(self)
         play = menu.addAction("Play")
         play.setEnabled(AUDIO_OK)
-        play.triggered.connect(lambda: self._st_open_album(album, play=True))
+        play.triggered.connect(lambda: self._rs_play_album(album))
         menu.addAction("Open").triggered.connect(lambda: self._st_open_album(album))
         if AUDIO_OK:
             menu.addAction("Play next").triggered.connect(lambda: self._rs_enqueue(album, True))
@@ -538,6 +512,8 @@ class SoundtrackMixin(DiscordMixin):
         elif name == "Settings":
             self._media_refresh_budgets()
             self._khi_refresh_status()
+        if (controls := getattr(self, "st_save_controls", None)) is not None:
+            controls.setVisible(name != "Settings")  # Select all / Save selected mean nothing among the settings
 
     def _st_toggle_library(self, r: SoundRow) -> None:
         store = self.media_store
@@ -1028,7 +1004,7 @@ class SoundtrackMixin(DiscordMixin):
         self.pl_pick.blockSignals(True)
         self.pl_pick.clear()
         self.pl_pick.addItem(f"\u2665 Favourites ({len(self.media_store.favourites())})", FAVOURITES)
-        for pid, name, n in self.media_store.playlists():
+        for pid, name, n in sorted(self.media_store.playlists(), key=lambda p: libraryview.sort_key(p[1])):  # Favourites first, then A to Z
             self.pl_pick.addItem(f"{name} ({n})", pid)
         at = self.pl_pick.findData(chosen)
         self.pl_pick.setCurrentIndex(max(at, 0))
@@ -1213,8 +1189,8 @@ class SoundtrackMixin(DiscordMixin):
         self.br_value.setMaxVisibleItems(18)
         self.br_page_label = QLabel("")
         T.bind_css(self.br_page_label, lambda: f"color: {T.fg3.name()};")
-        self.br_prev = QPushButton("Previous page")
-        self.br_next = QPushButton("Next page")
+        self.br_prev = symbolize(QPushButton("Previous page"), "chevron-left", "Previous page", width=44)
+        self.br_next = symbolize(QPushButton("Next page"), "chevron-right", "Next page", width=44)
         for b in (self.br_prev, self.br_next):
             b.setEnabled(False)
         self.br_prev.clicked.connect(lambda: self._br_load(self._br_page - 1))
@@ -1343,9 +1319,9 @@ class SoundtrackMixin(DiscordMixin):
             self._br_tiles = []
         albums = self._br_albums[self._br_shown:self._br_shown + BROWSE_TILES]
         for album in albums:
-            tile = AlbumTile(album.title, album.detail, "", album.art, AUDIO_OK)
+            tile = AlbumTile(album.title, album.detail, "", album.art, AUDIO_OK, artist=homefeed.artist_of(album))
             tile.opened.connect(lambda a=album: self._st_open_album(a))
-            tile.played.connect(lambda a=album: self._st_open_album(a, play=True))
+            tile.played.connect(lambda a=album: self._rs_play_album(a))
             tile.moreClicked.connect(lambda w, a=album: self._lib_menu(w, a, []))
             self.br_grid.add_tile(tile, flow=False)
             self._br_tiles.append((album.art, tile))
@@ -1360,36 +1336,23 @@ class SoundtrackMixin(DiscordMixin):
             self.br_more.setText(f"Show more ({len(self._br_albums) - self._br_shown} left on this page)")
 
     # ---- the sources card: credit, and whether KHInsider is reachable -----------------------------
-    def _build_source_card(self) -> Card:
-        card = Card("Sources")
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        row.addWidget(source_chip("khinsider"))
-        self.khi_status = QLabel("")
-        self.khi_status.setWordWrap(True)
-        T.bind_css(self.khi_status, lambda: f"color: {T.fg2.name()};")
-        row.addWidget(self.khi_status, 1)
-        card.add(row)
-        buttons = QHBoxLayout()
-        self.khi_check_btn = QPushButton("Check now")
-        self.khi_check_btn.setToolTip("Ask KHInsider for one page to see whether it answers")
+    def _build_sources_section(self) -> SettingsSection:
+        section = SettingsSection("Sources", "link", "Where albums, covers and tracks come from.")
+        yt = source_chip("ytmusic") or QLabel("YouTube Music")
+        section.add(SettingRow(lead=lead(yt), text="Searched for albums, artists and songs."))
+        self.khi_status = hint("")
+        self.khi_check_btn = icon_button("refresh", "Ask KHInsider for one page to see whether it answers", label="Check KHInsider now")
         self.khi_check_btn.clicked.connect(self._khi_check)
-        clear = QPushButton("Clear Home and Browse lists")
-        clear.setToolTip("Forget the lists kept for a few hours, so they are fetched again")
+        clear = icon_button("eraser", "Forget the lists kept for a few hours, so Home and Browse are fetched again",
+                            label="Clear Home and Browse lists")
         clear.clicked.connect(self._media_clear_lists)
-        buttons.addWidget(self.khi_check_btn)
-        buttons.addWidget(clear)
-        buttons.addStretch(1)
-        card.add(buttons)
-        card.add(hint("Albums, covers and tracks credited to KHInsider come from its Video Game Music database. Distill asks "
-                      "for about one page a second and keeps what it fetches for hours, to be kind to a volunteer-run site."))
-        arch = QHBoxLayout()
-        arch.setSpacing(10)
-        arch.addWidget(source_chip("archive.org"))
-        arch.addWidget(QLabel("Needs nothing extra. It is searched too, and takes over when KHInsider cannot."), 1)
-        card.add(arch)
+        about = info_mark("Albums, covers and tracks credited to KHInsider come from its Video Game Music database. Distill asks "
+                          "for about one page a second and keeps what it fetches for hours, to be kind to a volunteer-run site.")
+        section.add(SettingRow(lead=lead(source_chip("khinsider")), text_label=self.khi_status, controls=(about, self.khi_check_btn, clear)))
+        section.add(SettingRow(lead=lead(source_chip("archive.org")),
+                               text="Needs nothing extra. It is searched too, and takes over when KHInsider cannot."))
         self._khi_refresh_status()
-        return card
+        return section
 
     def _khi_status_text(self) -> str:
         if not st.curl_cffi_available():
@@ -1432,20 +1395,103 @@ class SoundtrackMixin(DiscordMixin):
         self._ex_load(force=True)
 
     # ---- backup and restore ---------------------------------------------------------------------
-    def _build_backup_card(self) -> Card:
-        card = Card("Backup")
-        card.add(hint("The library, favourites, playlists, play history and the album chosen for each game, in one file. "
-                      "Restoring adds to what is here and never removes anything."))
-        buttons = QHBoxLayout()
-        back = QPushButton("Back up library...")
+    def _build_library_section(self) -> SettingsSection:
+        section = SettingsSection("Your library", "music")
+        back = icon_button("save", "Back up library...", label="Back up library")
         back.clicked.connect(self._media_backup)
-        restore = QPushButton("Restore from backup...")
+        restore = icon_button("folder-open", "Restore from a backup...", label="Restore from backup")
         restore.clicked.connect(self._media_restore)
-        buttons.addWidget(back)
-        buttons.addWidget(restore)
-        buttons.addStretch(1)
-        card.add(buttons)
-        return card
+        self.yti_btn = icon_button("download", "Import from YouTube Music...")  # becomes a Stop button while an import runs
+        self.yti_btn.clicked.connect(self._yti_start)
+        self.yti_status = QuietStatus("")
+        section.add(SettingRow("Back up", "Your library, favourites, playlists, play history and the album chosen for each game, in one file.",
+                               controls=(back,)))
+        section.add(SettingRow("Restore", "Adds a backup to what is here. Nothing is ever removed.", controls=(restore,)))
+        section.add(SettingRow("Import from YouTube Music",
+                               "Adds the albums in the 'music library songs' CSV from your Google Takeout export and follows its artists. "
+                               "It runs in the background, and running it again only adds what is missing.",
+                               controls=(self.yti_btn,), below=self.yti_status))
+        self._yti_token, self._yti_stop = 0, None
+        self._yti_prog, self._yti_bar_at = ytimport.ImportProgress(), 0.0  # what the bar along the bottom of the window shows
+        return section
+
+    # ---- importing a YouTube Music library export ------------------------------------------------------
+    def _yti_start(self) -> None:
+        if self._yti_stop is not None:  # the button reads "Stop import" while one runs
+            self._yti_stop.set()
+            self.yti_btn.setEnabled(False)
+            self.yti_status.setText("Stopping...")
+            return
+        path, _filter = QFileDialog.getOpenFileName(self, "Choose your YouTube Music export", str(Path.home()), "YouTube Music export (*.csv)")
+        if not path:
+            return
+        try:
+            plan = ytimport.build_plan(ytimport.read_songs(path))
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            self._toast(f"Couldn't read that file: {exc}", "bad", 8000)
+            return
+        if not plan.albums and not plan.artists:
+            self._toast("There are no albums or artists in that file.", "info", 6000)
+            return
+        self._yti_token += 1
+        self._yti_stop = threading.Event()
+        self._yti_prog = ytimport.ImportProgress()
+        self._yti_prog.update(0, len(plan.albums) + len(plan.artists), "")
+        self._runbar_sync()  # the bar along the bottom comes up, on whatever page is showing
+        set_symbol(self.yti_btn, "stop", "Stop the import", danger=True)
+        self.yti_status.setText(f"Found {plural(plan.songs, 'song')}: {plural(len(plan.albums), 'album')} and "
+                                f"{plural(len(plan.artists), 'artist')}. Starting...")
+        threading.Thread(target=self._yti_worker, args=(self._yti_token, plan, self._yti_stop), daemon=True).start()
+
+    def _yti_worker(self, token: int, plan, stop) -> None:  # worker thread
+        q = self.ui_q
+        try:
+            report = ytimport.run_import(plan, self.media_store, ytartists.ArtistProvider(),
+                                         progress=lambda done, total, text: q.put(("ar_import", token, ("progress", done, total, text), "")),
+                                         should_stop=stop.is_set)
+            q.put(("ar_import", token, ("done", report), ""))
+        except Exception as exc:
+            q.put(("ar_import", token, ("done", None), f"{type(exc).__name__}: {exc}"))
+
+    def _yti_on_event(self, result, error: str) -> None:
+        if result[0] == "progress":
+            _kind, done, total, text = result
+            self.yti_status.setText(f"{done} of {total}: {text}")
+            self._yti_prog.update(done, total, text)
+            if (now := time.monotonic()) - self._yti_bar_at >= 0.25:  # a few times a second is plenty
+                self._yti_bar_at = now
+                self._runbar_sync()
+            return
+        report = result[1]
+        self._yti_stop = None
+        self._runbar_sync()  # the bar goes away
+        set_symbol(self.yti_btn, "download", "Import from YouTube Music...")
+        self.yti_btn.setEnabled(True)
+        if report is None:
+            self.yti_status.setText(f"The import failed: {error}")
+            self._toast(f"The import failed: {error}", "bad", 9000)
+            return
+        parts = [f"Added {plural(report.albums_added, 'album')} and {plural(report.artists_added, 'artist')}"]
+        if report.albums_had or report.artists_had:
+            parts.append(f"{plural(report.albums_had, 'album')} and {plural(report.artists_had, 'artist')} were already here")
+        missing = len(report.unmatched_albums) + len(report.unmatched_artists)
+        if missing:
+            listing = MUSIC_DIR / "youtube-import-not-found.csv"
+            try:
+                MUSIC_DIR.mkdir(parents=True, exist_ok=True)
+                ytimport.write_unmatched(listing, report)
+                parts.append(f"{plural(len(report.unmatched_albums), 'album')} and {plural(len(report.unmatched_artists), 'artist')} weren't found (listed in {listing})")
+            except OSError:
+                parts.append(f"{plural(len(report.unmatched_albums), 'album')} and {plural(len(report.unmatched_artists), 'artist')} weren't found")
+        if report.stopped:
+            parts.append("stopped early: run it again to carry on")
+        if report.error:
+            parts.append(report.error)
+        text = ". ".join(parts) + "."
+        self.yti_status.setText(text)
+        self._toast(text, "warn" if report.error else "ok", 12000)
+        self._lib_refresh()
+        self._home_following_refresh()
 
     def _media_backup(self) -> None:
         path, _filter = QFileDialog.getSaveFileName(self, "Back up the library", str(Path.home() / "distill-media-backup.json"),
@@ -1524,73 +1570,59 @@ class SoundtrackMixin(DiscordMixin):
         self._toast(f"Removed {plural(n, 'kept cover')}.", "ok", 4000)
         self._media_refresh_budgets()
 
-    def _build_budget_card(self) -> Card:
-        card = Card("Disk space for streaming")
-        card.add(hint("These are maximums. When one is full the least recently used items are removed first.",
-                      tip="Saved track lists let your library open without a network request. The audio cache keeps "
-                          "tracks you streamed so they replay without the network."))
-        self.snap_spin = QSpinBox()
-        self.snap_spin.setRange(0, 100_000)
-        self.snap_spin.setSingleStep(10)
-        self.snap_spin.setSuffix(" MB")
-        self.snap_spin.setValue(int(self.media_store.snapshot_limit() / MB))
-        self.snap_spin.editingFinished.connect(self._media_set_snapshot_limit)
-        self.snap_use = QLabel("")
-        T.bind_css(self.snap_use, lambda: f"color: {T.fg3.name()};")
-        row = QHBoxLayout()
-        label = QLabel("Saved track lists")
-        label.setFixedWidth(LABEL_W)
-        for w in (label, self.snap_spin, self.snap_use):
-            row.addWidget(w)
-        row.addStretch(1)
-        card.add(row)
-        self.cache_spin = QSpinBox()
-        self.cache_spin.setRange(0, 1_000_000)
-        self.cache_spin.setSingleStep(100)
-        self.cache_spin.setSuffix(" MB")
-        self.cache_spin.setSpecialValueText("Off")
-        self.cache_spin.setValue(int(self.media_store.audio_cache_limit() / MB))
-        self.cache_spin.editingFinished.connect(self._media_set_cache_limit)
-        self.cache_use = QLabel("")
-        T.bind_css(self.cache_use, lambda: f"color: {T.fg3.name()};")
-        clear = QPushButton("Clear cache")
+    @staticmethod
+    def _limit_spin(maximum: int, step: int, value: int, done, off_text: str = "") -> QSpinBox:
+        spin = QSpinBox()
+        spin.setRange(0, maximum)
+        spin.setSingleStep(step)
+        spin.setSuffix(" MB")
+        if off_text:
+            spin.setSpecialValueText(off_text)
+        spin.setValue(value)
+        spin.setFixedWidth(116)
+        spin.editingFinished.connect(done)
+        return spin
+
+    def _build_storage_section(self) -> SettingsSection:
+        section = SettingsSection(
+            "Storage", "archive", "What Resonance keeps on this computer. When a limit is reached, the least recently used items go first.",
+            note_tip="Saved track lists let your library open without a network request. The audio cache keeps "
+                     "tracks you streamed so they replay without the network.")
+        self.snap_spin = self._limit_spin(100_000, 10, int(self.media_store.snapshot_limit() / MB), self._media_set_snapshot_limit)
+        self.snap_use, self.snap_meter = hint(""), UsageMeter()
+        section.add(SettingRow("Saved track lists", text_label=self.snap_use, under=self.snap_meter, controls=(self.snap_spin, gap())))
+        self.cache_spin = self._limit_spin(1_000_000, 100, int(self.media_store.audio_cache_limit() / MB), self._media_set_cache_limit, "Off")
+        self.cache_use, self.cache_meter = hint(""), UsageMeter()
+        clear = icon_button("eraser", "Remove every cached track", label="Clear audio cache")
         clear.clicked.connect(self._media_clear_cache)
-        row = QHBoxLayout()
-        label = QLabel("Audio cache")
-        label.setFixedWidth(LABEL_W)
-        for w in (label, self.cache_spin, self.cache_use, clear):
-            row.addWidget(w)
-        row.addStretch(1)
-        card.add(row)
-        self.cover_spin = QSpinBox()
-        self.cover_spin.setRange(0, 10_000)
-        self.cover_spin.setSingleStep(50)
-        self.cover_spin.setSuffix(" MB")
-        self.cover_spin.setSpecialValueText("Off")
-        self.cover_spin.setValue(int(self.media_store.cover_cache_limit() / MB))
-        self.cover_spin.editingFinished.connect(self._media_set_cover_limit)
-        self.cover_use = QLabel("")
-        T.bind_css(self.cover_use, lambda: f"color: {T.fg3.name()};")
-        clear_covers = QPushButton("Clear covers")
+        section.add(SettingRow("Audio cache", text_label=self.cache_use, under=self.cache_meter, controls=(self.cache_spin, clear)))
+        self.cover_spin = self._limit_spin(10_000, 50, int(self.media_store.cover_cache_limit() / MB), self._media_set_cover_limit, "Off")
+        self.cover_use, self.cover_meter = hint(""), UsageMeter()
+        clear_covers = icon_button("eraser", "Remove every kept cover", label="Clear covers")
         clear_covers.clicked.connect(self._media_clear_covers)
-        row = QHBoxLayout()
-        label = QLabel("Covers")
-        label.setFixedWidth(LABEL_W)
-        for w in (label, self.cover_spin, self.cover_use, clear_covers):
-            row.addWidget(w)
-        row.addStretch(1)
-        card.add(row)
+        section.add(SettingRow("Covers", text_label=self.cover_use, under=self.cover_meter, controls=(self.cover_spin, clear_covers)))
+        self.st_cache_btn = icon_button("eraser", "Forget remembered searches")
+        self.st_cache_btn.clicked.connect(lambda _c=False: (st.clear_search_cache(),
+                                                            self._toast("Remembered searches cleared.", "ok", 4000)))
+        section.add(SettingRow("Remembered searches", "Answers kept for a few days, so a repeated search is instant.",
+                               controls=(self.st_cache_btn,)))
+        self.st_hist_btn = icon_button("trash", "Clear play history", danger=True)
+        self.st_hist_btn.clicked.connect(self._st_clear_history)
+        section.add(SettingRow("Play history", "The list of what you have played recently.", controls=(self.st_hist_btn,)))
         self._media_refresh_budgets()
-        return card
+        return section
 
     def _media_refresh_budgets(self) -> None:
         if not hasattr(self, "snap_use"):
             return
         self.snap_use.setText(f"{fmt_size(self.media_store.snapshot_bytes())} used")
+        self.snap_meter.set_usage(self.media_store.snapshot_bytes(), self.media_store.snapshot_limit())
+        self.cache_meter.set_usage(self.media_store.audio_cache_bytes(), self.media_store.audio_cache_limit())
         on = self.media_store.audio_cache_limit() > 0
         self.cache_use.setText(f"{fmt_size(self.media_store.audio_cache_bytes())} used" if on else "not caching")
         if hasattr(self, "cover_use"):
             self.cover_use.setText(f"{fmt_size(self._st_covers.size())} used" if self.media_store.cover_cache_limit() > 0 else "not keeping covers")
+            self.cover_meter.set_usage(self._st_covers.size(), self.media_store.cover_cache_limit())
 
     def _media_set_snapshot_limit(self) -> None:
         dropped = self.media_store.set_snapshot_limit_mb(self.snap_spin.value())
@@ -1771,7 +1803,8 @@ class SoundtrackMixin(DiscordMixin):
         self._st_rows.append(r)
         view.hide()  # the grid shows first; _st_show_detail brings a view up when its tile is clicked
         r.rule.hide()
-        r.tile = AlbumTile(album.title, album.detail, provider_name(album.provider), album.art, AUDIO_OK, can_more=not stream_only)
+        r.tile = AlbumTile(album.title, album.detail, provider_name(album.provider), album.art, AUDIO_OK, can_more=not stream_only,
+                           artist=homefeed.artist_of(album))
         r.tile.opened.connect(lambda rr=r: self._st_show_detail(rr))
         r.tile.played.connect(lambda rr=r: self._st_tile_play(rr))
         r.tile.moreClicked.connect(lambda w, rr=r: self._st_album_menu(rr, w))
@@ -2080,14 +2113,10 @@ class SoundtrackMixin(DiscordMixin):
 
     def _st_mode_changed(self, save: bool = True) -> None:
         romm = self._st_mode() == st.SAVE_ROMM
-        for lab, active in ((self.st_mode_off, not romm), (self.st_mode_on, romm)):
-            font = lab.font()
-            font.setBold(active)
-            lab.setFont(font)
         self.st_dest.setEnabled(not romm)
         self.st_folder_btn.setVisible(romm)
         if romm:
-            where = str(self._st_games_dir) if self._st_games_dir else "not chosen yet - press Games directory..."
+            where = str(self._st_games_dir) if self._st_games_dir else "not chosen yet (use the folder button)"
             self.st_mode_hint.setText(f"RomM: tracks go in a 'soundtrack' folder beside each game. Games directory: {where}")
         else:
             self.st_mode_hint.setText("Off: tracks go in <Save to>/Soundtracks/<Album>/. A blank Save to uses your Downloads folder.")

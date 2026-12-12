@@ -1,4 +1,4 @@
-"""Remembering the window and every page's options between runs (one small JSON file next to the app)."""
+"""Remembering the window and every page's options between runs (one small JSON file in the data folder)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,8 @@ from typing import Callable
 from PySide6.QtCore import QByteArray, QTimer
 from PySide6.QtWidgets import QAbstractButton, QComboBox, QLineEdit, QSpinBox
 
-from ..constants import APP_DIR, APP_VERSION
+from ..constants import APP_VERSION
+from ..layout import CONFIG_DIR
 from ..pagesummary import FOLD_TITLES, LAYOUT, calm_pending
 from ..system import resolve_tool_path
 from .state import TOOLS
@@ -18,7 +19,7 @@ from .theme import T
 from .whatsnew import NOTES, WhatsNewDialog
 from .widgets import Expander, PathRow, StageSwitch
 
-SETTINGS_FILE = APP_DIR / "distill_settings.json"
+SETTINGS_FILE = CONFIG_DIR / "distill_settings.json"
 SAVE_DELAY_MS = 800  # after the last change, so dragging a splitter writes once
 SHOW_WHATS_NEW = True  # tests switch this off
 

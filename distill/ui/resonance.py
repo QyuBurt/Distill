@@ -189,7 +189,20 @@ class ResonanceMixin:
         self._toast(f"Looking up {album.title}...", "info", 2000)
         threading.Thread(target=self._rs_enqueue_worker, args=(album, play_next, self.st_quality.currentData()), daemon=True).start()
 
-    def _rs_enqueue_worker(self, album: st.Album, play_next: bool, prefer: str) -> None:  # worker thread
+    def _rs_play_album(self, album: st.Album) -> None:
+        """The play button on an album's tile: start it where you are, without opening it, so browsing carries on. Pressing it
+        again while that album is the one playing pauses and resumes it, as a song's does."""
+        if album.ident.startswith(ytmusic.SONG):
+            self._rs_play_songs([album], 0)
+            return
+        cur = self.pq.current()
+        if cur is not None and cur.ident == album.ident and self._st_player is not None:
+            self._st_toggle_pause()
+            return
+        self._toast(f"Playing {album.title}...", "info", 2000)
+        threading.Thread(target=self._rs_enqueue_worker, args=(album, "play", self.st_quality.currentData()), daemon=True).start()
+
+    def _rs_enqueue_worker(self, album: st.Album, play_next: bool | str, prefer: str) -> None:  # worker thread
         try:
             files, error = self._st_files(album.title, album, prefer), ""
         except Exception as exc:
@@ -402,7 +415,7 @@ class ResonanceMixin:
             album = top.album
             card = TopCard(album.title, "Album", album.detail, album.art, can_play=AUDIO_OK)
             card.opened.connect(lambda al=album: self._st_open_album(al))
-            card.played.connect(lambda al=album: self._st_open_album(al, play=True))
+            card.played.connect(lambda al=album: self._rs_play_album(al))
             art = album.art
         self._st_want_art(art)
         card.set_cover(self._st_art_cache.get(art))
@@ -485,7 +498,7 @@ class ResonanceMixin:
         self.ap_similar = HomeStrip("Fans also like", can_play=False)
         for key, strip in (("ap_albums", self.ap_albums), ("ap_singles", self.ap_singles)):
             strip.opened.connect(lambda album: self._st_open_album(album))
-            strip.played.connect(lambda album: self._st_open_album(album, play=True))
+            strip.played.connect(lambda album: self._rs_play_album(album))
             strip.moreClicked.connect(lambda w, album: self._lib_menu(w, album, []))
             self._home_strips[key] = strip
             col.addWidget(strip)
@@ -499,6 +512,7 @@ class ResonanceMixin:
         self._art_lock = threading.Lock()
         self._art_running = False
         self._ap_token = 0
+        AlbumTile.artist_opener = self._rs_open_artist_named  # an artist's name under an album, anywhere, opens their page
         self._ap_artist: ytartists.Artist | None = None
         self._ap_page: ytartists.ArtistPage | None = None
         self._ap_return = "Search"
@@ -751,7 +765,7 @@ class ResonanceMixin:
                 strip.opened.connect(lambda album: self._st_open_artist(album))
             else:
                 strip.opened.connect(lambda album: self._st_open_album(album))
-                strip.played.connect(lambda album: self._st_open_album(album, play=True))
+                strip.played.connect(lambda album: self._rs_play_album(album))
                 strip.moreClicked.connect(lambda w, album: self._lib_menu(w, album, []))
             strip.setVisible(False)
             col.addWidget(strip)
@@ -914,7 +928,7 @@ class ResonanceMixin:
         self.ex_mood_strip = HomeStrip("", can_play=AUDIO_OK)
         for strip in (self.ex_genres, self.ex_mood_strip):
             strip.opened.connect(lambda album: self._st_open_album(album))
-            strip.played.connect(lambda album: self._st_open_album(album, play=True))
+            strip.played.connect(lambda album: self._rs_play_album(album))
             strip.moreClicked.connect(lambda w, album: self._lib_menu(w, album, []))
         for key, strip in (("ex_artists", self.ex_artists), ("ex_genres", self.ex_genres),
                            ("ex_mood", self.ex_mood_strip)):  # so a cover that arrives later finds these tiles too
@@ -927,7 +941,7 @@ class ResonanceMixin:
         for key, title in HOME_ROWS:
             strip = HomeStrip(title, can_see_all=True, can_play=AUDIO_OK)
             strip.opened.connect(lambda album: self._st_open_album(album))
-            strip.played.connect(lambda album: self._st_open_album(album, play=True))
+            strip.played.connect(lambda album: self._rs_play_album(album))
             strip.moreClicked.connect(lambda w, album: self._lib_menu(w, album, []))
             strip.seeAll.connect(lambda k=key: self._home_see_all(k))
             col.addWidget(strip)
@@ -1106,9 +1120,15 @@ class ResonanceMixin:
             self._ex_on_mood_playlists(result, error)
         elif kind == "ar_autoplay":
             self._ra_arrived(*result, error)
+        elif kind == "ar_import":
+            if token == self._yti_token:
+                self._yti_on_event(result, error)
         elif kind == "ar_enqueue":
             album, files, play_next = result
-            if files:
+            if files and play_next == "play":  # the play button on a tile: this album replaces the queue and starts
+                self.pq.set(self._rs_items_from_files(album, files), 0)
+                self._st_play_index(self.pq.current_index)
+            elif files:
                 self._rs_enqueue_items(self._rs_items_from_files(album, files), play_next)
             else:
                 self._toast(f"Couldn't list {album.title}" + (f": {error}" if error else "."), "warn", 3500)
@@ -1183,6 +1203,7 @@ class ResonanceMixin:
         self.lib_sort = QComboBox()
         for label, key in LIBRARY_SORTS:
             self.lib_sort.addItem(label, key)
+        self.lib_sort.setCurrentIndex(max(self.lib_sort.findData("title"), 0))  # alphabetical unless the person picks another order
         self.lib_sort.currentIndexChanged.connect(lambda *_: self._lib_refresh())
         self.lib_platform = QComboBox()
         self.lib_platform.addItem("All platforms", "")
@@ -1258,9 +1279,10 @@ class ResonanceMixin:
 
     @staticmethod
     def _filter_css() -> str:
-        return (f"QPushButton {{ padding: 6px 18px; font-weight: 500; }} "
+        # (one weight for both states: the strip is sized for the unlit buttons, and bolder text in a lit one was clipped)
+        return (f"QPushButton {{ padding: 6px 18px; font-weight: 600; }} "
                 f"QPushButton:checked {{ background: {T.select.name()}; color: {T.accent_text.name()}; "
-                f"border: 1px solid {T.accent_text.name()}; font-weight: 700; }}")
+                f"border: 1px solid {T.accent_text.name()}; }}")
 
     def _lib_set_filter(self, key: str) -> None:
         self._lib_filter = key
@@ -1313,12 +1335,12 @@ class ResonanceMixin:
         for item in items:
             e = item.entry
             facts = [x for x in (e.platform, str(e.year) if e.year else "", _plural(e.track_count, "song") if e.track_count else "") if x]
-            tile = AlbumTile(e.title, "  \u00b7  ".join(facts), item.badge, e.art, AUDIO_OK)
-            tile.setToolTip(e.title + (f"\nPlayed {_plural(e.play_count, 'time')}" if e.play_count else ""))
             album = e.album()
+            tile = AlbumTile(e.title, "  \u00b7  ".join(facts), item.badge, e.art, AUDIO_OK, artist=homefeed.artist_of(album))
+            tile.setToolTip(e.title + (f"\nPlayed {_plural(e.play_count, 'time')}" if e.play_count else ""))
             tile.set_meta(item.badge, lit=item.saved)
             tile.opened.connect(lambda a=album: self._st_open_album(a))
-            tile.played.connect(lambda a=album: self._st_open_album(a, play=True))
+            tile.played.connect(lambda a=album: self._rs_play_album(a))
             tile.moreClicked.connect(lambda w, a=album, rs=[x.album() for x in item.remotes]: self._lib_menu(w, a, rs))
             if item.downloadable:
                 key = libraryview.release_key(e)
@@ -1404,10 +1426,9 @@ class ResonanceMixin:
         self._lib_artist_tiles = []
         self.lib_artists_empty.setVisible(not items)
         for item in items:
-            sub = "Following" if item.followed else ""
-            meta = plural(item.albums, "item") + " kept" if item.albums else ""
             art = item.record.art if item.record else ""
-            tile = AlbumTile(item.name, sub, meta, art, can_play=False, can_more=False, round_cover=True)
+            # just the picture and the name under it, centred: being here already says they are followed or kept
+            tile = AlbumTile(item.name, "", "", art, can_play=False, can_more=False, round_cover=True, center=True)
             tile.opened.connect(lambda it=item: self._lib_open_artist(it))
             self.lib_artists.add_tile(tile, flow=False)
             self._lib_artist_tiles.append((art, tile))
@@ -1441,21 +1462,24 @@ class ResonanceMixin:
             self.lib_songs_col.insertWidget(len(self._lib_song_rows), row)
             self._lib_song_rows.append(row)
             self._lib_song_entries.append(entry)
-        for album in kept:
+        # one list, A to Z by song title: songs kept on their own and liked tracks together (a liked track's title is
+        # "Track 3" until its album's list arrives, and the list is drawn again then)
+        merged = [(libraryview.sort_key(a.title), ("song", a)) for a in kept]
+        merged += [(libraryview.sort_key(self._pl_track(a, p)[0]), ("track", a, p)) for a, p in liked]
+        for _key, entry in sorted(merged, key=lambda m: m[0]):
+            album = entry[1]
             self._st_want_art(album.art)
-            row = SongRow(album.title, ytartists.song_artist(album), "", album.art, self._st_art_cache.get(album.art))
             k = len(self._lib_song_rows)
-            row.play.connect(lambda k=k: self._lib_play_songs(k))
-            row.moreClicked.connect(lambda w, a=album: self._rs_song_menu(a, w))
-            row.menuRequested.connect(lambda pos, a=album: self._rs_song_menu(a, pos))
-            add(row, ("song", album))
-        for album, pos in liked:
-            title, f = self._pl_track(album, pos)
-            self._st_want_art(album.art)
-            row = SongRow(title, album.title if f else f"{album.title}  (loading...)", "", album.art, self._st_art_cache.get(album.art))
-            k = len(self._lib_song_rows)
-            row.play.connect(lambda k=k: self._lib_play_songs(k))
-            add(row, ("track", album, pos))
+            if entry[0] == "song":
+                row = SongRow(album.title, ytartists.song_artist(album), "", album.art, self._st_art_cache.get(album.art))
+                row.play.connect(lambda k=k: self._lib_play_songs(k))
+                row.moreClicked.connect(lambda w, a=album: self._rs_song_menu(a, w))
+                row.menuRequested.connect(lambda pos, a=album: self._rs_song_menu(a, pos))
+            else:
+                title, f = self._pl_track(album, entry[2])
+                row = SongRow(title, album.title if f else f"{album.title}  (loading...)", "", album.art, self._st_art_cache.get(album.art))
+                row.play.connect(lambda k=k: self._lib_play_songs(k))
+            add(row, entry)
 
     def _lib_play_songs(self, start: int) -> None:
         items, first = [], 0

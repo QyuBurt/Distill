@@ -1,13 +1,12 @@
 """yt-dlp for video and audio sites (YouTube, Vimeo, SoundCloud, Bandcamp, Twitch, and hundreds more).
 
 Distill doesn't reimplement any site: it lists a link with `yt-dlp --flat-playlist -J`, queues each video as a row,
-and downloads each one by running yt-dlp and reading its progress. yt-dlp is found on PATH or in ./tools/ytdlp, and
+and downloads each one by running yt-dlp and reading its progress. yt-dlp is found on PATH or in ./data/tools/ytdlp, and
 can be fetched from its official GitHub release from Settings. Merging separate video and audio streams needs
 ffmpeg beside yt-dlp (without it yt-dlp falls back to the best single file). No Qt in here."""
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -16,10 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .constants import APP_DIR, APP_NAME, SUBPROCESS_FLAGS, TOOLS_DIR_NAME
+from . import layout
+from .constants import SUBPROCESS_FLAGS, TOOLS_DIR_NAME
+from .layout import CONFIG_DIR, TOOLS_DIR
 
 PREFIX = "ytdlp:"  # RemoteFile.url of a row this module handles
-SETTINGS_FILE = APP_DIR / "distill_ytdlp.json"
+SETTINGS_FILE = CONFIG_DIR / "distill_ytdlp.json"
 PRESETS = {
     "Best quality": ["-f", "bv*+ba/b"],
     "Up to 1080p": ["-f", "bv*[height<=1080]+ba/b[height<=1080]"],
@@ -50,7 +51,7 @@ class YtdlpError(Exception):
 @dataclass(slots=True)
 class Settings:
     preset: str = "Best quality"
-    exe: str = ""  # a yt-dlp the person picked; blank = look in ./tools/ytdlp, then PATH
+    exe: str = ""  # a yt-dlp the person picked; blank = look in ./data/tools/ytdlp, then PATH
 
 
 SETTINGS = Settings()
@@ -142,16 +143,8 @@ def ffmpeg_found() -> bool:
 
 
 def tools_folder() -> Path:
-    for base in (APP_DIR, Path(os.environ.get("LOCALAPPDATA", "")) / APP_NAME if os.environ.get("LOCALAPPDATA") else None):
-        if base is None:
-            continue
-        folder = base / TOOLS_DIR_NAME / "ytdlp"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            return folder
-        except OSError:
-            continue
-    return Path(os.environ.get("TEMP", "/tmp")) / "distill_ytdlp"
+    """./data/tools/ytdlp; one that already has yt-dlp in it wins. Only a source checkout falls back to %LOCALAPPDATA% (see layout.home)."""
+    return layout.home(TOOLS_DIR / "ytdlp", [b / "ytdlp" for b in layout.fallback_bases(TOOLS_DIR_NAME)], layout.has_files, "distill_ytdlp")
 
 
 def _exe_names() -> tuple[str, ...]:

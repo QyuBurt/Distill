@@ -58,7 +58,7 @@ def detail_shell(view: QWidget) -> QVBoxLayout:
     return lay
 
 
-SETTINGS_WIDTH = 860  # a settings page is never wider than this: cards stretched across a full-screen window are hard to read
+SETTINGS_WIDTH = 1240  # a settings page is never wider than this (the same column as every tool page: nav.PAGE_COLUMN_WIDTH): cards stretched across a full-screen window are hard to read
 
 
 def centered(content: QWidget, max_width: int = SETTINGS_WIDTH) -> QWidget:
@@ -171,6 +171,29 @@ def _mix(a: QColor, b: QColor, t: float) -> QColor:
     t = min(max(t, 0.0), 1.0)
     return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
                   round(a.blue() + (b.blue() - a.blue()) * t))
+
+
+def paint_switch(p: QPainter, x: float, y: float, w: int, h: int, pos: float, enabled: bool, checked: bool, focus: bool = False) -> None:
+    """The app's sliding switch with its top-left at (x, y): `pos` 0 = knob left (off) .. 1 = knob right (on). `focus` draws the keyboard
+    focus ring on the track's edge. SwitchToggle and ToggleCheckBox both paint with this, so they can never drift apart."""
+    p.save()
+    p.translate(x, y)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    track = QRectF(0.5, 0.5, w - 1, h - 1)
+    grad = QLinearGradient(track.left(), 0, track.right(), 0)
+    for stop, col in zip((0.0, 0.5, 1.0), T.grad):
+        grad.setColorAt(stop, col if enabled else T.select)
+    if focus and enabled:
+        p.setPen(QPen(QColor(255, 255, 255, 200) if checked else T.accent_text, 1.5))
+    else:
+        p.setPen(QPen(Qt.PenStyle.NoPen) if checked else QPen(T.border, 1))
+    p.setBrush(grad if pos > 0.5 else T.select)
+    p.drawRoundedRect(track, h / 2, h / 2)
+    d = h - 8
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#ffffff") if pos > 0.5 and enabled else T.fg2)
+    p.drawEllipse(QRectF(4 + pos * (w - 8 - d), 4, d, d))
+    p.restore()
 
 
 class _KeyFocus:
@@ -325,6 +348,156 @@ class AnimCheckBox(_TogglePaint, QCheckBox):
         self._draw_text(p, self._text_x())
 
 
+class _ElidedLabel(QLabel):
+    """One line of text that is cut short in the middle (an ellipsis) instead of making its row wider; the whole text is its tooltip."""
+
+    def __init__(self):
+        super().__init__()
+        self._full, self._quiet = "", True
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_full(self, text: str, quiet: bool) -> None:
+        self._full, self._quiet = text, quiet
+        self.setToolTip(text)
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 4, self.fontMetrics().height() + 4)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setPen(T.fg2 if self._quiet else T.warn)
+        p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                   self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideMiddle, self.width()))
+
+
+class FolderStrip(QWidget):
+    """Where a page keeps things (the Emulators folder, the Recomps folder), as one quiet line: a folder mark, the name, the path cut short
+    in the middle, and the buttons at the right. Once the folder is set it is a line of muted text and nothing more; until then the line
+    says so in the warning colour. It takes the place of a big card with an input in it, and has the same setText() / text(), so the
+    code that fills in or reads the path is unchanged."""
+
+    def __init__(self, label: str, placeholder: str, tip: str, buttons: QWidget):
+        super().__init__()
+        self._text, self._placeholder = "", placeholder
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 0, 0, 0)
+        lay.setSpacing(8)
+        self._mark = QLabel()
+        self._mark.setFixedSize(16, 16)
+        self._mark.setProperty("bare", True)
+        T.bind(self._mark, lambda: self._mark.setPixmap(icons.pixmap("folder", T.fg3, 16)))
+        caption = QLabel(label)
+        caption.setObjectName("muted")
+        self._path = _ElidedLabel()
+        lay.addWidget(self._mark)
+        lay.addWidget(caption)
+        lay.addWidget(self._path, 1)
+        lay.addWidget(buttons)
+        self.setToolTip(tip)
+        self.setMinimumHeight(32)
+        self._show()
+
+    def _show(self) -> None:
+        self._path.set_full(self._text or self._placeholder, bool(self._text))
+
+    def setText(self, text: str) -> None:
+        self._text = text or ""
+        self._show()
+
+    def text(self) -> str:
+        return self._text
+
+
+class ToggleCheckBox(AnimCheckBox):
+    """A checkbox that looks like the app's sliding switch, for a page's options: the words on the left (wrapping, with an optional dimmed
+    `detail` line under them) and the switch at the right edge, as in the Settings rows. `leading=True` puts the switch before the words
+    and keeps the control only as wide as its words, for one that sits in a row with other controls. It is still a checkbox to the rest of
+    the program (isChecked, setChecked, toggled, setEnabled ...), so saved settings and the code that reads it are unchanged."""
+
+    SW_W, SW_H, GAP = 44, 24, 12
+
+    def __init__(self, text: str = "", parent: QWidget | None = None, *, detail: str = "", leading: bool = False):
+        super().__init__("", parent)
+        self._leading = leading
+        self._title, self._detail = QLabel(), QLabel()
+        lay = QHBoxLayout(self)
+        room = self.SW_W + self.GAP
+        lay.setContentsMargins(room if leading else 0, 5, 0 if leading else room, 5)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        for label in (self._title, self._detail):
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)  # a click on the words is a click on the row
+            words.addWidget(label)
+        self._detail.setObjectName("hint")
+        words.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(words, 1)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred if leading else QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.setText(text)
+        self.setDetail(detail)
+        T.bind(self, self._restyle)
+
+    # ---- the words ------------------------------------------------------------------------------------------------
+    def setText(self, text: str) -> None:
+        QCheckBox.setText(self, text)  # (kept for anything that asks the checkbox itself, such as accessibility)
+        self._title.setText(text)
+        self._title.setVisible(bool(text))
+        self.updateGeometry()
+
+    def text(self) -> str:
+        return self._title.text()
+
+    def setDetail(self, text: str) -> None:
+        self._detail.setText(text)
+        self._detail.setVisible(bool(text))
+        self._restyle()
+        self.updateGeometry()
+
+    def _restyle(self) -> None:
+        weight = 600 if self._detail.text() else 400  # a row with a note under it has a title, as a Settings row does
+        colour = T.fg if self.isEnabled() else T.disabled_fg
+        self._title.setStyleSheet(f"color: {colour.name()}; font-weight: {weight}; background: transparent;")
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.Type.EnabledChange:
+            self._restyle()
+        super().changeEvent(event)
+
+    # ---- size and painting ----------------------------------------------------------------------------------------
+    def _lay_hint(self, minimum: bool) -> QSize:
+        lay = self.layout()
+        size = lay.minimumSize() if minimum else lay.sizeHint()
+        return QSize(size.width(), max(size.height(), self.SW_H + 10))
+
+    def sizeHint(self) -> QSize:
+        return self._lay_hint(False)
+
+    def minimumSizeHint(self) -> QSize:
+        return self._lay_hint(True)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return max(self.layout().heightForWidth(width), self.SW_H + 10)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        x = 0 if self._leading else self.width() - self.SW_W
+        if self.underMouse() and self.isEnabled():  # a soft wash behind the row, so it reads as one thing to click
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            wash = QColor(T.accent)
+            wash.setAlpha(14)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(wash)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(-4, 0, 4, 0), 8, 8)
+        paint_switch(p, x, (self.height() - self.SW_H) / 2, self.SW_W, self.SW_H, self._t, self.isEnabled(), self.isChecked(),
+                     self._kb_focus and self.hasFocus())
+
+
 class AnimRadio(_TogglePaint, QRadioButton):
     """A radio button whose dot pops in with a bounce and shrinks away when another is chosen."""
 
@@ -430,6 +603,7 @@ class PressButton(_KeyFocus, QPushButton):
     def __init__(self, text: str, danger: bool = False, parent: QWidget | None = None):
         super().__init__(text, parent)
         self.danger = danger
+        self._symbols: dict[str, str] = {}  # button text -> icon to draw instead (see set_symbols)
         self._scale = 1.0
         self._anim = QVariantAnimation(self, duration=90)
         self._anim.valueChanged.connect(self._set_scale)
@@ -459,6 +633,12 @@ class PressButton(_KeyFocus, QPushButton):
         self.update()
         super().leaveEvent(event)
 
+    def set_symbols(self, symbols: dict[str, str]) -> None:
+        """Draw an icon in place of the words while the text is one of `symbols`' keys ({"Pause": "pause", "Resume": "play"}). The
+        text is still the button's name for a screen reader and is what the code that drives it sets, so only the look changes."""
+        self._symbols = dict(symbols)
+        self.update()
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -486,6 +666,12 @@ class PressButton(_KeyFocus, QPushButton):
         font.setWeight(QFont.Weight.DemiBold)
         p.setFont(font)
         p.setPen(text)
+        symbol = self._symbols.get(self.text())
+        if symbol:  # a symbol instead of the words: the words remain its name, and the logic that sets them is untouched
+            glyph = icons.pixmap(symbol, text, 20)
+            p.drawPixmap(int(r.center().x() - glyph.width() / glyph.devicePixelRatio() / 2),
+                         int(r.center().y() - glyph.height() / glyph.devicePixelRatio() / 2), glyph)
+            return
         p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), self.text())
 
 
@@ -1059,42 +1245,47 @@ class PathRow(QWidget):
 
 
 class ToolRow(QWidget):
-    """A PathRow for a conversion tool, with its live status line underneath."""
+    """A conversion tool in Settings > Tools: its name, whether it is ready, which version, and what can be done about it, all on
+    one line, with the live status under it. Where the tool is run from is kept (it is how the app finds the tool) but folded away:
+    a symbol shows it for anyone who wants to type or paste a different copy, and the folder symbol browses for one."""
 
     keysRequested = Signal()  # "Add GitHub key...": the status says GitHub is rate-limiting this PC
 
     def __init__(self, label: str, label_width: int):
         super().__init__()
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(2)
+        lay.setContentsMargins(18, 13, 18, 13)  # a row of a settings section: the same inset as its other rows
+        lay.setSpacing(5)
         self.path = PathRow(label, folder=False, label_width=label_width)
-        self.status = hint("", live=True)
+        self.path.label.setVisible(False)  # the row's own name is above it
+        self.path.setVisible(False)
+        self.name = QLabel(label)
+        T.bind_css(self.name, lambda: f"color: {T.fg.name()}; font-weight: 600;")
         self.chip = QLabel("")  # Ready / Checking / Updating / Missing: the state at a glance, the status line says why
         self.chip.setVisible(False)
-        foot = QHBoxLayout()
-        foot.setSpacing(10)
         self.version = QLabel("")  # what it is running: "mame0270  ·  MAME", "Your own copy", "Not downloaded yet"
         self.version.setObjectName("hint")
         self.version.setVisible(False)
-        self.update_btn = QPushButton("Update now")
-        self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_btn.setFixedHeight(30)  # 24 cut the label's bottom off: the style sheet's padding needs the room
-        self.update_btn.setStyleSheet("padding: 0 14px;")
-        self.update_btn.setVisible(False)
-        self.status.setContentsMargins(0, 6, 0, 0)  # the first line of text sits level with the middle of the 30 px button
-        self.version.setContentsMargins(0, 6, 0, 0)
-        foot.addWidget(self.status, 1)
-        foot.addWidget(self.version, 0, Qt.AlignmentFlag.AlignTop)
-        foot.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignTop)
-        foot.addWidget(self.update_btn, 0, Qt.AlignmentFlag.AlignTop)
-        lay.addWidget(self.path)
-        lay.addLayout(foot)
-        self.keys_btn = QPushButton("Add GitHub key...")
-        self.keys_btn.setToolTip("Open Settings > API Keys > Updates")
+        self.keys_btn = symbolize(QPushButton("Add GitHub key..."), "settings", "Add a GitHub key: opens Settings > API Keys > Updates", width=38)
         self.keys_btn.setVisible(False)
         self.keys_btn.clicked.connect(self.keysRequested)
-        lay.addWidget(self.keys_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        self.update_btn = symbolize(QPushButton("Update now"), "refresh", "Look for a newer version now, and install it if there is one.", width=38)
+        self.update_btn.setVisible(False)
+        self.edit_btn = symbolize(QPushButton("Use a different copy"), "edit", "Type or paste the path of a different copy", width=38)
+        self.edit_btn.setCheckable(True)
+        self.edit_btn.toggled.connect(self.path.setVisible)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(self.name, 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addStretch(1)
+        top.addWidget(self.version, 0, Qt.AlignmentFlag.AlignVCenter)
+        for button in (self.keys_btn, self.update_btn, self.edit_btn, self.path.button):  # (the folder symbol is the path row's own)
+            top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.status = hint("", live=True)
+        lay.addLayout(top)
+        lay.addWidget(self.status)
+        lay.addWidget(self.path)
 
     def set_info(self, version: str, can_update: bool, tip: str) -> None:
         """The version line, and whether Update now can be pressed (with the reason in its tooltip when it can't)."""
@@ -1110,7 +1301,7 @@ class ToolRow(QWidget):
         self.chip.setVisible(True)
         T.bind_css(self.chip, lambda: (f"background: rgba({colour().red()}, {colour().green()}, {colour().blue()}, 40); "
                                        f"color: {colour().name()}; border-radius: 9px; padding: 2px 9px; "
-                                       "font-size: 9pt; font-weight: 600; margin-top: 4px;"))
+                                       "font-size: 9pt; font-weight: 600;"))
 
 
 class ToolMarkers(QWidget):
@@ -1726,7 +1917,9 @@ class SideCard(QWidget):
         else:
             img = shot.toImage()
             w, h = max(1, img.width() // 14), max(1, img.height() // 14)
-            small = img.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            # a quick box-ish shrink first (cheap on the big picture), the smooth one only on the small result
+            coarse = img.scaled(max(w * 2, 1), max(h * 2, 1), Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
+            small = coarse.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             mid = small.scaled(max(1, w * 3), max(1, h * 3), Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             self._backdrop = QPixmap.fromImage(mid.scaled(img.size(), Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation))
         self.update()
@@ -1946,29 +2139,14 @@ class SwitchToggle(_KeyFocus, QAbstractButton):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        track = QRectF(0.5, 0.5, self.W - 1, self.H - 1)
-        enabled = self.isEnabled()
-        grad = QLinearGradient(track.left(), 0, track.right(), 0)
-        for stop, col in zip((0.0, 0.5, 1.0), T.grad):
-            grad.setColorAt(stop, col if enabled else T.select)
-        if self._kb_focus and self.hasFocus() and enabled:  # the track fills the widget, so the ring sits on its edge
-            p.setPen(QPen(QColor(255, 255, 255, 200) if self.isChecked() else T.accent_text, 1.5))
-        else:
-            p.setPen(QPen(Qt.PenStyle.NoPen) if self.isChecked() else QPen(T.border, 1))
-        p.setBrush(grad if self._pos > 0.5 else T.select)
-        p.drawRoundedRect(track, self.H / 2, self.H / 2)
-        d = self.H - 8
-        x = 4 + self._pos * (self.W - 8 - d)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#ffffff") if self._pos > 0.5 and enabled else T.fg2)
-        p.drawEllipse(QRectF(x, 4, d, d))
+        paint_switch(p, 0, 0, self.W, self.H, self._pos, self.isEnabled(), self.isChecked(), self._kb_focus and self.hasFocus())
 
 
 class _StageTrack(QWidget):
     """The painted part of a StageSwitch: a track with a stop per choice, a knob that glides, a label under each stop."""
 
     PAD, TRACK_H, KNOB = 14, 22, 16
+    SEG_H, SEG_MAX = 34, 4  # a few categorical choices read best as a segmented pill; a long scale keeps the slider
 
     def __init__(self, owner: "StageSwitch"):
         super().__init__(owner)
@@ -1980,11 +2158,17 @@ class _StageTrack(QWidget):
         # as wide as its labels like, but it gives way when the column is narrow: the steps squeeze and long labels are elided
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
+    def segmented(self) -> bool:
+        """A handful of stops (up to four) is drawn as a segmented pill with the label inside each segment."""
+        return 0 < self.owner.count() <= self.SEG_MAX and not self.owner.compact
+
     def natural_step(self) -> int:
         fm = self.fontMetrics()
         widest = max((fm.horizontalAdvance(t) for t in self.owner.texts()), default=40)
         if self.owner.compact:  # many stops (1..16, a speed ladder): short labels, narrow steps
             return max(28, widest + 12)
+        if self.segmented():
+            return max(72, widest + 36)
         return max(64, widest + 26)
 
     def min_step(self) -> int:
@@ -1995,6 +2179,8 @@ class _StageTrack(QWidget):
         return max(self.min_step(), min(self.natural_step(), self.width() // n)) if self.width() > 0 else self.natural_step()
 
     def _height_hint(self) -> int:
+        if self.segmented():
+            return self.SEG_H
         return self.TRACK_H + 6 + self.fontMetrics().height() + 2
 
     def sizeHint(self) -> QSize:
@@ -2029,9 +2215,36 @@ class _StageTrack(QWidget):
         if e.buttons() & Qt.MouseButton.LeftButton and self.owner.isEnabled():
             self.owner.setCurrentIndex(self._index_at(e.position().x()))
 
+    def _paint_segmented(self) -> None:
+        n, step = self.owner.count(), self.step()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        enabled = self.owner.isEnabled()
+        h = self.SEG_H
+        p.setPen(QPen(T.border, 1))
+        p.setBrush(T.ctl_off_fill)
+        p.drawRoundedRect(QRectF(0.5, 0.5, step * n - 1, h - 1), 11, 11)
+        accent = QColor(T.accent)
+        tint = QColor(accent)
+        tint.setAlpha(44 if enabled else 18)
+        p.setPen(QPen(accent if enabled else T.border, 1))
+        p.setBrush(tint)
+        p.drawRoundedRect(QRectF(3 + self._pos * step, 3, step - 6, h - 6), 8, 8)  # the lit segment, gliding between choices
+        font = QFont(self.font())
+        for i, text in enumerate(self.owner.texts()):
+            active = i == self.owner.currentIndex()
+            font.setBold(True)
+            p.setFont(font)
+            p.setPen(T.accent_text if active and enabled else (T.fg2 if enabled else T.fg3))
+            shown = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, max(8, int(step) - 14))
+            p.drawText(QRectF(i * step, 0, step, h), int(Qt.AlignmentFlag.AlignCenter), shown)
+
     def paintEvent(self, _event) -> None:
         n, step = self.owner.count(), self.step()
         if n == 0:
+            return
+        if self.segmented():
+            self._paint_segmented()
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -2091,7 +2304,7 @@ class StageSwitch(QWidget):
         # "below" fills the width it is given, so the switch and its description share one centre line
         self.setSizePolicy(QSizePolicy.Policy.Maximum if self._side else QSizePolicy.Policy.Expanding,
                            QSizePolicy.Policy.Maximum)
-        lay = QHBoxLayout(self) if self._side else QVBoxLayout(self)
+        lay = self._lay = QHBoxLayout(self) if self._side else QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(16 if self._side else 6)
         self._track = self._make_track()
@@ -2116,7 +2329,17 @@ class StageSwitch(QWidget):
         if self._index < 0:
             self._index = 0
         self._track.updateGeometry()
+        self._align()
         self._refresh(animate=False)
+
+    def _align(self) -> None:
+        """Below its label a segmented pill sits at the left with its description; a long slider stays centred."""
+        if self._side:
+            return
+        left = getattr(self._track, "segmented", lambda: False)()
+        h = Qt.AlignmentFlag.AlignLeft if left else Qt.AlignmentFlag.AlignHCenter
+        self._lay.setAlignment(self._track, h)
+        self._desc.setAlignment(h | Qt.AlignmentFlag.AlignTop)
 
     def addItems(self, texts) -> None:
         for t in texts:
@@ -2991,7 +3214,7 @@ class SizedStack(QStackedWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.currentChanged.connect(lambda _i: self._fit())
-        self._veil: QLabel | None = None
+        self._veil: motion.FadeVeil | None = None
         self._veil_dir = -1  # -1 drifts up, +1 down
 
     def setCurrentWidget(self, widget: QWidget, direction: int = -1) -> None:
@@ -3012,11 +3235,7 @@ class SizedStack(QStackedWidget):
 
     def _start_veil(self, shot: QPixmap) -> None:
         if self._veil is None:
-            veil = self._veil = QLabel(self)
-            veil.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            veil.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            self._veil_fx = QGraphicsOpacityEffect(veil)
-            veil.setGraphicsEffect(self._veil_fx)
+            self._veil = motion.FadeVeil(self)
             self._veil_anim = QVariantAnimation(self, duration=self.VEIL_MS, startValue=0.0, endValue=1.0)
             self._veil_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
             self._veil_anim.valueChanged.connect(self._veil_step)
@@ -3024,14 +3243,14 @@ class SizedStack(QStackedWidget):
         dpr = shot.devicePixelRatio() or 1.0
         self._veil.setPixmap(shot)
         self._veil.setGeometry(0, 0, round(shot.width() / dpr), round(shot.height() / dpr))
-        self._veil_fx.setOpacity(1.0)
+        self._veil.setOpacity(1.0)
         self._veil.raise_()
         self._veil.show()
         self._veil_anim.start()
 
     def _veil_step(self, value) -> None:
         t = float(value)
-        self._veil_fx.setOpacity(1.0 - t)
+        self._veil.setOpacity(1.0 - t)
         self._veil.move(0, round(self.VEIL_LIFT * t) * self._veil_dir)
 
     def _end_veil(self) -> None:

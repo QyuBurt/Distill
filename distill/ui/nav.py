@@ -16,9 +16,10 @@ NAV_GROUPS = (
 
 
 # The pages whose forms are kept to a column of a respectable width in the middle of the window (like a page on a website) instead of being
-# stretched across a full-screen one: Files & Torrents and every tool. The Games, Recomps, Emulators and Resonance pages show lists and
-# grids and use the whole width.
-CENTERED_PAGES = frozenset(key for group, items in NAV_GROUPS if group in ("DOWNLOADS", "TOOLS") for key, _title in items)
+# stretched across a full-screen one: Files & Torrents, every tool and every Organise page. The Games, Recomps, Emulators and Resonance
+# pages show lists and grids and use the whole width.
+CENTERED_PAGES = frozenset(key for group, items in NAV_GROUPS if group in ("DOWNLOADS", "TOOLS", "ORGANISE LIBRARY")
+                           for key, _title in items)
 PAGE_COLUMN_WIDTH = 1240
 # Pages made of a list or grid that scrolls by itself: they fill the window's height (the list takes what the rest leaves), and the
 # window's own scrollbar is only there if the window is too short for even the least they need.

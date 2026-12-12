@@ -310,5 +310,124 @@ class ContentBoxTests(unittest.TestCase):
         self.assertIsNone(pl.content_box(px, 40, 20, 160))
 
 
+class CleanEdgesTests(unittest.TestCase):
+    """clean_edges: a pale outline around a logo goes, the rim is soft, and nothing of the old background's colour is left on it."""
+
+    @staticmethod
+    def disc(size=80, red=(20, 20, 200)):
+        stride = size * 4
+        px = bytearray(stride * size)
+        c = size / 2
+        for y in range(size):
+            for x in range(size):
+                r = ((x - c) ** 2 + (y - c) ** 2) ** 0.5
+                o = y * stride + x * 4
+                if r < 26:
+                    px[o:o + 4] = bytes([*red, 255])
+                elif r < 29:
+                    px[o:o + 4] = bytes([235, 235, 250, 255])  # the pale outline
+                elif r < 31:
+                    px[o:o + 4] = bytes([240, 240, 250, int(255 * (31 - r) / 2)])
+        return px, size, stride
+
+    def at(self, px, stride, size, radius):
+        o = (size // 2) * stride + (size // 2 + radius) * 4
+        return tuple(px[o:o + 4])
+
+    def test_the_pale_outline_is_trimmed_and_the_rim_keeps_the_logos_colour(self):
+        px, size, stride = self.disc()
+        self.assertTrue(pl.clean_edges(px, size, size, stride, trim=2, feather=1))
+        for radius in (-27, 25, 26, 27):
+            b, g, r, a = self.at(px, stride, size, radius)
+            if a:
+                self.assertEqual((b, g, r), (20, 20, 200), radius)  # whatever is still there is the logo's red, not the pale outline
+        self.assertEqual(self.at(px, stride, size, 29)[3], 0)
+        self.assertEqual(self.at(px, stride, size, 10), (20, 20, 200, 255))
+
+    def test_nothing_to_do_changes_nothing(self):
+        px, size, stride = self.disc()
+        before = bytes(px)
+        self.assertFalse(pl.clean_edges(px, size, size, stride, trim=0, feather=0))
+        self.assertEqual(bytes(px), before)
+
+    def test_it_never_adds_picture_that_was_not_there(self):
+        px, size, stride = self.disc()
+        before = bytes(px)
+        pl.clean_edges(px, size, size, stride, trim=1, feather=3)
+        self.assertTrue(all(px[i] <= before[i] for i in range(3, len(px), 4)))
+
+    def test_a_blank_or_tiny_picture_is_left_alone(self):
+        self.assertFalse(pl.clean_edges(bytearray(16 * 16 * 4), 16, 16, 64, 1, 1))
+        self.assertFalse(pl.clean_edges(bytearray(8 * 2 * 4), 2, 2, 8, 1, 1))
+
+
+class VectorizeTests(unittest.TestCase):
+    """vectorize_svg hands the PNG to vtracer; with no vtracer the app says so instead of failing."""
+
+    def test_the_png_goes_to_vtracer_and_its_svg_comes_back(self):
+        import sys
+        import types
+        seen = {}
+        fake = types.ModuleType("vtracer")
+
+        def convert(data, **options):
+            seen["data"], seen["options"] = data, options
+            return "<svg/>"
+        fake.convert_raw_image_to_svg = convert
+        old = sys.modules.get("vtracer")
+        sys.modules["vtracer"] = fake
+        try:
+            self.assertTrue(pl.vectorizer_available())
+            self.assertEqual(pl.vectorize_svg(PNG), "<svg/>")
+        finally:
+            if old is None:
+                del sys.modules["vtracer"]
+            else:
+                sys.modules["vtracer"] = old
+        self.assertEqual(seen["data"], PNG)
+        self.assertEqual(seen["options"]["img_format"], "png")
+        self.assertEqual(seen["options"]["mode"], "spline")
+
+    def test_without_vtracer_it_is_reported_not_raised_by_the_check(self):
+        import sys
+        old = sys.modules.get("vtracer")
+        sys.modules["vtracer"] = None  # makes `import vtracer` raise ImportError
+        try:
+            self.assertFalse(pl.vectorizer_available())
+            with self.assertRaises(ImportError):
+                pl.vectorize_svg(PNG)
+        finally:
+            if old is None:
+                del sys.modules["vtracer"]
+            else:
+                sys.modules["vtracer"] = old
+
+
+class SvgLogoTests(unittest.TestCase):
+    """A logo saved with its traced vector: the app draws the vector, the PNG stays to edit again from."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def test_the_vector_is_the_logo_to_draw_and_the_png_is_kept(self):
+        pl.save_custom("Switch 2", PNG, folder=self.dir, svg="<svg/>")
+        self.assertEqual(pl.custom_logos("Switch 2", self.dir), {"": pl.svg_path("Switch 2", folder=self.dir)})
+        self.assertEqual(pl.find_logo("Switch 2", True, custom=self.dir), pl.svg_path("Switch 2", folder=self.dir))
+        self.assertTrue(pl.custom_path("Switch 2", folder=self.dir).is_file())
+        self.assertEqual(pl.svg_path("Switch 2", "on-dark", self.dir).name, pl.custom_path("Switch 2", "on-dark", self.dir).stem + ".svg")
+
+    def test_saving_again_without_a_vector_does_not_leave_the_old_one_showing(self):
+        pl.save_custom("Switch 2", PNG, folder=self.dir, svg="<svg/>")
+        pl.save_custom("Switch 2", PNG, folder=self.dir)
+        self.assertEqual(pl.custom_logos("Switch 2", self.dir), {"": pl.custom_path("Switch 2", folder=self.dir)})
+        self.assertFalse(pl.svg_path("Switch 2", folder=self.dir).exists())
+
+    def test_taking_a_logo_away_takes_the_vector_too(self):
+        pl.save_custom("Switch 2", PNG, folder=self.dir, original=PNG, svg="<svg/>")
+        pl.save_custom("Switch 2", PNG, "on-dark", folder=self.dir, svg="<svg/>")
+        self.assertEqual(pl.remove_custom("Switch 2", self.dir), 2)
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

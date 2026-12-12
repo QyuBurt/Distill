@@ -1,6 +1,8 @@
 """Dialogs: logins, torrent privacy, end-of-run summary."""
 from __future__ import annotations
 
+from .widgets import symbolize
+
 import queue
 import threading
 from pathlib import Path
@@ -29,7 +31,8 @@ from . import msgbox
 from .frameless import FramelessDialog
 from .state import LABEL_W
 from .theme import T
-from .widgets import (accent_button, AnimCheckBox, Card, fit_columns, hint, PlaceholderTree)
+from .settings_rows import QuietStatus, SettingRow, SettingsSection, icon_button
+from .widgets import (accent_button, Card, fit_columns, hint, PlaceholderTree, SwitchToggle, ToggleCheckBox)
 
 
 # --- Dialogs ------------------------------------------------------------------------------------
@@ -99,7 +102,7 @@ class LoginsDialog(FramelessDialog):
                 name_label.setFixedWidth(LABEL_W)  # the same label column as the other settings forms
                 grid.addWidget(name_label, first_row + offset, 0)
                 grid.addWidget(edit, first_row + offset, 1)
-            get_key = QPushButton("Get key...")
+            get_key = symbolize(QPushButton("Get key..."), "external", "Get key...", width=44)
             get_key.clicked.connect(lambda _checked=False, u=where: webbrowser.open(u))
             grid.addWidget(get_key, first_row, 2)
 
@@ -168,7 +171,7 @@ class LoginsDialog(FramelessDialog):
         lay.addWidget(other)
 
         from ..secretstore import describe  # noqa: PLC0415
-        self.remember = AnimCheckBox(f"Remember on this computer ({describe()})")
+        self.remember = ToggleCheckBox(f"Remember on this computer ({describe()})")
         self.remember.setChecked(remember)
         lay.addWidget(self.remember)
 
@@ -219,7 +222,7 @@ class LoginsDialog(FramelessDialog):
         kind.addItems(CUSTOM_KINDS)
         if cur.get("kind") in CUSTOM_KINDS:
             kind.setCurrentText(cur["kind"])
-        gone = QPushButton("Remove")
+        gone = symbolize(QPushButton("Remove"), "trash", "Remove this one", width=44, danger=True)
         widgets = (host, kind, user, secret, gone)
         if self._embedded:
             for sig in (host.textChanged, user.textChanged, secret.textChanged, kind.currentIndexChanged):
@@ -334,9 +337,9 @@ class CookiePickDialog(FramelessDialog):
             item.setCheckState(Qt.CheckState.Unchecked)
             self.list.addItem(item)
         lay.addWidget(self.list, 1)
-        shown = QPushButton("Select shown")
+        shown = symbolize(QPushButton("Select shown"), "select-all", "Select shown", width=44)
         shown.clicked.connect(lambda _c=False: self._tick_shown(True))
-        none = QPushButton("Deselect all")
+        none = symbolize(QPushButton("Deselect all"), "select-none", "Deselect all", width=44)
         none.clicked.connect(lambda _c=False: self._tick_all(False))
         ok = accent_button("Import")
         ok.clicked.connect(self._accept)
@@ -453,40 +456,51 @@ class TorrentDialog(FramelessDialog):
         intro_text = ("Everyone in a torrent swarm can see the IP address you connect from. To keep yours private, "
                       "torrent traffic is tied to your VPN's network adapter: if the VPN drops, torrenting stops "
                       "instead of falling back to your normal connection.")
-        if embedded:
-            lay.addWidget(hint(intro_text))  # the muted note style the other settings cards use
-        else:
-            intro = QLabel(intro_text)
-            intro.setWordWrap(True)
-            intro.setMinimumWidth(520)
-            lay.addWidget(intro)
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        adapter_label = QLabel("VPN adapter" if embedded else "VPN adapter:")
-        if embedded:
-            adapter_label.setFixedWidth(LABEL_W)  # lines up with the labels of the other settings
-        row.addWidget(adapter_label)
+        always_on = ("Always on: anonymous mode (no client name, no address sent to trackers), UPnP / NAT-PMP / local-network "
+                     "discovery off, IPv4 on the VPN only, and no seeding - each torrent is left as soon as your files are done.")
         self.combo = QComboBox()
-        self.combo.setMinimumWidth(200 if embedded else 380)
         self.combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        row.addWidget(self.combo, 1)
-        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn = icon_button("refresh", "Look for network adapters again", label="Refresh")
         self.refresh_btn.clicked.connect(self._refresh)
-        row.addWidget(self.refresh_btn)
-        lay.addLayout(row)
-        lay.addWidget(hint("Connect your VPN first, then press Refresh and pick its adapter (usually marked [VPN])."))
-        self.require = AnimCheckBox("Only allow torrents through this adapter (strongly recommended)")
-        self.require.setChecked(bool(self.cfg["require_vpn"]))
-        self.dht = AnimCheckBox("Use DHT to find peers (needed for magnet links without trackers)")
-        self.dht.setChecked(bool(self.cfg["dht"]))
-        lay.addWidget(self.require)
-        lay.addWidget(self.dht)
-        lay.addWidget(hint('Always on: anonymous mode, no UPnP or local discovery, IPv4 on the VPN only, and no seeding.', tip='Always on: anonymous mode (no client name, no address sent to trackers), UPnP / NAT-PMP / local-network discovery off, IPv4 on the VPN only, and no seeding - each torrent is left as soon as your files are done.'))
         self._note_label = QLabel("")  # embedded: what the dialogs below say in the pop-up, shown in place
         self._note_label.setObjectName("notice")
         self._note_label.setWordWrap(True)
         self._note_label.setVisible(False)
-        lay.addWidget(self._note_label)
+        if embedded:  # a section of rows, like the pages around it
+            self.require, self.dht = SwitchToggle(), SwitchToggle()
+            self.require.setChecked(bool(self.cfg["require_vpn"]))
+            self.dht.setChecked(bool(self.cfg["dht"]))
+            section = SettingsSection("Torrent Privacy", "shield-check", intro_text)
+            section.add(SettingRow("VPN adapter", "Connect your VPN first, then refresh and pick its adapter (usually marked [VPN]).",
+                                   controls=(self.refresh_btn,), below=self.combo))
+            section.add(SettingRow("Only allow torrents through this adapter",
+                                   "Strongly recommended: if the VPN drops, torrenting stops.", controls=(self.require,)))
+            section.add(SettingRow("Use DHT to find peers", "Needed for magnet links without trackers.", controls=(self.dht,)))
+            always = SettingRow(text_label=hint("Always on: anonymous mode, no UPnP or local discovery, IPv4 on the VPN only, and no seeding.",
+                                                tip=always_on), below=self._note_label)
+            section.add(always)
+            lay.addWidget(section)
+        else:  # the pop-up
+            intro = QLabel(intro_text)
+            intro.setWordWrap(True)
+            intro.setMinimumWidth(520)
+            lay.addWidget(intro)
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            row.addWidget(QLabel("VPN adapter:"))
+            self.combo.setMinimumWidth(380)
+            row.addWidget(self.combo, 1)
+            row.addWidget(self.refresh_btn)
+            lay.addLayout(row)
+            lay.addWidget(hint("Connect your VPN first, then press Refresh and pick its adapter (usually marked [VPN])."))
+            self.require = ToggleCheckBox("Only allow torrents through this adapter (strongly recommended)")
+            self.require.setChecked(bool(self.cfg["require_vpn"]))
+            self.dht = ToggleCheckBox("Use DHT to find peers (needed for magnet links without trackers)")
+            self.dht.setChecked(bool(self.cfg["dht"]))
+            lay.addWidget(self.require)
+            lay.addWidget(self.dht)
+            lay.addWidget(hint("Always on: anonymous mode, no UPnP or local discovery, IPv4 on the VPN only, and no seeding.", tip=always_on))
+            lay.addWidget(self._note_label)
         if embedded:  # nothing to press: every change is saved as it is made
             self.combo.currentIndexChanged.connect(lambda *_: self._autosave())
             self.require.toggled.connect(lambda *_: self._autosave())
@@ -674,9 +688,9 @@ class TorBoxDownloadsDialog(FramelessDialog):
         self.filter.setClearButtonEnabled(True)
         self.filter.setPlaceholderText("Filter by name")
         self.filter.textChanged.connect(self._fill)
-        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn = symbolize(QPushButton("Refresh"), "refresh", "Refresh", width=44)
         self.refresh_btn.clicked.connect(self.refresh)
-        site = QPushButton("Open TorBox")
+        site = symbolize(QPushButton("Open TorBox"), "external", "Open TorBox", width=44)
         site.clicked.connect(lambda: webbrowser.open(self.DASHBOARD))
         bar.addWidget(self.filter, 1)
         bar.addWidget(self.refresh_btn)
@@ -699,9 +713,9 @@ class TorBoxDownloadsDialog(FramelessDialog):
         lay.addWidget(card, 1)
         self.status = hint("", live=True)
         lay.addWidget(self.status)
-        self.select_all = QPushButton("Select all ready")
+        self.select_all = symbolize(QPushButton("Select all ready"), "select-all", "Select all ready", width=44)
         self.select_all.clicked.connect(lambda: self._tick_all(True))
-        self.clear_all = QPushButton("Clear")
+        self.clear_all = symbolize(QPushButton("Clear"), "select-none", "Clear", width=44)
         self.clear_all.clicked.connect(lambda: self._tick_all(False))
         self.add_btn = accent_button("Add to file list")
         self.add_btn.setMinimumHeight(32)

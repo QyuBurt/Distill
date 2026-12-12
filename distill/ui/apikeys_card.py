@@ -23,7 +23,7 @@ from ..downloads import LOGIN_SITES, LOGINS
 from . import icons, motion, msgbox
 from .state import LABEL_W
 from .theme import T
-from .widgets import AnimCheckBox, Card, ExpanderHeader, hint
+from .widgets import Card, ExpanderHeader, hint, ToggleCheckBox
 
 
 class Service(NamedTuple):
@@ -163,7 +163,7 @@ class ApiKeysPanel(QWidget):
             self.updates.add(self._card(service))
         lay.addWidget(self.updates)
 
-        note = hint(f"Everything on this page is kept in one file, {apikeys.FILE.name}, next to this app: {apikeys.protection()}.")
+        note = hint(f"Everything on this page is kept in one file, {apikeys.FILE.name}, in Distill's data folder: {apikeys.protection()}.")
         lay.addSpacing(6)
         lay.addWidget(note)
         self.refresh()
@@ -202,15 +202,14 @@ class ApiKeysPanel(QWidget):
         card = Card("Where else to look for pictures")
         card.add(hint("When LaunchBox and SteamGridDB have nothing for a game, these are asked in turn. Switch off any you don't want "
                       "Distill to contact. Pictures you chose yourself are never replaced."))
-        self.source_boxes: dict[str, AnimCheckBox] = {}
+        self.source_boxes: dict[str, ToggleCheckBox] = {}
         for src in artsources.sources():
-            box = AnimCheckBox(src.label)
+            box = ToggleCheckBox(src.label, detail=src.blurb)  # the blurb is the switch's own line under its name
             box.setChecked(artsources.switched_on(src.id))
             box.setToolTip(src.blurb)
             box.toggled.connect(lambda on, sid=src.id: artsources.set_enabled(sid, on))
             self.source_boxes[src.id] = box
             card.add(box)
-            card.add(hint(src.blurb))
         return card
 
     # ---- saving and the folder headings ----------------------------------------------------------------------------

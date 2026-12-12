@@ -24,9 +24,13 @@ PATHS: dict[str, str] = {
     "disc": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3a9 9 0 0 1 6.4 2.6"/>',
     "gamepad": '<path d="M7 9h10a4 4 0 0 1 4 4.2l-.3 3.3a2 2 0 0 1-3.5 1.1L15.8 15.5H8.2l-1.4 2.1a2 2 0 0 1-3.5-1.1'
                'L3 13.2A4 4 0 0 1 7 9z"/><path d="M8 11.5v3M6.5 13h3"/><path d="M15.5 12.2h.01M17.8 13.8h.01"/>',
+    "server": '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',  # the RomM chip's stand-in until RomM's own mark is dropped in
     "cube": '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
     "archive": '<rect x="3" y="4" width="18" height="4.5" rx="1.2"/><path d="M5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5"/>'
                '<path d="M10 12.5h4"/>',
+    "feather": '<path d="M20.2 12.2a6 6 0 0 0-8.5-8.5L5 10.5V19h8.5z"/><path d="M16 8L2 22"/><path d="M17.5 15H9"/>',
+    "eraser": '<path d="M7 21h13"/><path d="M5.2 15.3l9.6-9.6a2 2 0 0 1 2.8 0l2.7 2.7a2 2 0 0 1 0 2.8L12 20.5H8.5L5.2 17.1a1.2 1.2 0 0 1 0-1.8z"/>'
+              '<path d="M9.5 11.5l5 5"/>',
     "brush": '<path d="M14.5 4.5l5 5-8 8-5-5z"/><path d="M6.5 12.5C5 14 4.2 15.5 4 18c-.1 1.2-.9 2-2 2 2.4.4 4.6.2 6-1.2"/>'
              '<path d="M13 6l5 5"/>',
     "layout": '<rect x="3.5" y="3.5" width="7.5" height="9" rx="1.5"/><rect x="13" y="3.5" width="7.5" height="5" rx="1.5"/>'

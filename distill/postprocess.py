@@ -20,13 +20,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .constants import APP_DIR, SUBPROCESS_FLAGS
+from .constants import SUBPROCESS_FLAGS
+from .layout import CONFIG_DIR
 from .system import _py7zr, find_7zip
 
 ARCHIVE_EXTENSIONS = (".zip", ".7z", ".rar")
 _PART = re.compile(r"\.part0*(\d+)\.rar$", re.IGNORECASE)
 _OLD_PART = re.compile(r"\.(?:r\d{2}|z\d{2})$", re.IGNORECASE)
-PASSWORD_FILE = APP_DIR / "distill_archive_passwords.txt"
+PASSWORD_FILE = CONFIG_DIR / "distill_archive_passwords.txt"
 MAX_PASSWORDS = 50  # tried per archive: each try can mean reading a big file again
 _WRONG_PASSWORD = ("wrong password", "enter password", "encrypted archive", "data error in encrypted", "password is incorrect",
                    "cannot open encrypted")

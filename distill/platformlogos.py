@@ -139,13 +139,19 @@ def custom_path(system: str, theme: str = "", folder: Path | None = None) -> Pat
     return (folder or custom_dir()) / (custom_stem(system) + (f".{theme}" if theme else "") + ".png")
 
 
+def svg_path(system: str, theme: str = "", folder: Path | None = None) -> Path:
+    """The vector copy of a logo (traced when it was saved), drawn by the app in place of the PNG: the PNG stays, to edit again from."""
+    return custom_path(system, theme, folder).with_suffix(".svg")
+
+
 def custom_logos(system: str, folder: Path | None = None) -> dict[str, Path]:
-    """The logos the user added for a platform, by theme ('' = both)."""
+    """The logos the user added for a platform, by theme ('' = both): the file to draw, the vector copy where there is one."""
     found = {}
     for theme in ("", *THEMES):
         path = custom_path(system, theme, folder)
         if path.is_file():
-            found[theme] = path
+            vector = svg_path(system, theme, folder)
+            found[theme] = vector if vector.is_file() else path
     return found
 
 
@@ -163,27 +169,38 @@ def original_path(system: str, theme: str = "", folder: Path | None = None) -> P
     return path.with_name(path.stem + ".orig.png")
 
 
-def save_custom(system: str, png: bytes, theme: str = "", folder: Path | None = None, original: bytes | None = None) -> Path:
-    """Keep `png` as the logo for a platform (all of the bytes: they were written by whoever made the PNG), and `original` beside it."""
+def save_custom(system: str, png: bytes, theme: str = "", folder: Path | None = None, original: bytes | None = None,
+                svg: str | None = None) -> Path:
+    """Keep `png` as the logo for a platform (all of the bytes: they were written by whoever made the PNG), `original` beside it, and `svg`
+    (the traced vector copy the app draws) when there is one. An older vector copy is taken away when there is no new one: it would show the
+    old logo. Returns the PNG's path."""
     path = custom_path(system, theme, folder)
     path.parent.mkdir(parents=True, exist_ok=True)
-    for target, data in ((path, png), (original_path(system, theme, folder), original)):
+    vector = svg_path(system, theme, folder)
+    for target, data in ((path, png), (original_path(system, theme, folder), original),
+                         (vector, svg.encode("utf-8") if svg else None)):
         if data is None:
             continue
         tmp = target.with_suffix(".tmp")
         tmp.write_bytes(data)
         tmp.replace(target)
+    if not svg:
+        try:
+            vector.unlink()
+        except OSError:
+            pass
     return path
 
 
 def remove_custom(system: str, folder: Path | None = None) -> int:
     """Take the user's logos for a platform away (the bundled one, if there is one, shows again). Returns how many files went."""
     gone = 0
-    for theme, path in custom_logos(system, folder).items():
-        for file in (path, original_path(system, theme, folder)):
+    for theme in ("", *THEMES):
+        png = custom_path(system, theme, folder)
+        for file in (png, original_path(system, theme, folder), svg_path(system, theme, folder)):
             try:
                 file.unlink()
-                gone += file is path
+                gone += file is png
             except OSError:
                 pass
     return gone
@@ -421,6 +438,115 @@ def apply_alpha(px: bytearray, base: bytes | bytearray, plane: bytearray, width:
             a = plane[y * width + x]
             if a < px[o]:
                 px[o] = a
+
+
+# ---- clean edges: trim the pale outline, feather the rim, and give the rim the logo's own colours --------------------------
+def _shift(plane: bytes, pw: int, dx: int, dy: int) -> bytes:
+    """`plane` (rows `pw` wide, padded with a zero border so nothing wraps) moved by (dx, dy)."""
+    n = dx + dy * pw
+    if n == 0:
+        return plane
+    return (b"\x00" * n + plane[:-n]) if n > 0 else (plane[-n:] + b"\x00" * -n)
+
+
+def _erode(plane: bytes, pw: int) -> bytes:
+    """Each pixel becomes the smallest of itself and its four neighbours: an opaque shape loses a one-pixel rim."""
+    out = bytes(map(min, plane, _shift(plane, pw, 1, 0)))
+    out = bytes(map(min, out, _shift(plane, pw, -1, 0)))
+    out = bytes(map(min, out, _shift(plane, pw, 0, 1)))
+    return bytes(map(min, out, _shift(plane, pw, 0, -1)))
+
+
+def _blur(plane: bytes, pw: int) -> bytes:
+    """A 3 x 3 average (a one-pixel soft edge): across, then down."""
+    across = bytes(map(lambda a, b, c: (a + b + c) // 3, _shift(plane, pw, 1, 0), plane, _shift(plane, pw, -1, 0)))
+    return bytes(map(lambda a, b, c: (a + b + c) // 3, _shift(across, pw, 0, 1), across, _shift(across, pw, 0, -1)))
+
+
+def _curve(low: int, high: int) -> bytes:
+    """A lookup table that turns a blurred edge back into a short, smooth one (smoothstep between `low` and `high`)."""
+    table = bytearray(256)
+    for v in range(256):
+        t = min(1.0, max(0.0, (v - low) / max(1, high - low)))
+        table[v] = round(t * t * (3 - 2 * t) * 255)
+    return bytes(table)
+
+
+def clean_edges(px: bytearray, width: int, height: int, stride: int, trim: int = 1, feather: int = 1) -> bool:
+    """Tidy the rim of a cut-out logo, in place (`px` is Format_ARGB32 bytes):
+    1. `trim` pixels are taken off the outside, which is where a pale or dark fringe from the old background sits;
+    2. the rim is feathered (`feather` soft pixels, then pulled in again so it stays crisp, not smudged);
+    3. every rim pixel is given the colour of the nearest solid pixel inside the logo, so no trace of the old background's colour is left.
+    Returns whether anything changed. Pure Python on whole rows, so a 600-pixel logo takes well under a second."""
+    if width < 4 or height < 4 or len(px) < stride * height or (trim <= 0 and feather <= 0):
+        return False
+    pw = width + 2
+    alpha = bytearray(pw * (height + 2))
+    for y in range(height):
+        alpha[(y + 1) * pw + 1:(y + 1) * pw + 1 + width] = px[y * stride + 3:y * stride + width * 4:4]
+    before = bytes(alpha)
+    plane = before
+    for _ in range(max(0, trim)):
+        plane = _erode(plane, pw)
+    if feather > 0:
+        for _ in range(feather):
+            plane = _blur(plane, pw)
+        plane = bytes(map(min, plane.translate(_curve(60, 200)), before))  # never more than the picture had
+    if plane == before:
+        return False
+    # the colours: solid pixels well inside the shape (`inner`) are the truth; the rim copies the nearest of them
+    solid = plane.translate(bytes([0] * 250 + [1] * 6))
+    inner = solid
+    for _ in range(max(1, trim + feather)):
+        inner = bytes(map(min, inner, _shift(solid, pw, 1, 0)))
+        inner = bytes(map(min, inner, _shift(solid, pw, -1, 0)))
+        inner = bytes(map(min, inner, _shift(solid, pw, 0, 1)))
+        inner = bytes(map(min, inner, _shift(solid, pw, 0, -1)))
+        solid = inner
+    from itertools import compress
+    shrunk = bytes(map(min, inner, _shift(inner, pw, 1, 0)))
+    shrunk = bytes(map(min, shrunk, _shift(inner, pw, -1, 0), _shift(inner, pw, 0, 1), _shift(inner, pw, 0, -1)))
+    rim = bytes(map(lambda a, b: 1 if a and not b else 0, inner, shrunk))  # the solid pixels that touch something less solid
+    colour: dict[int, tuple[int, int, int]] = {}
+    frontier = list(compress(range(len(rim)), rim))
+    for i in frontier:
+        o = (i // pw - 1) * stride + (i % pw - 1) * 4
+        colour[i] = (px[o], px[o + 1], px[o + 2])
+    while frontier:  # spread outward one pixel at a time, so each rim pixel takes the colour of the nearest solid pixel
+        nxt: list[int] = []
+        for i in frontier:
+            c = colour[i]
+            for n in (i + 1, i - 1, i + pw, i - pw):
+                if n not in colour and plane[n] and not inner[n]:
+                    colour[n] = c
+                    nxt.append(n)
+        frontier = nxt
+    for y in range(height):  # the new see-through plane, a row at a time
+        px[y * stride + 3:y * stride + width * 4:4] = plane[(y + 1) * pw + 1:(y + 1) * pw + 1 + width]
+    for i, c in colour.items():
+        if not inner[i]:
+            o = (i // pw - 1) * stride + (i % pw - 1) * 4
+            px[o], px[o + 1], px[o + 2] = c
+    return True
+
+
+# ---- crisp: trace the logo's shapes as a vector (the vtracer package, optional) -----------------------------------------
+def vectorizer_available() -> bool:
+    """Whether the vtracer package (pip install vtracer) is there to trace with."""
+    try:
+        import vtracer  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def vectorize_svg(png: bytes) -> str:
+    """The shapes in a PNG logo as an SVG document (flat colours, smooth curves, small specks dropped). Raises ImportError without
+    vtracer, and whatever vtracer raises for a picture it cannot read."""
+    import vtracer
+    return vtracer.convert_raw_image_to_svg(
+        png, img_format="png", colormode="color", hierarchical="stacked", mode="spline", filter_speckle=4, color_precision=6,
+        layer_difference=16, corner_threshold=60, length_threshold=4.0, max_iterations=10, splice_threshold=45, path_precision=3)
 
 
 # ---- the choice -------------------------------------------------------------------------------------------------------

@@ -3,13 +3,15 @@ Tick or untick, then Apply; "Update all" brings every core Distill installed up 
 this file lays it out and keeps the worker thread's results on the UI thread (events named `emu_cores_*`, routed by `_em_event`)."""
 from __future__ import annotations
 
+from .widgets import symbolize
+
 import threading
 from pathlib import Path
 
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QBrush, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem,
 )
 
 from .. import libretro_cores as lc
@@ -17,7 +19,7 @@ from .. import recomps as rc
 from . import icons, msgbox
 from .emu_cards import break_path, pill_css, section_header
 from .theme import T
-from .widgets import accent_button, Card, fit_columns, hint
+from .widgets import accent_button, Card, fit_columns, hint, ToggleCheckBox
 
 CORE_FILTERS = ("All cores", "Installed", "Updates available", "Not installed", "For my library", "Recommended")
 STATUS_TEXT = {"missing": "", "current": "Installed", "update": "Update available", "unknown": "Installed", "local": "Installed (not on server)"}
@@ -67,7 +69,7 @@ class CoresMixin:
         self.emd_cores_filter.currentIndexChanged.connect(lambda _i: self._cores_fill())
         row.addWidget(self.emd_cores_filter)
         card.add(row)
-        self.emd_cores_all_kinds = QCheckBox("Include game engines, media players and tools")
+        self.emd_cores_all_kinds = ToggleCheckBox("Include game engines, media players and tools")
         self.emd_cores_all_kinds.toggled.connect(lambda _c: self._cores_fill())
         card.add(self.emd_cores_all_kinds)
 
@@ -113,10 +115,10 @@ class CoresMixin:
         self.emd_cores_cancel.setVisible(False)
         buttons.addWidget(self.emd_cores_cancel)
         buttons.addStretch(1)
-        self.emd_cores_refresh = QPushButton("Refresh")
+        self.emd_cores_refresh = symbolize(QPushButton("Refresh"), "refresh", "Refresh", width=44)
         self.emd_cores_refresh.clicked.connect(lambda: self._cores_load(force=True))
         buttons.addWidget(self.emd_cores_refresh)
-        self.emd_cores_open = QPushButton("Open cores folder")
+        self.emd_cores_open = symbolize(QPushButton("Open cores folder"), "folder-open", "Open cores folder", width=44)
         self.emd_cores_open.clicked.connect(self._cores_open_folder)
         buttons.addWidget(self.emd_cores_open)
         card.add(buttons)

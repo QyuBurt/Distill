@@ -7,8 +7,8 @@ from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLin
                                QTimeEdit, QVBoxLayout, QWidget)
 
 from ..netrules import DAYS, MAX_SEGMENTS, PAUSED, clean_one_line, normalize_proxy, parse_headers, RULES, HostRule, Rules, ScheduleRule, describe_schedule, save_rules, set_rules
-from .state import LABEL_W
-from .widgets import Card, hint, StepSwitch
+from .settings_rows import SettingRow, SettingsSection, icon_button
+from .widgets import hint, StepSwitch
 
 _DAY_CHOICES = (("Every day", (0, 1, 2, 3, 4, 5, 6)), ("Weekdays", (0, 1, 2, 3, 4)), ("Weekends", (5, 6)),
                 *((d, (i,)) for i, d in enumerate(DAYS)))
@@ -41,7 +41,7 @@ class _ScheduleRow(QWidget):
     def __init__(self, rule: ScheduleRule):
         super().__init__()
         grid = QGridLayout(self)  # two short lines instead of one long one, so the row never runs off the page
-        grid.setContentsMargins(0, 0, 0, 6)
+        grid.setContentsMargins(0, 4, 0, 10)
         grid.setHorizontalSpacing(8)
         self.days = QComboBox()
         self.days.addItems([name for name, _d in _DAY_CHOICES])
@@ -55,7 +55,7 @@ class _ScheduleRow(QWidget):
         self.limit.setValue(max(rule.kbps, 0) or 1024)
         self.mode.setCurrentIndex(0 if rule.kbps == 0 else 2 if rule.kbps == PAUSED else 1)
         self.mode.currentIndexChanged.connect(self._sync)
-        gone = QPushButton("Remove")
+        gone = icon_button("trash", "Remove this rule", danger=True)
         gone.clicked.connect(lambda _c=False: self.removed.emit(self))
         for col, w in enumerate((self.days, QLabel("from"), self.start, QLabel("to"), self.end)):
             grid.addWidget(w, 0, col)
@@ -86,7 +86,7 @@ class _HostRow(QWidget):
     def __init__(self, rule: HostRule):
         super().__init__()
         grid = QGridLayout(self)  # site and proxy on the first line, the limits on the second, request headers below
-        grid.setContentsMargins(0, 0, 0, 6)
+        grid.setContentsMargins(0, 4, 0, 10)
         grid.setHorizontalSpacing(8)
         self.host = QLineEdit(rule.host)
         self.host.setPlaceholderText("example.com")
@@ -125,7 +125,7 @@ class _HostRow(QWidget):
         self.extra.setToolTip("Any other request headers this site needs, as 'Name: value' lines. They are only ever sent to this "
                               "site, never on a redirect to another one.")
         self.extra.setFixedHeight(54)
-        gone = QPushButton("Remove")
+        gone = icon_button("trash", "Remove this rule", danger=True)
         gone.clicked.connect(lambda _c=False: self.removed.emit(self))
         grid.addWidget(self.referer, 2, 0, 1, 2)
         grid.addWidget(self.agent, 2, 2, 1, 3)
@@ -166,96 +166,102 @@ class RulesPanel(QWidget):
         self._timer.setInterval(600)
         self._timer.timeout.connect(self._save)
 
-        card = Card("Speed Limit")
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        label = QLabel("Overall limit")
-        label.setFixedSize(LABEL_W, 30)  # as tall as the stepper, so the text lines up with it
+        card = SettingsSection("Speed Limit")
         self.overall = StepSwitch()
         stops = sorted({*_LADDER, *([RULES.global_kbps] if RULES.global_kbps > 0 else [])})  # a saved odd value keeps its own stop
         for kbps in (*stops, 0):
-            self.overall.addItem("Unlimited" if kbps == 0 else _long(kbps), kbps,
-                                 "Unlimited: downloads run as fast as your connection allows." if kbps == 0
-                                 else f"Limited to {_long(kbps)}, shared by every download.")
+            self.overall.addItem("Unlimited" if kbps == 0 else _long(kbps), kbps)
         self.overall.setCurrentIndex(max(self.overall.findData(RULES.global_kbps), 0))
-        row.addWidget(label, 0, Qt.AlignmentFlag.AlignTop)
-        row.addWidget(self.overall, 1, Qt.AlignmentFlag.AlignTop)
-        card.add(row)
-        card.add(hint("Step from slow (left) to unlimited (right). Applies whenever no schedule window below matches."))
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        label = QLabel("Connections per file")
-        label.setFixedSize(LABEL_W, 30)
+        self.overall_note = hint("")  # what the stop means; it also applies whenever no schedule window matches
+        self.overall.valueChanged.connect(self._overall_words)
+        self._overall_words()
+        card.add(SettingRow("Overall limit", text_label=self.overall_note, controls=(self.overall,)))
         self.segments = StepSwitch()
         for n in range(1, MAX_SEGMENTS + 1):
-            self.segments.addItem("1 (off)" if n == 1 else str(n), n,
-                                  "One connection per file (off): the safest." if n == 1 else
-                                  f"{n} connections per file: big files (32 MB and up) are fetched in {n} parts at once.")
+            self.segments.addItem("1 (off)" if n == 1 else str(n), n)
         self.segments.setValue(RULES.segments)
-        self.segments.setToolTip("Splits big files (32 MB and up) into parts fetched at the same time, which helps on "
-                                 "servers that limit each connection. Some sites ban for it: set per-site values below.")
-        row.addWidget(label, 0, Qt.AlignmentFlag.AlignTop)
-        row.addWidget(self.segments, 1, Qt.AlignmentFlag.AlignTop)
+        self.segments_note = hint("")
+        self.segments.valueChanged.connect(self._segments_words)
+        self._segments_words()
+        tip = ("Splits big files (32 MB and up) into parts fetched at the same time, which helps on servers that limit each "
+               "connection, but some sites ban for it: set per-site values below. This multiplies with Parallel downloads: "
+               "4 files at once with 4 connections each is up to 16 connections. Fewer is gentler on servers.")
+        self.segments.setToolTip(tip)
+        row = SettingRow("Connections per file", text_label=self.segments_note, controls=(self.segments,))
+        row.setToolTip(tip)
         card.add(row)
-        card.add(hint("This multiplies with Parallel downloads: 4 files at once with 4 connections each is up to 16 "
-                      "connections. Fewer is gentler on servers."))
-        row = QHBoxLayout()
-        label = QLabel("Proxy")
-        label.setFixedWidth(LABEL_W)
         self.proxy = QLineEdit(RULES.proxy)
         self.proxy.setPlaceholderText("none (host:port or http://host:port)")
         self.proxy.setToolTip("An http(s) proxy for all downloads. SOCKS isn't supported. A password in the address is "
                               "saved in plain text in distill_rules.json: prefer a proxy that trusts your IP.")
-        row.addWidget(label)
-        row.addWidget(self.proxy, 1)
-        card.add(row)
-        card.add(hint("More than one connection can speed up big files on slow-per-connection servers, but some sites "
-                      "refuse or ban it. Per-site rules below override this."))
         self.problem = QLabel("")  # a proxy address that can't be saved yet
         self.problem.setObjectName("notice")
         self.problem.setWordWrap(True)
         self.problem.setVisible(False)
-        card.add(self.problem)
+        proxy_box = QWidget()
+        pl = QVBoxLayout(proxy_box)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(6)
+        pl.addWidget(self.proxy)
+        pl.addWidget(self.problem)
+        card.add(SettingRow("Proxy", "An http(s) proxy for all downloads.", below=proxy_box))
         self.now_label = hint("")
-        card.add(self.now_label)
+        card.add(SettingRow(text_label=self.now_label))
         lay.addWidget(card)
 
-        card = Card("Schedule")
-        card.add(hint("Full speed overnight, slow by day, or nothing on weekends. The first matching window wins; "
-                      "outside every window the overall limit applies. A window that ends before it starts runs "
-                      "past midnight."))
+        add = icon_button("plus", "Add a window")
+        add.clicked.connect(lambda _c=False: (self._add_schedule(ScheduleRule((0, 1, 2, 3, 4, 5, 6), 2 * 60, 8 * 60, 0)), self._timer.start()))
+        card = SettingsSection("Schedule", "clock", "Full speed overnight, slow by day, or nothing on weekends. The first matching window wins.",
+                               note_tip="Outside every window the overall limit applies. A window that ends before it starts runs past midnight.",
+                               tools=(add,))
+        self._sched_empty = hint("No windows: the overall limit always applies.")
         self._sched_box = QVBoxLayout()
-        card.add(self._sched_box)
+        self._sched_box.addWidget(self._sched_empty)
         self._sched: list[_ScheduleRow] = []
         for r in RULES.schedule:
             self._add_schedule(r)
-        add = QPushButton("Add a window")
-        add.clicked.connect(lambda _c=False: (self._add_schedule(ScheduleRule((0, 1, 2, 3, 4, 5, 6), 2 * 60, 8 * 60, 0)), self._timer.start()))
-        h = QHBoxLayout()
-        h.addWidget(add)
-        h.addStretch(1)
-        card.add(h)
+        card.add(self._rows_holder(self._sched_box))
         lay.addWidget(card)
 
-        card = Card("Per-Site Limits")
-        card.add(hint("Some sites ban or throttle too many connections. A rule for example.com also covers "
-                      "cdn.example.com; the most specific rule wins."))
+        add = icon_button("plus", "Add a site")
+        add.clicked.connect(lambda _c=False: self._add_host(HostRule("")))
+        card = SettingsSection("Per-Site Limits", "link", "Some sites ban or throttle too many connections. The most specific rule wins.",
+                               note_tip="A rule for example.com also covers cdn.example.com.", tools=(add,))
+        self._host_empty = hint("No site rules yet.")
         self._host_box = QVBoxLayout()
-        card.add(self._host_box)
+        self._host_box.addWidget(self._host_empty)
         self._hosts: list[_HostRow] = []
         for r in RULES.hosts:
             self._add_host(r)
-        add = QPushButton("Add a site")
-        add.clicked.connect(lambda _c=False: self._add_host(HostRule("")))
-        h = QHBoxLayout()
-        h.addWidget(add)
-        h.addStretch(1)
-        card.add(h)
+        card.add(self._rows_holder(self._host_box))
         lay.addWidget(card)
 
         for sig in (self.overall.valueChanged, self.segments.valueChanged, self.proxy.textChanged):
             sig.connect(lambda *_: self._timer.start())
         self._refresh_now()
+
+    @staticmethod
+    def _rows_holder(box: QVBoxLayout) -> QWidget:
+        """A list the person adds to and removes from, as one row of a section."""
+        holder = QWidget()
+        box.setContentsMargins(18, 10, 18, 6)
+        box.setSpacing(8)
+        holder.setLayout(box)
+        return holder
+
+    def _show_empty(self) -> None:
+        self._sched_empty.setVisible(not self._sched)
+        self._host_empty.setVisible(not self._hosts)
+
+    def _overall_words(self, *_args) -> None:
+        kbps = self.overall.value()
+        self.overall_note.setText("Unlimited: downloads run as fast as your connection allows." if kbps == 0
+                                  else f"Limited to {_long(kbps)}, shared by every download. Applies whenever no schedule window matches.")
+
+    def _segments_words(self, *_args) -> None:
+        n = self.segments.value()
+        self.segments_note.setText("One connection per file (off): the safest." if n == 1
+                                   else f"{n} connections per file: big files (32 MB and up) are fetched in {n} parts at once.")
 
     def _add_schedule(self, rule: ScheduleRule) -> None:
         row = _ScheduleRow(rule)
@@ -263,6 +269,7 @@ class RulesPanel(QWidget):
         row.changed.connect(self._timer.start)
         self._sched.append(row)
         self._sched_box.addWidget(row)
+        self._show_empty()
 
     def _add_host(self, rule: HostRule) -> None:
         row = _HostRow(rule)
@@ -270,11 +277,13 @@ class RulesPanel(QWidget):
         row.changed.connect(self._timer.start)
         self._hosts.append(row)
         self._host_box.addWidget(row)
+        self._show_empty()
 
     def _drop(self, widget: QWidget, rows: list, box: QVBoxLayout) -> None:
         rows.remove(widget)
         box.removeWidget(widget)
         widget.deleteLater()
+        self._show_empty()
         self._timer.start()
 
     def hideEvent(self, event) -> None:

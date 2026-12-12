@@ -10,7 +10,7 @@ import re
 
 from dataclasses import dataclass
 
-TOOL, DL, ART = "tool", "dl", "art"  # ART: the Games page fetching covers and details in the background
+TOOL, DL, ART, IMPORT = "tool", "dl", "art", "import"  # ART: the Games page fetching covers and details in the background; IMPORT: a YouTube Music library import
 
 
 def view_of(mode: str) -> str:
@@ -59,16 +59,19 @@ def bar_targets(tool: tuple[str, str] | None, dl: tuple[str, str] | None, curren
     return [t for t in found if t[1] != current_page]
 
 
-def bar_jobs(tool: tuple[str, str] | None, dl: tuple[str, str] | None, art: tuple[str, str] | None = None) -> list[tuple[str, str, str]]:
+def bar_jobs(tool: tuple[str, str] | None, dl: tuple[str, str] | None, art: tuple[str, str] | None = None,
+             imp: tuple[str, str] | None = None) -> list[tuple[str, str, str]]:
     """The jobs the bar along the bottom stands for: every one that is running, whichever page is on screen, a conversion first, then the
-    download, then the Games page's cover and details fetch. Each is (view, page, what it is doing); `tool`, `dl` and `art` are (page, what it
-    is doing) or None. The bar is the one progress bar in the window: it shows while any job runs, and clicking it goes to the page that is
+    download, then the Games page's cover and details fetch, then a YouTube Music import. Each is (view, page, what it is doing); `tool`, `dl`,
+    `art` and `imp` are (page, what it is doing) or None. The bar is the one progress bar in the window: it shows while any job runs, and clicking it goes to the page that is
     doing the work."""
     found = [(TOOL, *tool)] if tool is not None else []
     if dl is not None:
         found.append((DL, *dl))
     if art is not None:
         found.append((ART, *art))
+    if imp is not None:
+        found.append((IMPORT, *imp))
     return found
 
 

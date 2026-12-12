@@ -32,7 +32,7 @@ from .games_widgets import ROMM_COLOUR, ElideLabel, StarRating
 from .recomp_dialog import EMPTY_NOTE, REMOVED_NOTE, CoverSearchDialog, PosterBox, _caption, _icon_button, _stack, pick_picture
 from .tabs import MediaTabs
 from .theme import T
-from .widgets import cancel_button, AnimCheckBox, StatusLabel, accent_button, hint, symbolize
+from .widgets import cancel_button, StatusLabel, accent_button, hint, symbolize, ToggleCheckBox
 
 
 def _save_png(src: Path, dst: Path) -> bool:
@@ -785,7 +785,7 @@ class LibrariesDialog(FramelessDialog):
         foot = QHBoxLayout()
         foot.setContentsMargins(20, 12, 20, 14)
         foot.setSpacing(10)
-        self.scan_open = AnimCheckBox("Scan when I open Games")
+        self.scan_open = ToggleCheckBox("Scan when I open Games", leading=True)
         self.scan_open.setToolTip("Look through these folders for new and removed games each time you open the Games page.")
         self.scan_open.setChecked(store.setting("scan_on_open") == "1")
         self.scan_open.toggled.connect(lambda on: store.set_setting("scan_on_open", "1" if on else "0"))
@@ -951,7 +951,7 @@ class LibrariesDialog(FramelessDialog):
         choose.clicked.connect(self._pick_dat_folder)
         top.addWidget(choose)
         if folder:
-            clear = QPushButton("Clear")
+            clear = symbolize(QPushButton("Clear"), "eraser", "Clear", width=44)
             clear.setAutoDefault(False)
             clear.clicked.connect(lambda: self._set_dat_folder(""))
             top.addWidget(clear)
@@ -1518,7 +1518,7 @@ class RetroAchievementsDialog(FramelessDialog):
         foot = QHBoxLayout()
         foot.setContentsMargins(20, 12, 20, 14)
         foot.setSpacing(8)
-        get = QPushButton("Get key...")
+        get = symbolize(QPushButton("Get key..."), "external", "Get key...", width=44)
         get.setAutoDefault(False)
         get.clicked.connect(lambda: webbrowser.open("https://retroachievements.org/controlpanel.php"))
         test = QPushButton("Test")

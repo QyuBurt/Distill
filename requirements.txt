@@ -5,3 +5,4 @@ mutagen>=1.47
 pyzstd>=0.15
 curl_cffi>=0.7  # lets Distill past KHInsider's Cloudflare check (the Media page's main source); without it only archive.org is used
 ytmusicapi==1.12.4
+vtracer>=0.6  # optional: the logo editor's "Crisp (vector)" button; without it the button is greyed out
