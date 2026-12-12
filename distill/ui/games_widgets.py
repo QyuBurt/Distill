@@ -176,7 +176,7 @@ class GameDelegate(QStyledItemDelegate):
             p.drawPixmap(int(box.center().x() - 7), int(box.center().y() - 7), icons.pixmap("heart-filled", FAV_COLOUR, 14))  # a heart: a star here means a rating
         if hovered or g.rating or self.win.gm_list.rate_state(gid)[0] > 0:  # an unrated game's empty star waits for the pointer; a rating always shows
             self._paint_rating(p, option, poster, g, gid)
-        versions = len(self.win._gm_groups.get(gid, ()))
+        versions = len(gm.visible_versions(self.win._gm_groups.get(gid, [])))
         lift = 0
         if g.source:  # a game from the player's RomM server wears its chip bottom-left (an icon; the server's name is its tooltip), and a bar fills along the bottom while it installs
             chip = source_chip_rect(poster)

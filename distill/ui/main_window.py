@@ -552,11 +552,14 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._settings_save()
         self._dl_save_session()
         event.accept()
-        self.hide()  # (a top-level window is hidden at once: no need to run the event loop to see it go)
+        # No self.hide() either: hiding a window runs every app-wide event filter, and the crash log shows an access violation inside one
+        # (dropglow.py) at exactly this point. The process ends on the next lines and takes the window with it.
         # No QApplication.processEvents() here. It ran Qt code (every event filter, deferred deletes) on windows that were already being
         # torn down, and it is where Distill.pyw's crash log recorded a Windows access violation again and again. Nothing after this line
         # needs the event loop: everything was saved above, and the process ends on the next line.
-        os._exit(0)  # worker threads may still be inside a (non-interruptible) extraction
+        from ..app import _hard_exit  # imported here: app.py imports this window
+        _hard_exit(0)  # worker threads may still be inside a (non-interruptible) extraction. TerminateProcess, not os._exit: os._exit still runs
+        # every DLL's shutdown code (Qt's, libtorrent's), which is the access violation the crash log shows here
 
     def _build_ui(self) -> None:
         self._build_settings_dialog()  # tool paths and download options live here, not on each page

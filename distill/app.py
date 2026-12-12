@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import ctypes
 import os
 import sys
@@ -88,6 +89,27 @@ def self_test(report_path: Path | None) -> int:
     return report.exit_code()
 
 
+def collect_garbage_on_gui_thread() -> QTimer:
+    """Run Python's cyclic garbage collector only from the GUI thread.
+
+    The crash log shows a Windows access violation while a cover-fetching worker thread was "Garbage-collecting": Python ran a collection
+    inside whichever thread happened to allocate next, and that collection freed Qt objects (pixmaps, widgets kept alive in cycles) outside
+    the thread they belong to. So automatic collection is switched off and a timer on the GUI thread does it instead: a quick young-object
+    pass every second, a middle one every 5 s, a full one every minute. Memory use is the same; only the thread it is freed on changes."""
+    gc.disable()
+    ticks = [0]
+
+    def tick() -> None:
+        ticks[0] += 1
+        gc.collect(2 if ticks[0] % 60 == 0 else 1 if ticks[0] % 5 == 0 else 0)
+
+    timer = QTimer()
+    timer.setInterval(1000)
+    timer.timeout.connect(tick)
+    timer.start()
+    return timer
+
+
 def _hard_exit(code: int) -> None:
     """End the process at once. os._exit still runs ExitProcess, which lets Qt's and libtorrent's DLLs run their shutdown
     code (the 0xC0000005 seen after a pass); TerminateProcess skips all of it."""
@@ -119,6 +141,7 @@ def main() -> int:
     if links and magnet.send_to_running(links):
         return 0  # an open Distill took it
     prepare(app)
+    _keep_alive.append(collect_garbage_on_gui_thread())  # (kept in a list: a timer nobody holds is freed and stops)
     splash = BootSplash.start()  # the logo, filling while the window is built; nothing else is on screen until it is ready
     window = DistillWindow()
     splash.allow(window)

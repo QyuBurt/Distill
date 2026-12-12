@@ -1079,11 +1079,12 @@ def _fold_switch_dlc(groups: dict[tuple[str, str], list[Game]]) -> list[list[Gam
             target = owners.get(files[0].base_id)
             if target is not None and target != i and all(f.base_id == files[0].base_id for f in files):
                 merged[i] = target
-    out = []
-    for i, versions in enumerate(lists):
-        if i not in merged:
-            out.append(versions + [g for j, other in enumerate(lists) if merged.get(j) == i for g in other])
-    return out
+    if not merged:
+        return lists
+    extra: dict[int, list[Game]] = {}
+    for j, target in merged.items():
+        extra.setdefault(target, []).extend(lists[j])
+    return [versions + extra.get(i, []) for i, versions in enumerate(lists) if i not in merged]
 
 
 def group_versions(games: list[Game]) -> list[tuple[Game, list[Game]]]:
