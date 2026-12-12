@@ -1,4 +1,4 @@
-"""Closing the window saves everything, hides the window and ends the process. It must not run the event loop in between: that ran Qt code
+"""Closing the window saves everything and ends the process at once (TerminateProcess). It must not run the event loop in between: that ran Qt code
 on windows already being torn down, and every Windows "access violation" in the crash log happened inside that one call."""
 import ast
 import unittest
@@ -20,11 +20,14 @@ class ShutdownTests(unittest.TestCase):
         self.assertNotIn("processEvents", called)
         self.assertNotIn("exec", called)
 
-    def test_it_saves_then_hides_then_ends_the_process(self):
+    def test_it_saves_then_ends_the_process_without_hiding_or_os_exit(self):
         steps = [ast.unparse(s) for s in close_event().body]
-        order = [next(i for i, text in enumerate(steps) if marker in text) for marker in ("_settings_save()", "self.hide()", "os._exit(0)")]
-        self.assertEqual(order, sorted(order))  # (everything is written before the window goes)
-        self.assertEqual(len(steps) - 1, order[-1], "nothing may follow os._exit(0)")
+        order = [next(i for i, text in enumerate(steps) if marker in text) for marker in ("_settings_save()", "_hard_exit(0)")]
+        self.assertEqual(order, sorted(order))  # (everything is written before the process ends)
+        self.assertEqual(len(steps) - 1, order[-1], "nothing may follow _hard_exit(0)")
+        called = [n.func.attr for n in ast.walk(close_event()) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]
+        self.assertNotIn("hide", called)  # hiding runs every app-wide event filter: an access violation in one is in the crash log
+        self.assertNotIn("_exit", called)  # os._exit still runs the DLLs' shutdown code; _hard_exit is TerminateProcess
 
 
 if __name__ == "__main__":
