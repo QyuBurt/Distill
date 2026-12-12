@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import switchfiles
 from .fingerprint import quick_fingerprint
 
 INVITE_TAG = "DPARTY1"
@@ -54,20 +55,8 @@ def valid_passphrase(text: str) -> bool:
 
 
 # ---- reading a Switch game's name and files ---------------------------------------------------------------------------
-_TITLE_TAG = re.compile(r"\[([0-9A-Fa-f]{16})\]")
-_VERSION_TAG = re.compile(r"\[v(\d+)\]", re.IGNORECASE)
-
-
-def name_tags(name: str) -> tuple[str, str]:
-    """(title id, version) from the tags dumps carry in their file names: 'Game [0100ABC001234000][v131072].nsp'. '' for what isn't there."""
-    t, v = _TITLE_TAG.search(name or ""), _VERSION_TAG.search(name or "")
-    return (t.group(1).upper() if t else ""), (v.group(1) if v else "")
-
-
-def base_title_id(title_id: str) -> str:
-    """The game an update belongs to: an update's title id is its game's with 800 at the end."""
-    tid = (title_id or "").upper()
-    return tid[:-3] + "000" if len(tid) == 16 and tid.endswith("800") else tid
+name_tags = switchfiles.name_tags  # (title id, version) from the tags in a dump's file name
+base_title_id = switchfiles.base_title_id  # the game an update or DLC belongs to (shared with the library: see switchfiles.py)
 
 
 _SIG_SPACE = {0x010000: 0x200 + 0x3C, 0x010001: 0x100 + 0x3C, 0x010002: 0x3C + 0x40,

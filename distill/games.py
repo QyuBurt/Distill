@@ -28,6 +28,7 @@ from . import artsources
 from . import knownmerges
 from . import lbdump
 from . import regionorder
+from . import switchfiles
 from . import launchprofile as lp
 from . import libretro_cores as lc
 from . import recomps as rc
@@ -1056,17 +1057,73 @@ def _region_rank(region: str, path: str = "") -> tuple[int, int]:
     return regionorder.rank(region, path)
 
 
+def _file_name(g: Game) -> str:
+    return Path(g.path).name
+
+
+def _fold_switch_dlc(groups: dict[tuple[str, str], list[Game]]) -> list[list[Game]]:
+    """DLC with a name of its own ('Booster Course Pass') joins its game when its title id says which game it belongs to and that game is
+    in the library. DLC whose game isn't there stays a group of its own, so it is still seen."""
+    owners: dict[str, int] = {}  # a game's title id -> the index of the group holding that game's own file
+    lists = list(groups.values())
+    for i, versions in enumerate(lists):
+        for g in versions:
+            if switchfiles.is_switch(g.system):
+                f = switchfiles.classify(_file_name(g))
+                if f.kind == switchfiles.BASE and f.title_id:
+                    owners.setdefault(f.title_id, i)
+    merged: dict[int, int] = {}
+    for i, versions in enumerate(lists):
+        files = [switchfiles.classify(_file_name(g)) for g in versions if switchfiles.is_switch(g.system)]
+        if files and len(files) == len(versions) and all(f.kind == switchfiles.DLC and f.certain and f.base_id for f in files):
+            target = owners.get(files[0].base_id)
+            if target is not None and target != i and all(f.base_id == files[0].base_id for f in files):
+                merged[i] = target
+    out = []
+    for i, versions in enumerate(lists):
+        if i not in merged:
+            out.append(versions + [g for j, other in enumerate(lists) if merged.get(j) == i for g in other])
+    return out
+
+
 def group_versions(games: list[Game]) -> list[tuple[Game, list[Game]]]:
-    """(the version to show, all the versions) for each game, in the order the games came in. The one shown is a favourite, else the
-    last played, else the best version in the player's language and region order, else the first."""
+    """(the version to show, all the versions) for each game, in the order the games came in. The one shown is, for a Switch game, its own
+    game file (never an update or DLC, even a favourite one); then a favourite, else the last played, else the best version in the
+    player's language and region order, else the first. A Switch game's update and DLC files are in the list (an action on the poster
+    reaches them) but `visible_versions` leaves them out of what is counted and listed."""
     groups: dict[tuple[str, str], list[Game]] = {}
     for g in games:
         groups.setdefault(version_key(g), []).append(g)
     out = []
-    for versions in groups.values():
-        shown = min(enumerate(versions), key=lambda iv: (not iv[1].favorite, -iv[1].last_played, _region_rank(iv[1].region, iv[1].path), iv[0]))[1]
+    for versions in _fold_switch_dlc(groups):
+        def rank(iv):
+            g = iv[1]
+            role = switchfiles.role_rank(_file_name(g)) if switchfiles.is_switch(g.system) else 0
+            return (role, not g.favorite, -g.last_played, _region_rank(g.region, g.path), iv[0])
+        shown = min(enumerate(versions), key=rank)[1]
         out.append((shown, versions))
     return out
+
+
+def visible_versions(versions: list[Game]) -> list[Game]:
+    """The versions to count and list: for a Switch game only the game's own file(s), not its updates and DLC (see switchfiles.playable).
+    Other platforms are untouched."""
+    if not versions or not all(switchfiles.is_switch(g.system) for g in versions):
+        return list(versions)
+    return switchfiles.playable(versions, _file_name)
+
+
+def switch_choices(games: list[Game]) -> list[tuple[Game, str]]:
+    """(game, label) for every Switch game that can be started, each once, sorted by name. A game kept in two formats is listed for each,
+    with the format after the name."""
+    out = []
+    for shown, versions in group_versions([g for g in games if switchfiles.is_switch(g.system)]):
+        files = visible_versions(versions)
+        if shown not in files:
+            files = [shown]
+        for g in files:
+            out.append((g, shown.name if len(files) == 1 else f"{shown.name} ({g.kind})" if g.kind else shown.name))
+    return sorted(out, key=lambda gl: gl[1].casefold())
 
 
 def version_label(g: Game) -> str:

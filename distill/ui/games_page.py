@@ -972,7 +972,7 @@ class GamesMixin:
             item = QListWidgetItem()
             item.setData(ID_ROLE, g.id)
             item.setSizeHint(self._gm_cell_size())
-            versions = len(self._gm_groups.get(g.id, ()))
+            versions = len(gm.visible_versions(self._gm_groups.get(g.id, [])))
             item.setToolTip(f"{g.name}\n{g.system}" + (f", {g.region}" if g.region else "") + (f"\n{versions} versions in your library" if versions > 1 else "")
                             + (f"\n{g.discs} discs" if g.discs > 1 else ""))
             self.gm_list.addItem(item)
@@ -1467,7 +1467,7 @@ class GamesMixin:
                 item = QTableWidgetItem(gm.column_text(g, key, now))
                 if c == 0:
                     item.setData(ID_ROLE, g.id)
-                    versions = len(self._gm_groups.get(g.id, ()))
+                    versions = len(gm.visible_versions(self._gm_groups.get(g.id, [])))
                     item.setToolTip(f"{g.name}\n{g.system}" + (f", {g.region}" if g.region else "") + (f"\n{versions} versions in your library" if versions > 1 else ""))
                 if key in ("year", "rating", "last_played", "play_seconds", "added"):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -2798,7 +2798,7 @@ class GamesMixin:
 
     def _gm_fill_versions(self, g: gm.Game) -> None:
         """The Version box on a game's page, for a game that has more than one version in the library."""
-        versions = self._gm_groups.get(self._gm_group_of.get(g.id, g.id), [])
+        versions = gm.visible_versions(self._gm_groups.get(self._gm_group_of.get(g.id, g.id), []))  # a Switch game's updates and DLC aren't versions
         box = self.gmd_version
         box.blockSignals(True)
         box.clear()

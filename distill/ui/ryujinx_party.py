@@ -320,7 +320,8 @@ class PartyMixin:
         return inst, data, cfg
 
     def _party_choices(self) -> list[Choice]:
-        return [Choice(g.id, g.name, g.path) for g in self.gm_store.games(system="Switch") if g.installed and g.path]
+        games = [g for g in self.gm_store.games(system="Switch") if g.installed and g.path]
+        return [Choice(g.id, label, g.path) for g, label in gm.switch_choices(games)]  # each game once, not its updates and DLC
 
     def _party_open(self, host: bool) -> None:
         try:
