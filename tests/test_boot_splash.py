@@ -22,6 +22,33 @@ class BootSplashTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_a_widget_shown_before_it_has_a_parent_is_not_lost_for_good(self):
+        """Rows make their title label with no parent, show it, and add it to their layout a line later. The stray guard hides a window that
+        shows itself while start-up runs, and it used to hide that label for good: every row title and description on the Settings pages
+        was gone. Once it has a parent the label is shown again; one that never gets a parent stays hidden."""
+        from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+        from distill.ui import boot_splash
+        splash = boot_splash.BootSplash.start()
+        try:
+            row = QWidget()
+            splash.allow(row)  # (the page the row belongs to is the main window's: not a stray)
+            lay = QVBoxLayout(row)
+            title, stray = QLabel("Save to"), QLabel("never parented")
+            title.setVisible(True)  # (what SettingRow does)
+            stray.setVisible(True)
+            QApplication.processEvents()
+            self.assertFalse(title.isVisible())  # a top-level window while it has no parent: kept off the screen
+            lay.addWidget(title)
+            row.show()
+            QApplication.processEvents()
+            self.assertTrue(title.isVisible())  # a part of the row now, and it shows with it
+            self.assertFalse(stray.isVisible())  # a real stray stays hidden
+            row.close()
+        finally:
+            splash._stop_guard()
+            boot_splash._current = None
+            splash.close()
+
     def test_advance_without_a_splash_does_nothing(self):
         from distill.ui import boot_splash
         boot_splash._current = None

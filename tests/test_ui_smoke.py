@@ -1293,9 +1293,6 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         from distill.ui.games_widgets import NotesEdit
         from distill.ui.widgets import FolderStrip
 
-        win = self.make_window()
-        self.addCleanup(win.close)
-        win.show()
         strip = FolderStrip("Emulators folder", "Not set.", "tip", QPushButton("Browse"))
         self.assertEqual(strip.text(), "")
         strip.setText(r"D:\Games\Emulation\Emulators")
@@ -1319,11 +1316,8 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         from PySide6.QtWidgets import QCheckBox
         from distill.ui.widgets import ToggleCheckBox
 
-        win = self.make_window()
-        self.addCleanup(win.close)
-        win.show()
-        row = ToggleCheckBox("Extract archives first", win, detail="A note under it.")
-        lead = ToggleCheckBox("Include subfolders", win, leading=True)
+        row = ToggleCheckBox("Extract archives first", detail="A note under it.")
+        lead = ToggleCheckBox("Include subfolders", leading=True)
         self.assertIsInstance(row, QCheckBox)
         self.assertEqual(row.text(), "Extract archives first")
         row.setText("Verify each CHD")

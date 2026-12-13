@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import time
+import weakref
 
 from PySide6.QtCore import QEasingCurve, QEvent, QEventLoop, QObject, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QGuiApplication
@@ -30,18 +31,43 @@ def advance(frac: float) -> None:
 
 
 class _StrayGuard(QObject):
-    """While start-up runs, a top-level window other than the splash and the main window is hidden as it shows."""
+    """While start-up runs, a top-level window other than the splash and the main window is hidden as it shows.
+
+    A widget that is made before it has a parent (a QLabel, say) and then shown, `label.setVisible(True)`, is a top-level window for that moment:
+    Qt really would put it on screen. Plenty of the app's rows do exactly that and are put into their layout a line later. Hiding such a widget
+    for good (hide() marks it as hidden *on purpose*, and that survives being given a parent) is what made every row title and description on
+    the Settings pages vanish. So what is hidden is remembered, and the moment it is given a parent it is shown again: it is part of a page now,
+    and shows when its page does. Only a widget that never gets a parent (a real stray) stays hidden."""
 
     def __init__(self, allowed: list[QWidget]):
         super().__init__()
         self._allowed = allowed
+        self._held: "weakref.WeakSet[QWidget]" = weakref.WeakSet()
 
     def eventFilter(self, obj, event) -> bool:
-        if event.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow() and obj not in self._allowed \
+        kind = event.type()
+        if kind == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow() and obj not in self._allowed \
                 and not isinstance(obj, QMessageBox):  # a crash report must still be seen
+            self._held.add(obj)
             obj.hide()
             return True
+        if kind == QEvent.Type.ParentChange and isinstance(obj, QWidget) and obj in self._held:
+            QTimer.singleShot(0, lambda w=obj: self._give_back(w))  # (not inside setParent itself: Qt is still sorting out the widget's state there)
         return False
+
+    def _give_back(self, widget: QWidget) -> None:
+        """A widget that was hidden as a stray has been given a parent: show it as its owner asked when it showed it (it appears with its page)."""
+        try:
+            if widget in self._held and widget.parentWidget() is not None:
+                self._held.discard(widget)
+                widget.setVisible(True)
+        except RuntimeError:  # already deleted
+            pass
+
+    def give_back_all(self) -> None:
+        """When start-up ends: whatever got a parent since is shown; what is still on its own stays hidden."""
+        for widget in list(self._held):
+            self._give_back(widget)
 
 
 class BootSplash(QWidget):
@@ -137,6 +163,7 @@ class BootSplash(QWidget):
         if self._guarding:
             self._guarding = False
             QApplication.instance().removeEventFilter(self._guard)
+            self._guard.give_back_all()
 
     def _gone(self) -> None:
         global _current
