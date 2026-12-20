@@ -8,10 +8,12 @@ import math
 import os
 import time
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRect, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRect, QSignalBlocker, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QDialog, QGraphicsOpacityEffect, QHeaderView, QLabel,
                                QPlainTextEdit, QProgressBar, QScrollArea, QWidget)
 
+from .. import attractmath
 from ..layout import LOGS_DIR
 from . import framemath
 
@@ -440,9 +442,12 @@ class _Presence(QObject):
             self._own_effect()
         self.goal = on
         end = 1.0 if on else 0.0
-        self.anim.setStartValue(self.t)
-        self.anim.setEndValue(end)
-        self.anim.setDuration(max(60, round(duration * abs(end - self.t))))
+        # Reconfiguring a stopped animation can emit its *previous* end
+        # value, forcing the whole page to lay out twice before frame one.
+        with QSignalBlocker(self.anim):
+            self.anim.setStartValue(self.t)
+            self.anim.setEndValue(end)
+            self.anim.setDuration(max(60, round(duration * abs(end - self.t))))
         self.anim.start()
 
     def _own_effect(self) -> None:
@@ -609,8 +614,6 @@ class SmoothWheel(QObject):
     resistance, and when the wheel stops it springs back and settles into place."""
     STEP = 70
     TAU = 80.0  # ms: the time constant of the chase - about 95% of the way after three of these; a lone notch lands in ~0.3 s
-    TICK_MS = 8  # default interval; shorter at high refresh rates so more frames get a new position
-    MAX_TICK_HZ = 250.0  # bound the repaint cost of a glide (a 4 ms timer)
 
     def __init__(self, view: QAbstractScrollArea, bounce: bool = False):
         super().__init__(view)
@@ -633,8 +636,7 @@ class SmoothWheel(QObject):
         self.target: float | None = None
         self._pos = 0.0  # where the glide has got to, in fractional pixels (the bar itself only takes whole ones)
         self._last = 0.0
-        self._anim = QTimer(self, interval=self.TICK_MS)  # the glide's clock: stop() ends it where it is
-        self._anim.setTimerType(Qt.TimerType.PreciseTimer)
+        self._anim = frame_timer(self, view)  # the glide's clock, one step for every refresh of the screen: stop() ends it where it is
         self._anim.timeout.connect(self._step)
         view.viewport().installEventFilter(self)
 
@@ -650,9 +652,7 @@ class SmoothWheel(QObject):
             self._last = time.monotonic()
         self.target = new
         if not self._anim.isActive():
-            screen = self.view.screen()
-            hz = screen.refreshRate() if screen is not None else 0.0
-            self._anim.start(min(self.TICK_MS, framemath.refresh_interval_ms(hz, cap=self.MAX_TICK_HZ)))
+            self._anim.start(frame_ms(self.view))
         return True
 
     def _step(self) -> None:
@@ -739,23 +739,21 @@ def wants_smooth_scroll(view: QAbstractScrollArea) -> bool:
     return view.window().windowType() != Qt.WindowType.Popup
 
 
-class _ScrollEverywhere(QObject):
-    """Gives every scroll surface the glide the first time it is shown, so a page, a dialog or a list added later is
-    covered without anyone remembering to ask."""
+class _ShowFilter(QObject):
+    """One application-wide filter for the two things that happen when a widget is first shown. (Every event of every object in the program
+    passes through each app-wide filter as a call into Python, so two filters that both only care about Show cost twice what one does.)
+
+    - Every scroll surface gets the glide the first time it is shown, so a page, a dialog or a list added later is covered without anyone
+      remembering to ask.
+    - Each dialog window fades in the first time it is shown (140 ms), so none of them blinks into existence."""
 
     def eventFilter(self, obj, event) -> bool:
-        if event.type() == QEvent.Type.Show and isinstance(obj, QAbstractScrollArea) \
-                and getattr(obj, "_smooth_wheel", None) is None and wants_smooth_scroll(obj):
-            smooth_scroll(obj, bounce=True)
-        return False
-
-
-class _DialogFade(QObject):
-    """Fades each dialog window in the first time it is shown (140 ms), so none of them blinks into existence."""
-
-    def eventFilter(self, obj, event) -> bool:
-        if event.type() == QEvent.Type.Show and isinstance(obj, QDialog) and obj.isWindow() \
-                and not event.spontaneous() and on():
+        if event.type() != QEvent.Type.Show:
+            return False
+        if isinstance(obj, QAbstractScrollArea):
+            if getattr(obj, "_smooth_wheel", None) is None and wants_smooth_scroll(obj):
+                smooth_scroll(obj, bounce=True)
+        elif isinstance(obj, QDialog) and obj.isWindow() and not event.spontaneous() and on():
             obj.setWindowOpacity(0.0)
             anim = QVariantAnimation(obj, duration=140, startValue=0.0, endValue=1.0)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -766,14 +764,20 @@ class _DialogFade(QObject):
         return False
 
 
+def _show_filter(app) -> _ShowFilter:
+    flt = getattr(app, "_show_filter", None)
+    if flt is None:
+        flt = app._show_filter = _ShowFilter(app)
+        app.installEventFilter(flt)
+    return flt
+
+
 def install_dialog_fade(app) -> None:
-    app._dialog_fade = _DialogFade(app)
-    app.installEventFilter(app._dialog_fade)
+    app._dialog_fade = _show_filter(app)
 
 
 def install_smooth_scroll(app) -> None:
-    app._scroll_everywhere = _ScrollEverywhere(app)
-    app.installEventFilter(app._scroll_everywhere)
+    app._scroll_everywhere = _show_filter(app)
 
 
 # ---- frame-by-frame animations ------------------------------------------------------------------------------------------
@@ -783,12 +787,74 @@ def frame_ms(widget: QWidget) -> int:
     return framemath.refresh_interval_ms(screen.refreshRate() if screen is not None else 0.0)
 
 
-def frame_timer(parent: QObject) -> QTimer:
-    """A timer for drawing frames. Qt's default timer snaps to the system clock (about 15 ms on Windows), so frames arrive unevenly
-    and the motion looks choppy; a precise one keeps time. Start it with `start(frame_ms(widget))`."""
-    timer = QTimer(parent)
-    timer.setTimerType(Qt.TimerType.PreciseTimer)
-    return timer
+class PacedTimer(QTimer):
+    """A timer for drawing frames, in step with the screen. It stands in for a QTimer (start(ms), stop(), isActive(), interval(), timeout), but
+    never waits a whole number of milliseconds between frames: that is 62.5 fps on a 60 Hz screen (a frame dropped or doubled every so often,
+    a beat you can see) and the wrong pace on any other. Instead every frame is aimed at an absolute time one screen refresh after the last
+    aim (attractmath.FramePacer), so the rounding of one frame is made up by the next and the long-run rate is exactly the refresh rate.
+
+    The screen is the one the widget is on, read each time the timer starts. The interval is only a hint of how often a frame is wanted:
+    about one refresh (what frame_ms gives) is every refresh; a longer one (a soft sweep that wants ~40 fps) is the nearest whole number of
+    refreshes. Screens faster than 280 Hz are drawn at half (or a third...) of their rate, still on a refresh. After a stall it starts
+    again from now rather than racing to catch up."""
+    hz_override: float | None = None  # a test's stand-in for the screen
+
+    def __init__(self, parent: QObject | None = None, widget: QWidget | None = None):
+        super().__init__(parent)
+        QTimer.setTimerType(self, Qt.TimerType.PreciseTimer)
+        self._widget = widget if widget is not None else parent if isinstance(parent, QWidget) else None
+        self._beat = QTimer(self)
+        self._beat.setTimerType(Qt.TimerType.PreciseTimer)
+        self._beat.setSingleShot(True)
+        self._beat.timeout.connect(self._fire)
+        self._pacer = attractmath.FramePacer(1.0 / framemath.FALLBACK_FPS)
+        self._live = False
+
+    def _hz(self) -> float:
+        if self.hz_override is not None:
+            return self.hz_override
+        screen = self._widget.screen() if self._widget is not None else None
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        return screen.refreshRate() if screen is not None else 0.0
+
+    def _retune(self) -> None:
+        self._pacer = attractmath.FramePacer(framemath.frame_period(self._hz(), self.interval()))
+
+    def start(self, msec: int | None = None) -> None:  # noqa: N802 - Qt's name
+        if msec is not None:
+            QTimer.setInterval(self, int(msec))
+        self._retune()
+        self._live = True
+        self._beat.start(self._pacer.delay_ms(time.monotonic()))
+
+    def stop(self) -> None:
+        self._live = False
+        self._beat.stop()
+
+    def isActive(self) -> bool:  # noqa: N802
+        return self._live
+
+    def setInterval(self, msec: int) -> None:  # noqa: N802
+        QTimer.setInterval(self, int(msec))
+        if self._live:
+            self._retune()
+
+    def _fire(self) -> None:
+        if not self._live:
+            return
+        if self.isSingleShot():
+            self._live = False
+        else:
+            self._beat.start(self._pacer.delay_ms(time.monotonic()))  # aim the next frame first: this one's work then comes out of its wait
+        self.timeout.emit()
+
+
+def frame_timer(parent: QObject, widget: QWidget | None = None) -> PacedTimer:
+    """A timer for drawing frames, in step with the screen the widget (default: the parent) is on. Qt's default timer snaps to the system
+    clock (about 15 ms on Windows) and any whole number of milliseconds drifts against the display, so frames arrive unevenly and the motion
+    looks choppy; this is precise and exact (see PacedTimer). Start it with `start(frame_ms(widget))`."""
+    return PacedTimer(parent, widget)
 
 
 class FrameClock:

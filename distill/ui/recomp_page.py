@@ -7,10 +7,11 @@ import html
 import math
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox,
     QProgressBar, QPushButton, QSpinBox, QStyledItemDelegate, QStyle, QTextBrowser, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
@@ -71,6 +72,18 @@ def cover_pixmap(path: Path | None, w: int, h: int, dpr: float = 1.0) -> QPixmap
     return pix
 
 
+def cover_image(path: Path | None, w: int, h: int, dpr: float = 1.0):
+    """cover_pixmap's picture as a QImage, which (unlike a pixmap) may be made on a worker thread. None when it can't be read."""
+    if path is None:
+        return None
+    img = QImage(str(path))
+    if img.isNull():
+        return None
+    img = img.scaled(int(w * dpr), int(h * dpr), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    img.setDevicePixelRatio(dpr)
+    return img
+
+
 def poster_fill(pix: QPixmap, w: int, h: int) -> QPixmap:
     """The cover as a poster of exactly w x h, so every poster in the grid is the same shape. A cover close to portrait is scaled to
     fill it and trimmed at the edges (a box a few per cent off 7:10 loses next to nothing); one far from it (an N64 box, a wide
@@ -121,6 +134,59 @@ def art_rect(slot: QRectF, pix: QPixmap | None) -> QRectF:
     k = min(slot.width() / pw, slot.height() / ph)
     w, h = pw * k, ph * k
     return QRectF(slot.x() + (slot.width() - w) / 2, slot.bottom() - h, w, h)
+
+
+class CoverLoader(QObject):
+    """Shared two-worker disk queue for both grids. Only QImages cross threads."""
+    loaded = Signal(str, object, object, bool)
+    MAX_PENDING = 128
+
+    def __init__(self, window, ready):
+        super().__init__(window)
+        if not hasattr(window, "_cover_workers"):
+            window._cover_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="grid-cover")
+        self._pool = window._cover_workers
+        self._pending = {}
+        self._ready = ready
+        self.loaded.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+
+    def discard(self, gid):
+        job = self._pending.pop(gid, None)
+        if job:
+            job[3].cancel()
+
+    def request(self, entry, target, key, dpr):
+        if entry.id in self._pending:
+            return
+        # A fast scrollbar drag should never leave thousands of obsolete
+        # reads ahead of the covers that have just entered the viewport.
+        dropped = None
+        if len(self._pending) >= self.MAX_PENDING:
+            dropped = next(iter(self._pending))
+            self.discard(dropped)
+        ticket = object()
+        job = self._pool.submit(self._read, target, key, dpr, ticket)
+        self._pending[entry.id] = (ticket, entry, key, job)
+        return dropped
+
+    def _read(self, target, key, dpr, ticket):
+        image, settled = None, False
+        try:
+            path = rc.cached_cover(target)
+            settled = rc.cover_settled(target, key)
+            image = cover_image(path, DETAIL_W, DETAIL_H, dpr)
+        except (OSError, ValueError, RuntimeError):
+            pass  # the cache can be moved or rewritten while scrolling
+        try:
+            self.loaded.emit(target.id, ticket, image, settled)
+        except RuntimeError:
+            pass  # the window closed
+
+    def _deliver(self, gid, ticket, image, settled):
+        job = self._pending.get(gid)
+        if job and job[0] is ticket:
+            del self._pending[gid]
+            self._ready(job[1], job[2], QPixmap.fromImage(image) if image is not None else None, settled)
 
 
 def rounded_pixmap(pix: QPixmap, radius: int = 16) -> QPixmap:
@@ -448,10 +514,12 @@ class RecompMixin:
         self._rc_checked = False  # the library has been checked for games this session (it is, once, when the page is first opened)
         self._rc_latest: dict[str, object] = {}  # id -> (Release, asset) | error text
         self._rc_art: LruDict = LruDict()
+        self._rc_loader = CoverLoader(self, self._rc_cached)
+        self._rc_checked_art = {}
         self._rc_art_tried: set[str] = set()  # asked for this session (queued, fetched, or settled)
         self._rc_art_q = ArtQueue(lambda r, key, token: rc.fetch_cover(r, token, False, key, on_first=lambda p, rid=r.id: self.ui_q.put(("recomp_art", rid, p))),
                                   lambda r, found: self.ui_q.put(("recomp_art", r.id, found)),
-                                  workers=ART_WORKERS_LOCAL if lbdump.available() else ART_WORKERS, busy=rc.SgdbBusy, on_busy=lambda r: self._rc_art_tried.discard(r.id))  # rate-limited: ask again next time it is drawn
+                                  workers=ART_WORKERS_LOCAL if lbdump.available() else ART_WORKERS, busy=rc.SgdbBusy, on_busy=self._rc_art_busy_again)  # rate-limited: ask again next time it is drawn
         self._rc_busy: dict[str, threading.Event] = {}  # installs in progress (the Event cancels)
         self._rc_inspected: dict[str, tuple[float, list, list, list]] = {}  # rid -> (when, READMEs, their game lines, game files in its folder)
         self._rc_copying: dict[str, threading.Event] = {}  # "Make copy" / "Add update" runs in progress (the Event stops them)
@@ -994,6 +1062,8 @@ class RecompMixin:
             self.rc_status.setText(f"{'Saved' if existing else 'Added'} {dlg.entry['name']}. It is in your own list.")
         message = self.rc_status.text()
         if dlg.cover_changed:  # a cover was chosen or taken off in the window: draw the new state, not the old picture
+            self._rc_loader.discard(dlg.entry["id"])
+            self._rc_checked_art.pop(dlg.entry["id"], None)
             self._rc_art.pop(dlg.entry["id"], None)
             self._rc_art_tried.discard(dlg.entry["id"])
             if dlg.cover_path is not None:
@@ -1043,6 +1113,8 @@ class RecompMixin:
         except rc.RecompError as exc:
             msgbox.warning(self, "Cover", str(exc))
             return
+        self._rc_loader.discard(r.id)
+        self._rc_checked_art.pop(r.id, None)
         self._rc_art.pop(r.id, None)
         self._rc_art_tried.discard(r.id)
         if path is not None:
@@ -1212,11 +1284,27 @@ class RecompMixin:
         self.rc_status.setText(msg)
 
     # ---- covers ---------------------------------------------------------------------------------------------
+    def _rc_art_busy_again(self, r):
+        self._rc_art_tried.discard(r.id)
+        self._rc_checked_art.pop(r.id, None)
+
     def _rc_pixmap(self, r: rc.Recomp) -> QPixmap | None:
         """The poster for the grid. Called while painting, so only what is on screen is ever loaded or fetched."""
         if r.id not in self._rc_art:
-            self._rc_ensure_art(r)
+            now = time.monotonic()
+            if now - self._rc_checked_art.get(r.id, -3.) >= 3.:
+                self._rc_checked_art[r.id] = now
+                dropped = self._rc_loader.request(r, r, self.rc_store.sgdb_key(), self.devicePixelRatioF())
+                self._rc_checked_art.pop(dropped, None)
         return self._rc_poster(r.id)
+
+    def _rc_cached(self, r, key, pix, settled):
+        if pix is not None:
+            self._rc_art.put(r.id, pix, ART_CACHE_MAX)
+            self.rc_list.viewport().update()
+        if not settled and r.id not in self._rc_art_tried:
+            self._rc_art_tried.add(r.id)
+            self._rc_art_q.add(r, key, self.rc_store.token())
 
     def _rc_poster(self, rid: str) -> QPixmap | None:
         """The grid's poster for a recomp: its cover cut to the one poster shape (see poster_fill), kept until the cover changes.
@@ -1249,6 +1337,7 @@ class RecompMixin:
         pix = cover_pixmap(path, DETAIL_W, DETAIL_H, dpr)
         if pix is None:
             return
+        self._rc_loader.discard(rid)
         self._rc_art.put(rid, pix, ART_CACHE_MAX)
         if repaint:
             self.rc_list.viewport().update()

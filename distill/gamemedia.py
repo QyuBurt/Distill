@@ -15,6 +15,7 @@ import html as html_lib
 import json
 import re
 import shutil
+import os
 import threading
 import time
 import urllib.error
@@ -557,9 +558,10 @@ class MediaPlan:
     shots_remove: list[Path] = field(default_factory=list)
     shots_add: list[bytes] = field(default_factory=list)
     manual: tuple[str, str] | None = None  # ('set', pdf path) | ('clear', '')
+    video: tuple[str, str] | None = None  # ('set', video file) | ('clear', '')
 
     def empty(self) -> bool:
-        return not (self.art or self.shots_mode or self.shots_remove or self.shots_add or self.manual)
+        return not (self.art or self.shots_mode or self.shots_remove or self.shots_add or self.manual or self.video)
 
 
 def apply_plan(game_id: str, plan: MediaPlan) -> list[str]:
@@ -592,6 +594,14 @@ def apply_plan(game_id: str, plan: MediaPlan) -> list[str]:
             clear_manual(game_id)
         elif not set_manual(game_id, src):
             problems.append("That file couldn't be used as a manual. It needs to be a PDF.")
+    if plan.video is not None:
+        op, src = plan.video
+        if op == "clear":
+            turn_video_off(game_id)
+        elif set_video(game_id, src) is None:
+            problems.append("That file couldn't be used as the video.")
+        if op == "set" and Path(src).parent.name.startswith("distill_trailer_"):  # a trailer fetched for this: the copy is kept, so the download goes
+            shutil.rmtree(Path(src).parent, ignore_errors=True)
     return problems
 
 
@@ -698,6 +708,83 @@ def set_manual(game_id: str, src: str | Path) -> bool:
 
 def clear_manual(game_id: str) -> None:
     manual_path(game_id).unlink(missing_ok=True)
+
+
+# ---- the game's video (a trailer file the player chose or one fetched for it) --------------------------------------------
+VIDEO_SUFFIXES = (".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".wmv")  # what the video row accepts
+
+
+def media_index() -> tuple[set[str], dict[str, Path]]:
+    """({ids with a backdrop}, {id: video file}) from ONE pass over the media folder. Attract mode asks about every game at once; a glob per
+    game walked the whole folder each time (games x files), which froze the window for minutes on a big library."""
+    backs: set[str] = set()
+    videos: dict[str, Path] = {}
+    try:
+        with os.scandir(_dir()) as it:
+            for e in it:
+                n = e.name
+                if n.startswith("back_") and n.endswith(".jpg"):
+                    backs.add(n[5:-4])
+                elif n.startswith("video_"):
+                    stem, dot, ext = n[6:].rpartition(".")
+                    if dot and ("." + ext.lower()) in VIDEO_SUFFIXES and stem not in videos:
+                        videos[stem] = Path(e.path)
+    except OSError:
+        pass
+    return backs, videos
+
+
+def cached_video(game_id: str) -> Path | None:
+    """The game's video if it has one (kept as a copy, so moving or deleting the original loses nothing). Like the manual it is never
+    forgotten when the game is edited: it is the player's own file, or one they asked for."""
+    for p in sorted(_dir().glob(f"video_{game_id}.*")):
+        if p.suffix.lower() in VIDEO_SUFFIXES:
+            return p
+    return None
+
+
+def set_video(game_id: str, src: str | Path) -> Path | None:
+    """Keep a copy of a video file as the game's video. None when it is not a kind of video the player can use or can't be read."""
+    src = Path(src)
+    if src.suffix.lower() not in VIDEO_SUFFIXES or not src.is_file():
+        return None
+    clear_video(game_id)
+    dest = _dir() / f"video_{game_id}{src.suffix.lower()}"
+    part = dest.with_name(dest.name + ".part")
+    try:
+        shutil.copyfile(src, part)
+        part.replace(dest)
+    except OSError:
+        part.unlink(missing_ok=True)
+        return None
+    return dest
+
+
+def clear_video(game_id: str) -> None:
+    """The video goes, and so do the markers beside it (video_<id>.off / .miss): a new video starts from a clean slate."""
+    for p in _dir().glob(f"video_{game_id}.*"):
+        p.unlink(missing_ok=True)
+
+
+def video_off(game_id: str) -> bool:
+    """Did the player take this game's video away? (Then none is looked for by itself; choosing one again turns that off.)"""
+    return _art_marker(game_id, "video", "off").is_file()
+
+
+def turn_video_off(game_id: str) -> None:
+    clear_video(game_id)
+    try:
+        _art_marker(game_id, "video", "off").write_text("off", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def note_video_miss(game_id: str) -> None:
+    """EmuMovies was asked and has none for this game: not asked again for a week (the same wait as the pictures)."""
+    try:
+        _art_marker(game_id, "video", "miss").write_text(MISS_MARK, encoding="utf-8")
+    except OSError:
+        pass
 
 
 THUMB_MAX_W = 420  # LaunchBox's small previews are 400 wide; a picture this narrow beside a bigger one of the same shape is its preview

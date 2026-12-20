@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QObject, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
@@ -19,7 +19,7 @@ from .. import artprogress, lbthrottle
 from ..batch import BatchRunner
 from .. import crashlog
 from ..constants import PKG_LAYOUTS, PS3_OUTPUTS, RVZ_MAX_LEVEL
-from ..runview import ART, DL, IMPORT, TOOL, bar_jobs, eta_bits, view_of
+from ..runview import ART, DL, FETCH, IMPORT, TOOL, bar_jobs, eta_bits, view_of
 from ..switchconv import SwitchConfig, SwitchRunner
 from ..models import BatchSummary, Config, fmt_duration, space_report
 from ..system import resolve_tool_path
@@ -32,6 +32,22 @@ from .queue_view import QueueView
 from .state import TOOLS
 from .widgets import StatusLabel, symbolize
 from .theme import T
+
+
+class OptionsFit(QObject):
+    """Tells the window when the options page changed height (a card folded or opened, another tool's page came up), so the pane can follow."""
+
+    def __init__(self, window) -> None:
+        super().__init__(window)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(40)  # (a card opening is many layout requests: one fit after it settles)
+        self._timer.timeout.connect(window._fit_options_pane)
+
+    def eventFilter(self, _obj, event) -> bool:  # noqa: N802 - Qt's name
+        if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Resize):
+            self._timer.start()
+        return False
 
 
 class RunMixin:
@@ -71,7 +87,10 @@ class RunMixin:
         save_btn.clicked.connect(self._log_save)
         copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.log.toPlainText()))
         clear_btn.clicked.connect(lambda: None if self.is_processing or self.org_busy else self._log_clear())
-        lay.addLayout(row)
+        self._run_head = QWidget()  # the phase, the Queue | Log switch and the log tools: nothing to switch between or search until something has run
+        row.setContentsMargins(0, 0, 0, 0)
+        self._run_head.setLayout(row)
+        lay.addWidget(self._run_head)
         prow = QHBoxLayout()
         prow.setSpacing(12)
         self.lbl_total_prog = QLabel("Batch Progress: 0 / 0")
@@ -93,7 +112,10 @@ class RunMixin:
         prow.addWidget(self.lbl_total_prog)
         prow.addWidget(self.pb_total, 1)
         prow.addWidget(self.dl_pb, 1)
-        lay.addLayout(prow)
+        prow.setContentsMargins(0, 0, 0, 0)
+        self._run_prog = QWidget()
+        self._run_prog.setLayout(prow)
+        lay.addWidget(self._run_prog)
         self.lbl_eta = QLabel("")
         self.lbl_eta.setObjectName("muted")
         lay.addWidget(self.lbl_eta)
@@ -119,7 +141,19 @@ class RunMixin:
         lay.addWidget(self.queue_view, 1)
         self.log.setVisible(self._run_view != "queue")
         self._run_panel, self._log_shown, self._panel_mode = panel, True, "conv"
+        self._idle_timer = QTimer(panel)  # a light check twice a second: the idle chrome comes and goes with the run, whichever code starts or ends it
+        self._idle_timer.timeout.connect(self._sync_idle_chrome)
+        self._idle_timer.start(400)
+        self._sync_idle_chrome()
         return panel
+
+    def _sync_idle_chrome(self) -> None:
+        """Nothing has run (no queue rows, an empty log, nothing in progress): the page shows only its empty state, not 'Phase: Idle',
+        'Batch Progress: 0 / 0', the Queue | Log switch and a log search over nothing."""
+        idle = not (getattr(self, "is_processing", False) or getattr(self, "org_busy", False) or len(self.queue_view.queue) or not self.log.document().isEmpty())
+        for box in (self._run_head, self._run_prog):
+            if box.isHidden() != idle:
+                box.setVisible(not idle)
 
     def _build_run_view_switch(self) -> QWidget:
         """Queue | Log: two faces of the run. Queue is a row a file with its progress and what it saved; Log is every line the
@@ -171,6 +205,11 @@ class RunMixin:
         prog = getattr(self, "_gm_progress", None)
         return ("games", "Getting covers and details") if prog is not None and prog.running() else None
 
+    def _fetch_target(self) -> tuple[str, str] | None:
+        """(page, what it is doing) while a Fetch pictures wizard run is going, else None."""
+        job = getattr(self, "_gm_job", None)
+        return ("games", "Fetching pictures") if job is not None and job.progress.running() else None
+
     def _import_target(self) -> tuple[str, str] | None:
         """(page, what it is doing) while a YouTube Music library import runs in the background, else None."""
         return ("sound", "Importing from YouTube Music") if getattr(self, "_yti_stop", None) is not None else None
@@ -198,12 +237,12 @@ class RunMixin:
         bar = getattr(self, "run_bar", None)
         if bar is None or not hasattr(self, "_panel_mode"):
             return
-        jobs = bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target())  # a conversion first, then the download, the covers, the import
+        jobs = bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target(), self._fetch_target())  # a conversion first, then the download, the Fetch pictures run, the covers, the import
         away = bool(jobs)
         if away:
             view, key, _label = jobs[0]
             title, detail, value = self._away_facts(jobs)
-            bar.set_info(title, detail, self._art_tip() if view == ART else "")
+            bar.set_info(title, detail, self._art_tip() if view == ART else self._fetch_tip() if view == FETCH else "")
             self._bar_view, self._bar_page = view, key
             bar.set_value(value)
         motion.set_visible(bar, away)
@@ -216,6 +255,9 @@ class RunMixin:
         wait = lbthrottle.pages().cooling()
         return f"LaunchBox asked for a pause, resuming in {max(1, round(wait))}s" if wait > 0.5 else ""
 
+    def _fetch_tip(self) -> str:
+        return artprogress.job_tooltip(self._gm_job.progress.snapshot(), self._art_note())
+
     def _art_tip(self) -> str:
         return artprogress.tooltip(self._gm_progress.snapshot(), self._art_note())
 
@@ -226,6 +268,10 @@ class RunMixin:
             prog = self._yti_prog
             more = f"  (+{len(away_jobs) - 1} more)" if len(away_jobs) > 1 else ""
             return PAGE_INFO[key][0] if key in PAGE_INFO else key, prog.detail() + more, round(prog.fraction * 1000)
+        if view == FETCH:  # a Fetch pictures run: how many items are done, which are being fetched, how long it will take
+            snap = self._gm_job.progress.snapshot()
+            more = f"  (+{len(away_jobs) - 1} more)" if len(away_jobs) > 1 else ""
+            return PAGE_INFO[key][0] if key in PAGE_INFO else key, artprogress.job_line(snap, self._art_note()) + more, round(snap.fraction * 1000)
         if view == ART:  # the Games page's covers and details: what is being grabbed, how many are done and how long it will take
             snap = self._gm_progress.snapshot()
             more = f"  (+{len(away_jobs) - 1} more)" if len(away_jobs) > 1 else ""
@@ -284,16 +330,35 @@ class RunMixin:
             self._settle_panel(conv)
         elif conv:  # opening up: the panel grows while its rows and log open
             self._run_panel.setMaximumHeight(16777215)
-            saved = getattr(self, "_p_splitter", [480, 320])
+            saved = getattr(self, "_p_splitter", [640, 260])
             self._glide_panel(gen, round(sum(self.splitter.sizes()) * saved[1] / max(sum(saved), 1)), lambda: self._settle_panel(True))
         else:  # closing down: once the log has folded away, the panel shrinks to what is left
             QTimer.singleShot(240, lambda: self._shrink_panel(gen))
+
+    def _fit_options_pane(self) -> None:
+        """The options pane is only as tall as its cards, and the log takes whatever height the window has to spare: a tall window used to
+        leave a blank band between the last card and the log. A handle the person has dragged is respected: it is only ever shrunk to fit."""
+        anim = getattr(self, "_panel_anim", None)
+        if getattr(self, "_panel_mode", "conv") != "conv" or not self.settings_scroll.isVisible() \
+                or (anim is not None and anim.state() == QAbstractAnimation.State.Running):
+            return
+        sizes = self.splitter.sizes()
+        total = sum(sizes)
+        if total <= 0 or len(sizes) != 2:
+            return
+        content = self.settings_scroll.widget().sizeHint().height() + 6
+        want = min(content, max(total - 220, 0))  # (never starve the log)
+        if getattr(self, "_splitter_user", False):
+            want = min(sizes[0], want)
+        if want > 0 and abs(want - sizes[0]) > 2:
+            self.splitter.setSizes([want, total - want])
 
     def _settle_panel(self, conv: bool) -> None:
         """Where the panel ends up: free to take the saved share of the window, or pinned to just its content."""
         if conv:
             self._run_panel.setMaximumHeight(16777215)
-            self.splitter.setSizes(getattr(self, "_p_splitter", [480, 320]))
+            self.splitter.setSizes(getattr(self, "_p_splitter", [640, 260]))
+            QTimer.singleShot(0, self._fit_options_pane)
         else:
             self._run_panel.setMaximumHeight(self._run_panel.layout().totalSizeHint().height())
 
@@ -328,14 +393,15 @@ class RunMixin:
 
     def _art_bar_tick(self) -> None:
         """Keep the bar along the bottom up to date with the Games page's cover and details fetch (a few times a second is plenty)."""
-        prog = getattr(self, "_gm_progress", None)
-        if prog is None:
-            return
-        running, now = prog.running(), time.monotonic()
+        prog, job = getattr(self, "_gm_progress", None), getattr(self, "_gm_job", None)
+        fetching = job is not None and job.progress.running()
+        if fetching:
+            self._gm_job_flush()  # covers a Fetch pictures run has found show up in the grid as they arrive
+        running, now = (prog is not None and prog.running()) or fetching, time.monotonic()
         if running != getattr(self, "_art_was_running", False):
             self._art_was_running = running
             self._runbar_sync()  # it started or ended: the bar comes or goes
-        elif running and getattr(self, "_bar_view", None) == ART and now - getattr(self, "_art_bar_at", 0.0) >= 0.25:
+        elif running and getattr(self, "_bar_view", None) in (ART, FETCH) and now - getattr(self, "_art_bar_at", 0.0) >= 0.25:
             self._art_bar_at = now
             self._runbar_sync()
 

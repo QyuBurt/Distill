@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .. import knownmerges, magnet, recomps as rc, regionorder, serverorder, ytdlp
+from .. import knownmerges, magnet, recomps as rc, regionorder, serverorder, videofetch, ytdlp
 from ..constants import (
     PKG_LAYOUTS, PKG_MISSING_HINT,
     PKG_TOOLS, PS3_OUTPUTS, RVZ_DEFAULT_LEVEL,
@@ -91,6 +91,12 @@ class SettingsMixin:
             ("Fastest", "fastest", "Quickest, little saving."),
             ("None", "none", "No compression: the same size as the source."),
         ])
+        self.video_quality = stages([  # which EmuMovies video snap is fetched by itself (Settings > Games > Videos)
+            ("SQ", "SQ", "Small files, quick to fetch (a few MB each). The default."),
+            ("HQ", "HQ", "Sharper, around 10 MB each."),
+            ("HD", "HD", "Sharpest: 60 MB or more each."),
+        ])
+        self.video_quality.currentIndexChanged.connect(lambda _i: videofetch.set_quality(self.video_quality.currentData()))
         self.cso_speed = stages([
             ("Default", "default", "Smallest files, slowest."),
             ("Fast", "fast", "Much quicker, a little larger."),
@@ -189,6 +195,7 @@ class SettingsMixin:
     def _open_settings(self, page: int = 0) -> None:
         self.settings_list.setCurrentRow(page)
         self.settings_dlg.show()
+        self._refresh_tool_info()
         self.settings_dlg.raise_()
         self.settings_dlg.activateWindow()
 
@@ -444,6 +451,38 @@ class SettingsMixin:
         self.theme_box.toggled.connect(lambda on: self._toggle_theme() if on != T.dark else None)
         card.add(_switch_row("Dark theme", "The dark or the light look. The sun / moon button at the top of the sidebar does the same.", self.theme_box))
         lay.addWidget(card)
+        card = SettingsSection("Attract mode", "sliders")
+        self.attract_on = SwitchToggle()
+        self.attract_on.setToolTip("When Distill has been left alone for a while, it shows your platforms and games full screen. Any key, click or pad button ends it; "
+                                   "Enter opens the shown game's page and P plays it. Ctrl+Shift+A starts it at once. It never starts while a game, a conversion or a download is running.")
+        card.add(_switch_row("Show my library when idle", "A full-screen show of your platforms and games. Ctrl+Shift+A starts it now.", self.attract_on))
+        self.attract_minutes = QSpinBox()
+        self.attract_minutes.setRange(1, 60)
+        self.attract_minutes.setValue(5)
+        self.attract_minutes.setSuffix(" min")
+        card.add(SettingRow("Start after", "How long Distill is left alone before the show starts.", controls=(self.attract_minutes,)))
+        self.attract_scope = QComboBox()
+        self.attract_scope.addItems(["Whole library", "Favourites only"])
+        card.add(SettingRow("Show", "Which games the show picks from.", controls=(self.attract_scope,)))
+        self.attract_hidden = QLineEdit()
+        self.attract_hidden.setPlaceholderText("Platforms to leave out, separated by commas")
+        self.attract_hidden.setMinimumWidth(260)
+        card.add(SettingRow("Leave out", "Platforms the show never shows. To hide one game, give it the tag \"hide\".", controls=(self.attract_hidden,)))
+        for name, title, text, default in (("attract_clock", "Show the clock", "A small clock in the corner.", True),
+                                           ("attract_today", "\"On this day\"", "A game that came out on today's date, when your library knows one.", True),
+                                           ("attract_recent", "\"Recently added\"", "A game added in the last 30 days.", True),
+                                           ("attract_video", "Play videos", "A game's video, when it has one and the computer is plugged in.", True),
+                                           ("attract_resonance", "Start over Resonance", "Allow the show to start while Distill Resonance is playing music.", False),
+                                           ("attract_progress", "Show the progress bar", "A wavy line along the bottom that fills as each scene goes by.", False),
+                                           ("attract_awake", "Keep the screen awake", "While the show runs, stop Windows turning the screen off.", False)):
+            box = SwitchToggle()
+            box.setChecked(default)
+            setattr(self, name, box)
+            card.add(_switch_row(title, text, box))
+        self.attract_preview = QPushButton("Preview")
+        self.attract_preview.clicked.connect(lambda: self._attract_start(manual=True))
+        card.add(SettingRow("Preview", "Start the show now, as it will look.", controls=(self.attract_preview,)))
+        lay.addWidget(card)
         card = SettingsSection("Motion & Notifications", "sliders")
         self.reduce_motion = SwitchToggle()
         self.reduce_motion.setToolTip("Stops the Start button's drifting gradient, folding and sliding, checkbox bounces, "
@@ -487,6 +526,12 @@ class SettingsMixin:
         card.add(SettingRow("Languages", "The same order decides which version of a game a poster shows: languages first, then the regions above.",
                             below=self.language_order))
         card.add(_switch_row("Merge regional titles", "Treat regional and alternative titles of a game as one game.", self.known_merges_box))
+        lay.addWidget(card)
+        card = SettingsSection("Videos")  # the video snap a game's page fetches by itself, like its disc and screenshots
+        card.add(SettingRow("Video quality",
+                            "Which EmuMovies video snap is fetched for a game that has none when you open it. It needs an EmuMovies login "
+                            "(Settings > API Keys). If a game has none in that quality, the closest one is used. Find in a game's Edit window "
+                            "still lets you pick any quality.", below=self.video_quality))
         lay.addWidget(card)
         card = SettingsSection("Game Servers", "gamepad")  # games linked on several servers (a web-links source lists every server a file is on)
         card.add(SettingRow("Server order", "Which server of a game's several is asked first. Right-click a game > Server picks one for that game.",
@@ -609,7 +654,9 @@ class SettingsMixin:
         folders at most every two seconds (or when asked); which buttons are live follows what is running, on every call."""
         if not hasattr(self, "_toolinfos"):
             return
-        if force or time.monotonic() - self._tool_info_at > 2.0:
+        # A page switch only needs to update button states. Looking for missing
+        # tools on PATH can take hundreds of milliseconds on a long Windows PATH.
+        if force or (self.settings_dlg.isVisible() and time.monotonic() - self._tool_info_at > 2.0):
             self._tool_info_cache = {key: self._toolinfos.info(key) for tools in TOOL_GROUPS.values() for key in tools}
             self._tool_info_at = time.monotonic()
         busy_run = self.is_processing or self.org_busy or self.dl_runner is not None

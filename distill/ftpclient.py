@@ -19,6 +19,7 @@ TIMEOUT = 30
 MAX_FILES = 5000
 MAX_DEPTH = 6
 ANONYMOUS = ("anonymous", "distill@example.com")
+TLS_HOSTS = ("emumovies.com",)  # servers that only take explicit TLS on port 21, whichever of ftp:// / ftps:// the address says
 
 
 class FtpError(OSError):
@@ -49,7 +50,7 @@ def parse(url: str, creds: tuple[str, str] | None = None) -> Target:
     parts = urllib.parse.urlsplit(url)
     if parts.scheme.lower() not in ("ftp", "ftps") or not parts.hostname:
         raise FtpError(f"{url}: not an FTP address", permanent=True)
-    secure = parts.scheme.lower() == "ftps"
+    secure = parts.scheme.lower() == "ftps" or (parts.hostname or "").lower().endswith(TLS_HOSTS)
     try:
         port = parts.port or 21
     except ValueError:
@@ -67,24 +68,46 @@ def _message(exc: BaseException) -> str:
     return "FTP: " + text.splitlines()[0][:160]
 
 
+def _contexts(host: str) -> list[ssl.SSLContext]:
+    """TLS settings to try, strictest first. Every host gets the normal checks. EmuMovies' certificate is not issued for files2.emumovies.com, so
+    for its hosts only, the next tries skip the name check, then skip certificate checking altogether (the login is still encrypted)."""
+    strict = ssl.create_default_context()
+    if not host.lower().endswith(TLS_HOSTS):
+        return [strict]
+    no_name = ssl.create_default_context()
+    no_name.check_hostname = False
+    none = ssl.create_default_context()
+    none.check_hostname = False
+    none.verify_mode = ssl.CERT_NONE
+    return [no_name, none]
+
+
 def connect(t: Target, timeout: float = TIMEOUT) -> ftplib.FTP:
     """A logged-in, passive, binary connection. Raises FtpError."""
-    ftp: ftplib.FTP = ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=timeout) if t.secure else ftplib.FTP(timeout=timeout)
-    ftp.encoding = "utf-8"
-    try:
-        ftp.connect(t.host, t.port)
-        ftp.login(t.user, t.password)
-        if t.secure:
-            ftp.prot_p()  # encrypt the data connection too, not just the login
-        ftp.set_pasv(True)
-        ftp.voidcmd("TYPE I")
-        return ftp
-    except ftplib.error_perm as exc:
-        _quiet_close(ftp)
-        raise FtpError(_message(exc), permanent=True) from None
-    except (ftplib.Error, OSError, EOFError, ssl.SSLError) as exc:
-        _quiet_close(ftp)
-        raise FtpError(_message(exc)) from None
+    contexts = _contexts(t.host) if t.secure else [None]
+    for i, context in enumerate(contexts):
+        ftp: ftplib.FTP = ftplib.FTP_TLS(context=context, timeout=timeout) if t.secure else ftplib.FTP(timeout=timeout)
+        ftp.encoding = "utf-8"
+        try:
+            ftp.connect(t.host, t.port)
+            ftp.login(t.user, t.password)
+            if t.secure:
+                ftp.prot_p()  # encrypt the data connection too, not just the login
+            ftp.set_pasv(True)
+            ftp.voidcmd("TYPE I")
+            return ftp
+        except ssl.SSLCertVerificationError as exc:
+            _quiet_close(ftp)
+            if i + 1 < len(contexts):
+                continue  # the next, more forgiving setting (EmuMovies only)
+            raise FtpError(_message(exc)) from None
+        except ftplib.error_perm as exc:
+            _quiet_close(ftp)
+            raise FtpError(_message(exc), permanent=True) from None
+        except (ftplib.Error, OSError, EOFError, ssl.SSLError) as exc:
+            _quiet_close(ftp)
+            raise FtpError(_message(exc)) from None
+    raise FtpError("FTP: could not connect")  # (not reached)
 
 
 def _quiet_close(ftp: ftplib.FTP) -> None:

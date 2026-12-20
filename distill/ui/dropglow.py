@@ -37,7 +37,7 @@ class DropGlow(QWidget):
     CORNER, CORNER_GROWTH, SPREAD = 34.0, 0.9, 2.0  # corner radius of the shallowest band, its growth with depth, edge crowding
     SHRINK = 4  # the glow pictures are 1/4 size: it is a soft fade, so nothing is lost, and each frame is 16x cheaper
     BLUR_DIV = 7  # the window picture is shrunk to a seventh, then stretched back: a soft blur
-    LAP = 0.0022  # of a turn per frame at 30 fps: about fifteen seconds a lap
+    LAP_RATE = 0.0022 * 30  # of a turn a second: what 0.0022 a frame was at 30 fps, about fifteen seconds a lap
     CYCLES = 2  # the palette repeats this many times round the edge
     PINK = 0.4  # how far the last brand colour is let into the mix (0 = none)
     FADE_IN, FADE_OUT = 420, 360  # ms
@@ -57,8 +57,8 @@ class DropGlow(QWidget):
         self._anim.setEasingCurve(QEasingCurve.Type.InOutSine)
         self._anim.valueChanged.connect(self._set_fade)
         self._anim.finished.connect(self._settled)
-        self._timer = QTimer(self)
-        self._timer.setInterval(33)
+        self._timer = motion.frame_timer(self)
+        self._clock = motion.FrameClock()  # the turn follows the time that passed, so it is the same pace at any frame rate
         self._timer.timeout.connect(self._tick)
         self.hide()
 
@@ -75,7 +75,8 @@ class DropGlow(QWidget):
             self.show()
         self.raise_()
         if motion.on() and not self._timer.isActive():
-            self._timer.start()
+            self._clock.reset()
+            self._timer.start(motion.frame_ms(self))
         self._go(1.0, self.FADE_IN)
 
     def dismiss(self) -> None:
@@ -116,7 +117,7 @@ class DropGlow(QWidget):
             self._back = self._mask = self._frame = None  # new pictures are made next time
 
     def _tick(self) -> None:
-        self._phase = (self._phase + self.LAP) % 1.0
+        self._phase = (self._phase + self.LAP_RATE * self._clock.dt()) % 1.0
         self._turn()
         self.update()
 

@@ -28,6 +28,7 @@ from .retroarch_cores import CoresMixin
 from .ryujinx_ldn import LdnMixin
 from .ryujinx_party import PartyMixin
 from .theme import T
+from .settings_rows import retarget_symbol
 from .widgets import accent_button, Card, detail_shell, FolderStrip, ModalStack, SegmentedStrip, hint, symbolize
 
 FILTERS = ("All emulators", "Installed", "Updates available", "Not installed", "For my library")
@@ -259,8 +260,9 @@ class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
         self.emd_main.setMinimumHeight(40)
         self.emd_main.setMinimumWidth(112)
         self.emd_main.clicked.connect(self._em_main_action)
-        self.emd_launch = QPushButton("Launch")
-        self.emd_launch.clicked.connect(self._em_launch)
+        self.emd_second = QPushButton("Launch")  # Launch while an update leads; Reinstall once Play is the big button (see _em_refresh_detail)
+        self.emd_second.clicked.connect(self._em_second_action)
+        self._emd_mode, self._emd_role = "install", "launch"  # what the big button does, and which job the small one has
         self.emd_folder = QPushButton("Open folder")
         self.emd_folder.clicked.connect(self._em_open_folder)
         self.emd_locate = symbolize(QPushButton("I already have it..."), "folder-open", "I already have it...", width=44)
@@ -281,16 +283,16 @@ class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
         self.emd_logo_btn.setMenu(logo_menu)
         self.emd_logo_btn.setMinimumHeight(40)
         danger = (f"QPushButton:hover {{ background: {T.btn_danger[0].name()}; border-color: {T.btn_danger[1].name()}; color: {T.bad.name()}; }}")
-        for w in (self.emd_launch, self.emd_folder, self.emd_locate, self.emd_remove, self.emd_unfork):
+        for w in (self.emd_second, self.emd_folder, self.emd_locate, self.emd_remove, self.emd_unfork):
             w.setMinimumHeight(40)
-        symbolize(self.emd_launch, "play", "Launch")
+        symbolize(self.emd_second, "play", "Launch")
         symbolize(self.emd_logo_btn, "edit", "Edit the logo. The logo is found automatically: choose a picture of your own instead, or look for the automatic one again.")
         self.emd_logo_btn.setStyleSheet("QPushButton { padding: 0; } QPushButton::menu-indicator { image: none; width: 0px; }")
         symbolize(self.emd_folder, "folder-open", "Open folder")
         for w in (self.emd_remove, self.emd_unfork):
             w.setStyleSheet(danger)  # only the hover is red: the destructive buttons sit apart and stay quiet until pointed at
         row.addWidget(self.emd_main)
-        row.addWidget(SegmentedStrip().add_all(self.emd_launch, self.emd_folder, self.emd_locate))  # one joined control; the ends round themselves
+        row.addWidget(SegmentedStrip().add_all(self.emd_second, self.emd_folder, self.emd_locate))  # one joined control; the ends round themselves
         row.addWidget(self.emd_logo_btn)
         row.addStretch(1)
         row.addWidget(self.emd_remove)
@@ -1017,19 +1019,45 @@ class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
             rows.append(("In your library", f"{games:,} games", None))
         self.emd_facts.set_facts(rows)
         can_get = isinstance(latest, tuple) and (inst is None or em.can_update(inst))  # nothing installed yet: always installable
-        self.emd_main.setText("Cancel" if busy else "Update" if state == "update" else "Install" if inst is None else
+        playable = inst is not None and code != "gone"
+        # The big button is whatever is next. An install or an update comes first when there is one; once it is installed and current the
+        # next thing is to play it, and reinstalling (rarely wanted) moves to the small button beside it.
+        play_leads = playable and not busy and state != "update" and not (state == "unknown" and can_get)
+        self._emd_mode = "play" if play_leads else "install"
+        self.emd_main.setText("Cancel" if busy else "Play" if play_leads else "Update" if state == "update" else "Install" if inst is None else
                               "Update to latest" if state == "unknown" and can_get else "Reinstall")
-        self.emd_main.setEnabled(busy or can_get)
-        self.emd_main.setToolTip("Distill won't update an install that shares its folder with other programs. Move it to a folder of its own and link it again."
-                                 if inst and inst.linked == "file" else "")
+        self.emd_main.setEnabled(busy or play_leads or can_get)
+        if inst and inst.linked == "file":
+            blocked = "Distill won't update an install that shares its folder with other programs. Move it to a folder of its own and link it again."
+        elif busy or play_leads or can_get:
+            blocked = ""
+        elif isinstance(latest, str):
+            blocked = latest  # why the lookup failed: no download for this system, no network, rate-limited ...
+        elif em.downloadable(e):
+            blocked = "Still looking up the latest release. This lights up when a download for your system is found."
+        else:
+            blocked = "Distill has no download it can install for this emulator on your system. Use the website link."
+        self.emd_main.setToolTip("" if play_leads else blocked)  # a button that can't be pressed says why
+        role = "reinstall" if play_leads else "launch"
+        if role != self._emd_role:
+            self._emd_role = role
+            if role == "reinstall":
+                retarget_symbol(self.emd_second, "download", "Reinstall: download this release again and put it over the installed files", label="Reinstall")
+            else:
+                retarget_symbol(self.emd_second, "play", "Launch")
         animate, self._em_snap = not self._em_snap, False  # buttons come and go smoothly when this emulator's state changes
 
         def show(widget, on: bool, axis: str = "width") -> None:
             motion.set_visible(widget, on, axis=axis, animate=animate)
 
         self.emd_remove.setText("Unlink" if inst and inst.linked else "Uninstall")  # before it opens, so it opens to its size
-        show(self.emd_launch, inst is not None)
-        self.emd_launch.setEnabled(inst is not None and not busy and code != "gone")
+        show(self.emd_second, inst is not None)
+        if role == "reinstall":
+            self.emd_second.setEnabled(can_get)
+            self.emd_second.setToolTip("Reinstall: download this release again and put it over the installed files" if can_get
+                                       else blocked or "Reinstall: nothing to download from yet (no release was found).")
+        else:
+            self.emd_second.setEnabled(playable and not busy)
         show(self.emd_folder, inst is not None)
         show(self.emd_locate, inst is None or bool(inst.linked) or code == "gone")
         self.emd_locate.setEnabled(not busy)
@@ -1098,9 +1126,21 @@ class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
             self.ui_q.put(("emu_done", e.id, None, f"{type(exc).__name__}: {exc}"))
 
     def _em_main_action(self) -> None:
+        if self._emd_mode == "play":
+            self._em_launch()
+            return
         e = self._em_by_id.get(self._em_current)
         if e is not None:
             self._em_begin_install(e)
+
+    def _em_second_action(self) -> None:
+        """The small button beside the big one: Launch while an update leads, Reinstall once Play is the big button."""
+        if self._emd_role == "reinstall":
+            e = self._em_by_id.get(self._em_current)
+            if e is not None:
+                self._em_begin_install(e)
+        else:
+            self._em_launch()
 
     def _em_begin_install(self, e: em.Emulator) -> None:
         """Install, update or reinstall `e` (or cancel it when it is already running): from its own page, its card or its row."""

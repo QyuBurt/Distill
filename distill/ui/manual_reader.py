@@ -79,8 +79,8 @@ class BookView(QWidget):
         self._turn: _Turn | None = None
         self._cache: OrderedDict[tuple[int, int, int], QPixmap] = OrderedDict()
         self._clock = QElapsedTimer()
-        self._timer = QTimer(self)
-        self._timer.setInterval(8)
+        self._timer = motion.frame_timer(self)  # a step for every refresh of the screen
+        self._timer.setInterval(motion.frame_ms(self))
         self._timer.timeout.connect(self._tick)
         self._wheel = 0
         self._slide, self._slide_v = 0.0, 0.0  # the book gliding to the middle after a cover opens or shuts (pixels left to go)

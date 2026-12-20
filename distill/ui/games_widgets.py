@@ -6,10 +6,10 @@ import math
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QEasingCurve, QEvent, QIODevice, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QStringListModel, QBuffer, QByteArray, QEasingCurve, QEvent, QIODevice, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QConicalGradient, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListView, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle,
                                QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from .. import dumpstatus
@@ -520,13 +520,113 @@ class RailDelegate(QStyledItemDelegate):
         p.restore()
 
 
-class GameGrid(QListWidget):
+def _game_tip(win, game, grid=False):
+    versions = len(gm.visible_versions(win._gm_groups.get(game.id, [])))
+    return (f"{game.name}\n{game.system}" + (f", {game.region}" if game.region else "")
+            + (f"\n{versions} versions in your library" if versions > 1 else "")
+            + (f"\n{game.discs} discs" if grid and game.discs > 1 else ""))
+
+
+class PosterRows(QStringListModel):
+    """Qt does uniform grid layout on a list of IDs without calling Python for each index."""
+    def __init__(self, window, view):
+        super().__init__(view)
+        self.win = window
+        self.rows = []
+        self.by_id = {}
+
+    def replace(self, games):
+        ids = [g.id for g in games]
+        if self.rows != ids:
+            self.rows = ids
+            self.by_id = {gid: i for i, gid in enumerate(ids)}
+            self.setStringList(ids)
+        else:
+            self.parent().viewport().update()
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if index.isValid() and index.row() < len(self.rows):
+            gid = self.rows[index.row()]
+            if role == ID_ROLE:
+                return gid
+            if role == Qt.ItemDataRole.ToolTipRole:
+                return _game_tip(self.win, self.win._gm_by_id[gid], grid=True)
+            if role == Qt.ItemDataRole.DisplayRole:
+                return self.win._gm_by_id[gid].name
+        return None
+
+
+class GameRows(QAbstractTableModel):
+    """The ordered games for the list view. Only visible cells need formatting."""
+
+    keys = tuple(gm.LIST_COLUMNS)
+    numeric = frozenset(("year", "rating", "last_played", "play_seconds", "added"))
+
+    def __init__(self, window, view):
+        super().__init__(view)
+        self.win = window
+        self.rows = []
+        self.by_id = {}
+        self.now = 0.
+
+    def replace(self, games):
+        ids = [g.id for g in games]
+        changed = ids != self.rows
+        if changed:
+            self.beginResetModel()
+            self.rows = ids
+            self.by_id = {gid: row for row, gid in enumerate(ids)}
+        self.now = time.time()
+        if changed:
+            self.endResetModel()
+        elif ids:
+            self.refresh()
+
+    def refresh(self):
+        if self.rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, self.columnCount() - 1))
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.keys)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole and 0 <= section < len(self.keys):
+            return gm.LIST_COLUMNS[self.keys[section]][0]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or index.row() >= len(self.rows):
+            return None
+        gid = self.rows[index.row()]
+        if role == ID_ROLE:
+            return gid
+        g = self.win._gm_by_id.get(gid)
+        if g is None:
+            return None
+        key = self.keys[index.column()]
+        if role == Qt.ItemDataRole.DisplayRole:
+            return gm.column_text(g, key, self.now)
+        if role == Qt.ItemDataRole.ToolTipRole and not index.column():
+            return _game_tip(self.win, g)
+        if role == Qt.ItemDataRole.TextAlignmentRole and key in self.numeric:
+            return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        if role == Qt.ItemDataRole.ForegroundRole:
+            return QColor(T.disabled_fg if gid in self.win._gm_missing else T.fg)
+        return None
+
+
+class GameGrid(QListView):
     """The posters. Pressing a poster's dot selects it, pressing its pencil edits it (neither opens the game); Esc clears the selection, Delete removes it and
     Ctrl+A selects everything shown; right-click opens a menu for the game."""
 
     def __init__(self, window):
         super().__init__()
         self.win = window
+        self.setModel(PosterRows(window, self))
+        self.setEditTriggers(QListView.EditTrigger.NoEditTriggers)
         self._swallow = False  # a press on the dot or the pencil: its release is not a click on the game
         self._rate_gid, self._rate_t, self._rate_hover, self._rate_open = "", 0.0, 0, False  # the poster whose rating is open (or closing)
         self._rate_pos = QPoint()  # a point inside that poster's cell, to find it again while it animates
@@ -535,7 +635,7 @@ class GameGrid(QListWidget):
         self._rate_anim.valueChanged.connect(self._rate_step)
         self.verticalScrollBar().valueChanged.connect(lambda _v: self._rate_snap())
         self.setMouseTracking(True)
-        self.setSelectionMode(QListWidget.SelectionMode.NoSelection)  # selection is the page's own (`_gm_selected`), drawn by the delegate
+        self.setSelectionMode(QListView.SelectionMode.NoSelection)  # selection is the page's own (`_gm_selected`), drawn by the delegate
 
     # ---- the rating opening out to five stars ------------------------------------------------------------------
     def rate_state(self, gid: str) -> tuple[float, int]:
@@ -543,8 +643,8 @@ class GameGrid(QListWidget):
         return (self._rate_t, self._rate_hover) if gid == self._rate_gid else (0.0, 0)
 
     def _rate_repaint(self) -> None:
-        item = self.itemAt(self._rate_pos)
-        self.viewport().update(self.visualItemRect(item).adjusted(-4, -4, 4, 4) if item is not None else self.viewport().rect())
+        item = self.indexAt(self._rate_pos)
+        self.viewport().update(self.visualRect(item).adjusted(-4, -4, 4, 4) if item.isValid() else self.viewport().rect())
 
     def _rate_step(self, value) -> None:
         self._rate_t = float(value)
@@ -571,12 +671,12 @@ class GameGrid(QListWidget):
     def _rate_track(self, pos) -> bool:
         """Follow the pointer over the rating corner: open it when the pointer is on it, light the star under the pointer, close it when the
         pointer leaves. True while the pointer is on it."""
-        item = self.itemAt(pos)
-        g = self.win._gm_by_id.get(str(item.data(ID_ROLE))) if item is not None else None
+        item = self.indexAt(pos)
+        g = self.win._gm_by_id.get(str(item.data(ID_ROLE))) if item.isValid() else None
         inside, gid, poster = False, "", QRectF()
         if g is not None:
             gid = g.id
-            poster = poster_rect(self.visualItemRect(item), self.win._gm_art.get(gid), self.win._gm_zoom)
+            poster = poster_rect(self.visualRect(item), self.win._gm_art.get(gid), self.win._gm_zoom)
             same = gid == self._rate_gid and self._rate_open
             inside = rating_rect(poster, bool(g.rating), 1.0 if same else 0.0).adjusted(-3, -3, 3, 3).contains(QPointF(pos))
         if inside:
@@ -609,21 +709,21 @@ class GameGrid(QListWidget):
         """The RomM chip is only an icon, so the server it came from is its tooltip."""
         if event.type() == QEvent.Type.ToolTip:
             pos = event.pos()
-            item = self.itemAt(pos)
-            g = self.win._gm_by_id.get(str(item.data(ID_ROLE))) if item is not None else None
+            item = self.indexAt(pos)
+            g = self.win._gm_by_id.get(str(item.data(ID_ROLE))) if item.isValid() else None
             if g is not None and g.source:
-                poster = poster_rect(self.visualItemRect(item), self.win._gm_art.get(g.id), self.win._gm_zoom)
+                poster = poster_rect(self.visualRect(item), self.win._gm_art.get(g.id), self.win._gm_zoom)
                 if source_chip_rect(poster).adjusted(-3, -3, 3, 3).contains(QPointF(pos)):
                     QToolTip.showText(event.globalPos(), f"On your RomM server: {gm.source_label(g.source)}", self.viewport())
                     return True
         return super().viewportEvent(event)
 
     def _hit(self, pos) -> tuple[str, str]:
-        item = self.itemAt(pos)
-        if item is None:
+        item = self.indexAt(pos)
+        if not item.isValid():
             return "", ""
         gid = str(item.data(ID_ROLE))
-        poster = poster_rect(self.visualItemRect(item), self.win._gm_art.get(gid), self.win._gm_zoom)
+        poster = poster_rect(self.visualRect(item), self.win._gm_art.get(gid), self.win._gm_zoom)
         at = QPointF(pos)
         g = self.win._gm_by_id.get(gid)
         if g is not None and rating_rect(poster, bool(g.rating), self._rate_t if gid == self._rate_gid else 0.0).adjusted(-3, -3, 3, 3).contains(at):
@@ -644,7 +744,7 @@ class GameGrid(QListWidget):
                 self._swallow = True
                 g = self.win._gm_by_id.get(gid)
                 if g is not None and gid == self._rate_gid and self._rate_t >= 0.5:  # (a click while it is still one star opens it, it doesn't rate)
-                    star = rating_star_at(poster_rect(self.visualItemRect(self.itemAt(event.position().toPoint())), self.win._gm_art.get(gid), self.win._gm_zoom),
+                    star = rating_star_at(poster_rect(self.visualRect(self.indexAt(event.position().toPoint())), self.win._gm_art.get(gid), self.win._gm_zoom),
                                           event.position().x())
                     stars = 0 if star == g.rating else star  # the same star again clears the rating, as on the game's page
                     QTimer.singleShot(0, lambda: self._rate_set(gid, stars))
@@ -703,6 +803,8 @@ class HStrip(QScrollArea):
         self.setWidget(host)
 
     def set_tiles(self, tiles: list[QWidget]) -> None:
+        for t in tiles:  # a tile that is already in the row stays alive (a playing video must not start over each time the row is refilled)
+            self._lay.removeWidget(t)
         clear_layout(self._lay)
         for t in tiles:
             self._lay.addWidget(t, 0, Qt.AlignmentFlag.AlignTop)

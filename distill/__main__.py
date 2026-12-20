@@ -5,6 +5,12 @@ import sys
 
 
 def run() -> int:
+    if "--render-check" in sys.argv[1:]:
+        # Use a disposable fixture before migration, tool installation or user data access.
+        sys.argv.remove("--render-check")
+        from devtools.render_check import main as render_check
+        return render_check()
+
     from . import layout
 
     layout.migrate()  # first of all, for every way of starting: tidy an older layout into data/ and make the folders the program writes to

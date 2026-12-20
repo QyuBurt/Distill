@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from . import icons
@@ -78,6 +78,21 @@ def set_symbol(button: QPushButton, name: str, tip: str, danger: bool = False, l
     """Change the symbol and the words of a symbol button that does two things in turn (Import, then Stop while it runs)."""
     symbolize(button, name, tip, width=button.width(), danger=danger)
     button.setAccessibleName(label or tip.rstrip(".\u2026 ") or tip)
+
+
+def retarget_symbol(button: QPushButton, name: str, tip: str, danger: bool = False, label: str = "") -> None:
+    """Swap the symbol, tooltip and name of a symbol button IN PLACE. Unlike set_symbol it leaves the button's size and style alone, so it is
+    safe on a button that is folded away at the moment (a width of zero would otherwise be pinned into it)."""
+    def paint() -> None:
+        colour = "#ffffff" if button.property("accent") else (T.bad if danger else T.fg)
+        glyph = QIcon()
+        glyph.addPixmap(icons.pixmap(name, colour, 18), QIcon.Mode.Normal)
+        glyph.addPixmap(icons.pixmap(name, T.disabled_fg, 18), QIcon.Mode.Disabled)
+        button.setIcon(glyph)
+
+    T.bind(button, paint)  # replaces the look it had
+    button.setToolTip(tip)
+    button.setAccessibleName(label or tip.split(":")[0].rstrip(".\u2026 ") or tip)
 
 
 class UsageMeter(QWidget):

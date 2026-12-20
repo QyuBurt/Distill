@@ -296,6 +296,7 @@ class PartyMixin:
         self.emd_party_restore = QPushButton("Put my Ryubing settings back")
         self.emd_party_restore.clicked.connect(lambda: self._party_restore("Your Ryubing settings are back as they were."))
         for b in (host, join, self.emd_party_restore):
+            b.setMinimumHeight(38)  # one height: the accent button is 38 and the plain ones were shorter, so the row looked uneven
             row.addWidget(b)
         row.addStretch(1)
         card.add(row)

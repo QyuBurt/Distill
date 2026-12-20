@@ -215,9 +215,26 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
                 self.assertEqual(len(win._em_updatable()), 1)
                 self.assertFalse(win.em_all_btn.isHidden() and False)
                 win._em_show_detail("pcsx2")
-                self.assertEqual(win.emd_main.text(), "Update")
+                self.assertEqual(win.emd_main.text(), "Update")  # an update leads...
+                self.assertEqual(win._emd_role, "launch")  # ...and the small button launches
+                self.assertEqual(win.emd_second.toolTip(), "Launch")
                 self.assertEqual(win.emd_remove.text(), "Unlink")
                 self.assertIsNotNone(em)
+                # up to date: Play is the big button, and Reinstall moves to the small one
+                win._apply_events([("emu_latest", "pcsx2", (rc.Release("v1", "v1", "", "", False, "", ()), {"name": "p.7z", "url": "u", "size": 1, "digest": ""}))])
+                win._em_refresh_detail()
+                self.assertEqual(win.emd_main.text(), "Play")
+                self.assertTrue(win.emd_main.isEnabled())
+                self.assertEqual(win._emd_mode, "play")
+                self.assertEqual(win._emd_role, "reinstall")
+                self.assertTrue(win.emd_second.toolTip().startswith("Reinstall"))
+                self.assertEqual(win.emd_second.accessibleName(), "Reinstall")
+                started = []
+                with mock.patch.object(win, "_em_launch", lambda: started.append("launch")), \
+                        mock.patch.object(win, "_em_begin_install", lambda e: started.append("install")):
+                    win.emd_main.click()
+                    win.emd_second.click()
+                self.assertEqual(started, ["launch", "install"])  # the big button plays, the small one reinstalls
 
     def test_emulators_page_shows_compact_tiles_by_default_and_can_switch_to_cards(self):
         import tempfile
@@ -400,14 +417,18 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             self.assertEqual(col.maximumWidth(), SETTINGS_WIDTH)
 
     def test_tool_pages_keep_to_a_centred_column_and_list_pages_do_not(self):
-        from distill.ui.nav import PAGE_COLUMN_WIDTH
+        from distill.ui.nav import column_width
 
         win = self.make_window()
         self.addCleanup(win.close)
         win.resize(2600, 1200)
-        for key, capped in (("chd", True), ("dl", True), ("games", False)):
+        for key, capped in (("chd", True), ("dl", True), ("fix", True), ("convert", True), ("games", False)):
             win._show_page(key)
-            self.assertEqual(win._page_column.maximumWidth() == PAGE_COLUMN_WIDTH, capped, key)
+            self.assertEqual(win._page_column.maximumWidth() == column_width(key), capped, key)
+        win._show_page("chd")
+        narrow = win._page_column.maximumWidth()
+        win._show_page("dl")
+        self.assertLess(narrow, win._page_column.maximumWidth())  # a one-column tool page is narrower than the card pages
 
     def test_the_windows_scrollbar_does_not_outlive_the_height_it_was_for(self):
         win = self.make_window()
@@ -1108,6 +1129,45 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             self.assertEqual(st.scan_btn.text(), "Scan")
             self.assertTrue(st.scan_btn.toolTip())
 
+    def test_tool_pages_are_one_column_with_the_performance_card_at_the_bottom(self):
+        from distill.ui.emu_cards import TwoColumn
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.show()
+        for mode in ("chd", "pkg5", "switch"):
+            win._show_page(mode)
+            page = win.pages[mode]
+            self.assertEqual(page.findChildren(TwoColumn), [], f"{mode} should be one column")
+            self.assertIs(win.perf_slots[mode].itemAt(0).widget(), win.perf)  # the shared card sits in this page's bottom slot
+        win._show_page("rvz")
+        self.assertIs(win.perf_slots["rvz"].itemAt(0).widget(), win.perf)  # ...and moves with the page being shown
+        self.assertNotIn(win.perf, [win.perf_slots["chd"].itemAt(i).widget() for i in range(win.perf_slots["chd"].count())])
+
+    def test_the_options_pane_is_only_as_tall_as_its_cards(self):
+        from PySide6.QtTest import QTest
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.resize(1500, 1300)
+        win.show()
+        for mode in ("chd", "pkg5"):
+            win._show_page(mode)
+            QTest.qWait(400)
+            pane, log = win.splitter.sizes()
+            content = win.settings_scroll.widget().sizeHint().height()
+            self.assertLessEqual(pane, content + 12, f"{mode}: blank band under the last card")
+            self.assertGreater(log, pane // 2)  # the height the cards do not need goes to the log
+        win.splitter.splitterMoved.emit(0, 1)  # a dragged handle is remembered: after that the pane is only ever shrunk to fit
+        self.assertTrue(win._splitter_user)
+
+    def test_the_game_detail_wraps_a_long_file_path_at_its_separators(self):
+        from distill.ui.emu_cards import break_path
+
+        shown = break_path("C:\\Users\\Someone\\Documents\\Distill\\data\\recomps\\Reidia Media\\ps4\\Bloodborne\\Bloodborne")
+        self.assertIn("\\\u200b", shown)  # a break point after every backslash, so the label can wrap instead of running off the card
+        self.assertEqual(shown.replace("\u200b", ""), "C:\\Users\\Someone\\Documents\\Distill\\data\\recomps\\Reidia Media\\ps4\\Bloodborne\\Bloodborne")
+
     def test_sidebar_pins_still_drive_the_sidebar(self):
         win = self.make_window()
         self.addCleanup(win.close)
@@ -1293,6 +1353,9 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         from distill.ui.games_widgets import NotesEdit
         from distill.ui.widgets import FolderStrip
 
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.show()
         strip = FolderStrip("Emulators folder", "Not set.", "tip", QPushButton("Browse"))
         self.assertEqual(strip.text(), "")
         strip.setText(r"D:\Games\Emulation\Emulators")
@@ -1316,8 +1379,11 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         from PySide6.QtWidgets import QCheckBox
         from distill.ui.widgets import ToggleCheckBox
 
-        row = ToggleCheckBox("Extract archives first", detail="A note under it.")
-        lead = ToggleCheckBox("Include subfolders", leading=True)
+        win = self.make_window()
+        self.addCleanup(win.close)
+        win.show()
+        row = ToggleCheckBox("Extract archives first", win, detail="A note under it.")
+        lead = ToggleCheckBox("Include subfolders", win, leading=True)
         self.assertIsInstance(row, QCheckBox)
         self.assertEqual(row.text(), "Extract archives first")
         row.setText("Verify each CHD")
@@ -2833,18 +2899,18 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             self.assertNotIn("PLATFORMS", rail)  # the sidebar is the platforms (no heading) and, when there are any, the collections; All games / Favourites / Recently played are pills
             self.assertTrue(any(t.startswith("SNES") and t.endswith("2") for t in rail))
             self.assertTrue(win.gm_pills["all"].text().endswith("3") and win.gm_pills["all"].isChecked())
-            self.assertEqual(win.gm_list.count(), 3)
+            self.assertEqual(win.gm_list.model().rowCount(), 3)
             win.gm_search.setText("mario")
-            self.assertEqual(win.gm_list.count(), 1)
+            self.assertEqual(win.gm_list.model().rowCount(), 1)
             win.gm_search.setText("")
-            gid = win.gm_list.item(0).data(ID_ROLE)  # Advance: the first alphabetically, which no installed core can play
+            gid = win.gm_list.model().index(0, 0).data(ID_ROLE)  # Advance: the first alphabetically, which no installed core can play
             win._gm_show_detail(gid)
             self.assertEqual(win.gm_views.currentIndex(), 1)
             self.assertFalse(win.gmd_play.isEnabled())
             self.assertIn("Nothing installed", win.gmd_msg.text())
             win._gm_back()
             win.gm_search.setText("mario")
-            win._gm_show_detail(win.gm_list.item(0).data(ID_ROLE))
+            win._gm_show_detail(win.gm_list.model().index(0, 0).data(ID_ROLE))
             self.assertTrue(win.gmd_play.isEnabled())
             self.assertEqual(win.gmd_title.text(), "Mario")
             win._gm_play()
@@ -2856,9 +2922,9 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             win._gm_back()
             self.assertTrue(win.gm_pills["fav"].text().endswith("1"))
             win.gm_pills["fav"].click()
-            self.assertEqual(win.gm_list.count(), 1)
+            self.assertEqual(win.gm_list.model().rowCount(), 1)
             win.gm_pills["all"].click()
-            self.assertEqual(win.gm_list.count(), 3)
+            self.assertEqual(win.gm_list.model().rowCount(), 3)
 
     def test_load_overlay_fills_a_disc_and_a_cartridge_and_goes_when_the_game_is_in(self):
         from PySide6.QtGui import QColor, QImage, QPixmap
@@ -3127,7 +3193,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
                 mock.patch("distill.gamemedia.fetch_screenshots", lambda *a, **k: []), mock.patch("distill.apikeys.get", lambda name: ""), \
                 mock.patch.object(gm, "launchbox_details", lambda g, store=None, force=False: gm.Details(overview="A game.")):
             win._gm_reload()
-            gid = win.gm_list.item(0).data(ID_ROLE)
+            gid = win.gm_list.model().index(0, 0).data(ID_ROLE)
             win._gm_show_detail(gid)
             self.assertTrue(win.gmd_shots_card.isHidden())  # no screenshots found: no card
             self.assertEqual(win._gm_ra_mode, "connect")  # SNES has achievements; no key yet: the card offers to connect
@@ -3175,11 +3241,11 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
                 (root / r.name).write_bytes(b"x")
             win._gm_store.sync(roms, str(root))
             win._gm_reload()
-            self.assertEqual(win.gm_list.count(), 2)  # two versions of A share a poster
+            self.assertEqual(win.gm_list.model().rowCount(), 2)  # two versions of A share a poster
             first = next(iter(win._gm_groups))
             self.assertEqual(len(win._gm_groups[first]), 2)
             win._gm_set_group(False)
-            self.assertEqual(win.gm_list.count(), 3)
+            self.assertEqual(win.gm_list.model().rowCount(), 3)
             win._gm_set_group(True)
             # a collection: added to from a poster that stands for two versions, shown in the sidebar, chosen from it
             cid = win.gm_store.create_collection("Co-op")
@@ -3190,15 +3256,15 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             item = next(win.gm_rail.item(i) for i in range(win.gm_rail.count()) if win.gm_rail.item(i).data(ID_ROLE) == f"@c:{cid}")
             win.gm_rail.setCurrentItem(item)
             self.assertEqual(win._gm_collection, cid)
-            self.assertEqual(win.gm_list.count(), 1)
+            self.assertEqual(win.gm_list.model().rowCount(), 1)
             win._gm_pill("all")  # All games lets go of the collection
-            self.assertEqual((win._gm_collection, win.gm_list.count()), (0, 2))
+            self.assertEqual((win._gm_collection, win.gm_list.model().rowCount()), (0, 2))
             # filters narrow the grid, and the button says how many are on
             win._gm_set_filter("played", "played")
-            self.assertEqual(win.gm_list.count(), 0)
+            self.assertEqual(win.gm_list.model().rowCount(), 0)
             self.assertIn("1", win.gm_filter_btn.text())
             win._gm_set_filter("", None)
-            self.assertEqual((win.gm_list.count(), win.gm_filter_btn.text()), (2, "Filters"))
+            self.assertEqual((win.gm_list.model().rowCount(), win.gm_filter_btn.text()), (2, "Filters"))
             # the page of a game with versions offers them
             win._gm_show_detail(first)
             self.assertFalse(win.gmd_version.isHidden())
@@ -3322,7 +3388,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             self.assertEqual(mm.apply_plan("k1", dlg.media_plan), [])
             self.assertEqual(mm.art_state("k1", "back"), "custom")
 
-    def test_fetch_pictures_window_counts_what_is_missing_and_fetches_it(self):
+    def test_fetch_pictures_wizard_chooses_platforms_and_kinds_then_runs_in_the_background(self):
         import tempfile
         import time
         from pathlib import Path
@@ -3330,42 +3396,111 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
 
         from PySide6.QtWidgets import QApplication
 
+        from distill import emumovies as em
+        from distill import fetchjob
         from distill import gamemedia as mm
         from distill import mediascrape as ms
-        from distill.ui.games_scrape_dialog import MediaScrapeDialog
+        from distill.ui import games_fetch_wizard as fw
+
+        def spin(until, seconds=15):
+            deadline = time.monotonic() + seconds
+            while not until() and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+            self.assertTrue(until())
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         win = self.make_window()
         self.addCleanup(win.close)
-        entries = [("k1", "Metroid", "SNES"), ("k2", "Gran Turismo", "PlayStation"), ("k3", "Pong", "Arcade")]
-        with mock.patch.object(mm, "MEDIA_DIR", Path(tmp.name) / "media"):
-            dlg = MediaScrapeDialog(win, entries, entries[:1], "")
+        entries = [("k1", "Metroid", "SNES", "g1"), ("k2", "Gran Turismo", "PlayStation", "g2"), ("k3", "Pong", "Arcade", "g3")]
+        hooks = ms.CoverHooks(lambda gid, retry: False, lambda gid, retry: False)
+        jobs = []
+
+        def start(chosen, sgdb_key, retry, quality, use_sets, keep_sets):
+            job = fetchjob.FetchJob(chosen, sgdb_key, retry, hooks, quality=quality, use_sets=use_sets, keep_sets=keep_sets)
+            jobs.append(job)
+            job.start()
+            return job
+
+        with mock.patch.object(mm, "MEDIA_DIR", Path(tmp.name) / "media"), mock.patch.object(em, "credentials", lambda: None):
+            dlg = fw.FetchWizard(win, entries, entries[:1], hooks, "", None, start)
             self.addCleanup(dlg.close)
-            self.assertTrue(dlg.scope.itemText(0).startswith("Selected games (1"))  # the chosen games come first, then the whole library and each platform
-            self.assertTrue(dlg.scope.itemText(1).startswith("Whole library (3"))
-            dlg.scope.setCurrentIndex(1)
-            dlg._recount()
-            self.assertEqual(len(dlg._jobs), 3)
-            self.assertTrue(dlg.start_btn.isEnabled())
-            for box in dlg.boxes.values():
-                box.setChecked(False)
-            dlg._recount()
-            self.assertEqual(dlg._jobs, [])
-            self.assertFalse(dlg.start_btn.isEnabled())  # nothing ticked: nothing to start
+            self.assertFalse(dlg.next_btn.isEnabled())  # (still counting what is missing: the window is not frozen meanwhile)
+            spin(lambda: dlg._scan is not None)
+            # the selected game's platform only, to begin with; "select all" takes in the library
+            self.assertEqual(dlg._chosen_systems(), {"SNES"})
+            dlg.only_selected.setChecked(False)
+            dlg._tick_platforms(True)
+            self.assertEqual(dlg._chosen_systems(), {"SNES", "PlayStation", "Arcade"})
+            dlg._tick_platforms(False)
+            dlg._refresh()
+            self.assertFalse(dlg.next_btn.isEnabled())  # (no platform ticked)
+            dlg.platform_boxes["SNES"].setChecked(True)
+            dlg.platform_boxes["Arcade"].setChecked(True)
+            dlg._next()
+            self.assertEqual(dlg.pages.currentIndex(), fw.WHAT)
+            self.assertFalse(dlg.boxes[ms.VIDEO].isEnabled())  # (no EmuMovies login)
+            self.assertIn("missing", dlg.boxes["back"].text())  # (the card's chip)
+            self.assertEqual(dlg.cancel_btn.text(), "")  # (Cancel and Back are symbols: their words are the tooltip)
+            self.assertEqual(dlg.back_btn.toolTip(), "Back")
+            dlg._tick_kinds(False)
+            dlg._refresh()
+            self.assertFalse(dlg.next_btn.isEnabled())  # (nothing to collect ticked)
             dlg.boxes["back"].setChecked(True)
-            dlg._recount()
-            self.assertEqual(len(dlg._jobs), 3)
+            dlg._refresh()
+            self.assertEqual([j.gid for j in dlg._jobs], ["g1", "g3"])
+            dlg._next()
+            self.assertEqual(dlg.pages.currentIndex(), fw.REVIEW)
+            self.assertEqual(dlg.table.rowCount(), 2)
+            self.assertIn("2 games", dlg.summary.text())
+            self.assertTrue(dlg.start_btn.isVisibleTo(dlg) and not dlg.next_btn.isVisibleTo(dlg))  # (the last step starts: the others go on)
             with mock.patch.object(ms, "fetch_one", return_value=True):
-                dlg._start()
-                deadline = time.monotonic() + 15
-                while dlg._running and time.monotonic() < deadline:
-                    QApplication.processEvents()
-                    time.sleep(0.01)
-            self.assertFalse(dlg._running)
-            self.assertIn("3 background", dlg.summary.text())
-            self.assertTrue(dlg.found_any)
-            self.assertFalse(dlg.stop_btn.isVisibleTo(dlg))
+                dlg.start_btn.click()
+                self.assertTrue(dlg.started)  # (the window closes itself, so the page is free while it runs)
+                self.assertFalse(dlg.isVisible())
+                spin(lambda: jobs and jobs[0].tally is not None)
+            again = fw.FetchWizard(win, entries, None, hooks, "", jobs[0], start)  # opened on a finished run: straight to its result
+            self.addCleanup(again.close)
+            self.assertEqual(again.pages.currentIndex(), fw.PROGRESS)
+            self.assertIn("2 background", again.run_result.text())
+            self.assertTrue(again.found_any)
+            self.assertFalse(again.stop_btn.isVisibleTo(again))
+            self.assertTrue(again.again_btn.isVisibleTo(again))
+            self.assertTrue(again.cancel_btn.isVisibleTo(again))  # (a way to close it, as an icon)
+
+    def test_the_bar_along_the_bottom_follows_a_fetch_pictures_run(self):
+        import threading
+        from unittest import mock
+
+        from distill import fetchjob
+        from distill import mediascrape as ms
+        from distill.runview import FETCH
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertIsNone(win._fetch_target())
+        release = threading.Event()
+        hooks = ms.CoverHooks(lambda g, r: True, lambda g, r: release.wait(5) or True)
+        jobs = ms.build_jobs([("k1", "Metroid", "SNES", "g1")], ["cover"], False, hooks)
+        job = win._gm_job = fetchjob.FetchJob(jobs, "", False, hooks)
+        self.addCleanup(release.set)
+        with mock.patch.object(ms.lbdump, "available", lambda: False):
+            job.start()
+            self.assertEqual(win._fetch_target(), ("games", "Fetching pictures"))
+            win._art_bar_tick()
+            self.assertEqual(win._bar_view, FETCH)
+            title, detail, value = win._away_facts([(FETCH, "games", "Fetching pictures")])
+            self.assertTrue(detail.startswith("Fetching pictures  |  0 / 1"), detail)
+            self.assertIn("Click to open the Fetch window", win._fetch_tip())
+            release.set()
+            for _ in range(500):
+                if not job.running:
+                    break
+                import time
+                time.sleep(0.01)
+        win._art_bar_tick()
+        self.assertIsNone(win._fetch_target())  # (it is over: the bar goes)
 
     def test_game_page_shows_placeholders_while_pictures_are_on_their_way(self):
         import tempfile
@@ -3566,9 +3701,9 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
 
         win.gm_pills["new"].click()  # Recently added: not Zelda
         self.assertTrue(win.gm_pills["new"].text().endswith("2"))
-        self.assertEqual(win.gm_list.count(), 2)
+        self.assertEqual(win.gm_list.model().rowCount(), 2)
         win.gm_pills["all"].click()
-        self.assertEqual(win.gm_list.count(), 3)
+        self.assertEqual(win.gm_list.model().rowCount(), 3)
 
         win._gm_random()  # opens a game's page
         self.assertEqual(win.gm_views.currentIndex(), 1)
@@ -3576,12 +3711,12 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win._gm_leave_detail()
 
         win._gm_set_view("list")  # the table takes the posters' place, sorted by its headings
-        self.assertEqual((win.gm_table.rowCount(), win.gm_table.isVisibleTo(win.pages["games"]), win.gm_list.isVisibleTo(win.pages["games"])), (3, True, False))
+        self.assertEqual((win.gm_table.model().rowCount(), win.gm_table.isVisibleTo(win.pages["games"]), win.gm_list.isVisibleTo(win.pages["games"])), (3, True, False))
         self.assertFalse(win.gm_sort_box.isEnabled())
         self.assertEqual([win._gm_row_id(r) for r in range(3)], [g.id for g in gm.sort_by_column(win._gm_store.games(), "name")])
         win._gm_column_clicked(list(gm.LIST_COLUMNS).index("play_seconds"))  # time played starts with the most
         self.assertEqual(win._gm_col, ("play_seconds", True))
-        self.assertEqual(win.gm_table.item(0, 0).text(), "Mario")
+        self.assertEqual(win.gm_table.model().index(0, 0).data(), "Mario")
         win._gm_column_clicked(list(gm.LIST_COLUMNS).index("play_seconds"))  # again: turned round
         self.assertEqual(win._gm_col, ("play_seconds", False))
         win.gm_table.selectRow(1)  # a row picked is a game selected, so the selection bar works
@@ -3589,7 +3724,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win._gm_clear_selection()
         self.assertEqual(win._gm_selected, set())
         win._gm_set_view("grid")
-        self.assertEqual(win.gm_list.count(), 3)
+        self.assertEqual(win.gm_list.model().rowCount(), 3)
 
         dlg = StatsDialog(win, gm.playtime_by_platform(win._gm_store.games()))
         self.addCleanup(dlg.close)
@@ -3620,7 +3755,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         enter(self, mock.patch.object(gm, "spawn", lambda plan: started.append(plan)))
         enter(self, mock.patch.object(type(win), "_gm_retro", lambda self: setup))
         win._gm_reload()
-        gid = win.gm_list.item(0).data(ID_ROLE)
+        gid = win.gm_list.model().index(0, 0).data(ID_ROLE)
         g = win.gm_store.get(gid)
         self.assertEqual((g.source, g.installed), ("romm", False))
         win._gm_show_detail(gid)
@@ -3734,7 +3869,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             win._gm_reload()
             self.assertTrue(win.gm_list.isVisibleTo(win.pages["games"]))
             win.resize(1500, 900)
-            ids = [win.gm_list.item(i).data(ID_ROLE) for i in range(3)]
+            ids = [win.gm_list.model().index(i, 0).data(ID_ROLE) for i in range(3)]
             win._gm_toggle_select(ids[0])
             win._gm_toggle_select(ids[1])
             self.assertEqual(win._gm_selected, set(ids[:2]))
@@ -3748,11 +3883,13 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             from distill.ui.games_widgets import cell_metrics
             gm_cell_w_normal = cell_metrics(1.0)[0]
             win.gm_zoom_slider.setValue(0)  # the smallest posters: every cell shrinks with them
-            self.assertEqual(win.gm_list.item(0).sizeHint(), win._gm_cell_size())
+            self.addCleanup(win._gm_zoom_save.stop)  # the deferred save must not outlive this test library
+            win.gm_list.doItemsLayout()
+            self.assertEqual(win.gm_list.visualRect(win.gm_list.model().index(0, 0)).size(), win._gm_cell_size())
             self.assertLess(win._gm_cell_size().width(), gm_cell_w_normal)
             win.gm_sort_box.setCurrentIndex(win.gm_sort_box.findData("name_desc"))
             win._gm_sort_changed()
-            self.assertEqual(win.gm_list.item(0).data(ID_ROLE), max(win._gm_by_id.values(), key=lambda g: g.name.casefold()).id)
+            self.assertEqual(win.gm_list.model().index(0, 0).data(ID_ROLE), max(win._gm_by_id.values(), key=lambda g: g.name.casefold()).id)
             win.gm_list.setFixedWidth(1000)
             self.assertEqual(win.gm_list.gridSize().width() if win.gm_list.gridSize().isValid() else 0, 0)  # posters keep one size; the row just wraps
             from distill.ui.games_widgets import platform_logo

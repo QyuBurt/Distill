@@ -59,11 +59,20 @@ class Lifecycle(unittest.TestCase):
         self.win = QWidget()
         self.win.resize(600, 400)
         self.win.show()
-        self.addCleanup(self.win.close)
+        self.addCleanup(self._dispose_window)
         self.app.processEvents()
         self.px = QPixmap(76, 76)
         self.px.fill()
         self.ended = 0
+
+    def _dispose_window(self) -> None:
+        """Close the window and really delete it (with the flights and animations that hang off it), so nothing of it is left to run
+        in a later test's event loop."""
+        from PySide6.QtCore import QCoreApplication, QEvent
+
+        self.win.close()
+        self.win.deleteLater()
+        QCoreApplication.sendPostedEvents(self.win, QEvent.Type.DeferredDelete)
 
     def make(self, end=None):
         def done():

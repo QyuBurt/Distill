@@ -98,7 +98,7 @@ class PersistMixin:
         for i, box in enumerate(self._org_recursive):
             self._persist_bind(f"org.recursive.{i}", box)
         for name in ("chd_compression", "cso_speed", "rvz_scrub", "rvz_level", "thread_budget", "io_mode", "temp_dir",
-                     "ps3_output", "pkg_layout", "pkg_merge", "pkg_zar", "ps5_kyty", "notify_check", "reduce_motion", "discord_check", "cover_region_1", "cover_region_2", "cover_region_3", "cover_region_4", "language_order", "known_merges_box", "server_order", "split_downloads", "split_skip", "compact_box", "em_view_cards", "dl_watch", "dl_command", *SW_PERSIST):
+                     "ps3_output", "pkg_layout", "pkg_merge", "pkg_zar", "ps5_kyty", "notify_check", "reduce_motion", "attract_on", "attract_minutes", "attract_scope", "attract_video", "attract_clock", "attract_today", "attract_recent", "attract_resonance", "attract_awake", "attract_progress", "attract_hidden", "discord_check", "video_quality", "cover_region_1", "cover_region_2", "cover_region_3", "cover_region_4", "language_order", "known_merges_box", "server_order", "split_downloads", "split_skip", "compact_box", "em_view_cards", "dl_watch", "dl_command", *SW_PERSIST):
             if (widget := getattr(self, name, None)) is not None:
                 self._persist_bind(name, widget)
         self._p_binds["options.folded"] = (lambda: sorted(self._folded_pages), lambda v: self._folded_pages.update(v) if isinstance(v, list) else None)

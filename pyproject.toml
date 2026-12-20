@@ -12,6 +12,9 @@ dev = ["pyinstaller>=6.6", "pytest>=8", "ruff>=0.5"]
 [project.gui-scripts]
 distill = "distill.__main__:run"
 
+[tool.setuptools.package-data]
+"distill.ui" = ["*.qml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

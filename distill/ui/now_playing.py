@@ -5,13 +5,13 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QConicalGradient, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QConicalGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QSizePolicy, QSlider, QStyle, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..mediaqueue import REPEAT_OFF, REPEAT_ONE
-from . import framemath, icons, motion, scratchmath, spinmath
+from . import framemath, icons, motion, scratchmath, spinmath, wavybar
 from .frameless import FramelessDialog
 from .theme import T
 
@@ -52,9 +52,9 @@ class WavySlider(QSlider):
     along while music plays and eases flat when it is paused, a pill-shaped handle marks the position, and the rest
     is a plain line. Clicking or dragging anywhere on it seeks."""
 
-    PAD = 9  # room at both ends for the line caps and the handle
-    WAVELENGTH = 24.0
-    AMPLITUDE = 3.0
+    PAD = int(wavybar.PAD)  # room at both ends for the line caps and the handle
+    WAVELENGTH = wavybar.WAVELENGTH
+    AMPLITUDE = wavybar.AMPLITUDE
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(Qt.Orientation.Horizontal, parent)
@@ -78,7 +78,7 @@ class WavySlider(QSlider):
             self._timer.start(motion.frame_ms(self))
 
     AMP_RATE = framemath.rate_per_frame(0.14, 30)  # how fast it rises and settles: what 14 % of the way a frame was at 30 fps
-    PHASE_RATE = 0.13 * 30  # radians a second the ripple travels: what 0.13 a frame was at 30 fps
+    PHASE_RATE = wavybar.PHASE_RATE  # radians a second the ripple travels: what 0.13 a frame was at 30 fps
 
     def _tick(self) -> None:
         self.advance(self._clock.dt())
@@ -108,38 +108,8 @@ class WavySlider(QSlider):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        x0, x1, cy = float(self.PAD), float(self.width() - self.PAD), self.height() / 2
-        hx = x0 + self._fraction() * (x1 - x0)
-        down = self.isSliderDown()
-        gap = 5.0 if down else 4.0  # clear space either side of the handle
-        # the rest of the track: a flat, faint line
-        if hx + gap < x1:
-            p.setPen(QPen(T.seek_rest, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(hx + gap, cy), QPointF(x1, cy))
-        # the played part: the wave, in the brand gradient
-        end = hx - gap
-        if end > x0:
-            grad = QLinearGradient(x0, 0, x1, 0)
-            for stop, col in zip((0.0, 0.5, 1.0), T.grad):
-                grad.setColorAt(stop, col)
-            path = QPainterPath()
-            amp = self.AMPLITUDE * self._amp
-            x = x0
-            while x <= end:
-                # the wave grows from nothing over the first few pixels, so its start sits on the line
-                ramp = min(1.0, (x - x0) / 10.0)
-                y = cy + amp * ramp * math.sin((x - x0) / self.WAVELENGTH * 2 * math.pi - self._phase)
-                path.moveTo(x, y) if x == x0 else path.lineTo(x, y)
-                x += 1.5
-            p.setPen(QPen(grad, 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            p.drawPath(path)
-        # the handle
-        h = 20.0 if down else 18.0
-        w = 5.0
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(T.seek_handle)
-        p.drawRoundedRect(QRectF(hx - w / 2, cy - h / 2, w, h), w / 2, w / 2)
+        wavybar.paint(p, float(self.PAD), float(self.width() - self.PAD), self.height() / 2, self._fraction(), self._phase,
+                      self.AMPLITUDE / wavybar.AMPLITUDE * self._amp, down=self.isSliderDown())  # (one painter for the seek bar and the screensaver's)
 
     # ---- mouse: click or drag to seek ------------------------------------------------------------
     def _value_at(self, x: float) -> int:

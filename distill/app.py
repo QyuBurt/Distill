@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from .constants import APP_NAME
 from . import crashlog, magnet, selftest
 from .selftest import Report
-from .ui import motion
+from .ui import motion, perfprobe
 from .ui.boot_splash import BootSplash
 from .ui.assets import DISPLAY_FONT, MONO_FONT, TEXT_FONT, load_fonts
 from .ui.popup import install_soft_popups
@@ -70,6 +70,20 @@ def self_test(report_path: Path | None) -> int:
         selftest.check_packages(report, frozen)
         app = QApplication.instance() or QApplication([APP_NAME])
         families = prepare(app)  # the same call main() makes
+        # Validate both imports even when Widgets is the requested renderer.
+        # Loading these local components needs no GPU or media file.
+        try:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtQml import QQmlComponent, QQmlEngine
+            from PySide6 import QtQuick, QtQuickWidgets, QtMultimedia  # noqa: F401
+            engine = QQmlEngine()
+            for filename in ("Attract.qml", "Trailer.qml"):
+                url = QUrl.fromLocalFile(str(Path(__file__).with_name("ui") / filename))
+                component = QQmlComponent(engine, url)
+                error = " ".join(e.description() for e in component.errors())
+                report.note(component.isReady(), f"{filename} {error}".rstrip(), warn=not frozen)
+        except Exception as exc:
+            report.note(False, f"Qt Quick and Multimedia: {exc}", warn=not frozen)
         report.note(families == (TEXT_FONT, DISPLAY_FONT, MONO_FONT), f"fonts registered: {' / '.join(families)}")
         real_start = threading.Thread.start
         threading.Thread.start = lambda self: None  # the window starts tool-update threads that would go online
@@ -89,19 +103,32 @@ def self_test(report_path: Path | None) -> int:
     return report.exit_code()
 
 
+FULL_GC_TICKS = 300  # seconds between full collections (young objects go every second, the middle generation every 5 s)
+
+
+def freeze_startup_objects() -> None:
+    """Move everything alive now (the window, its pages, the theme, the caches built at start-up) into the collector's permanent generation:
+    full passes then skip it. Those objects are there until the program ends, so there is nothing to collect; it is what makes a full pass short."""
+    gc.collect()
+    gc.freeze()
+
+
 def collect_garbage_on_gui_thread() -> QTimer:
     """Run Python's cyclic garbage collector only from the GUI thread.
 
     The crash log shows a Windows access violation while a cover-fetching worker thread was "Garbage-collecting": Python ran a collection
     inside whichever thread happened to allocate next, and that collection freed Qt objects (pixmaps, widgets kept alive in cycles) outside
     the thread they belong to. So automatic collection is switched off and a timer on the GUI thread does it instead: a quick young-object
-    pass every second, a middle one every 5 s, a full one every minute. Memory use is the same; only the thread it is freed on changes."""
+    pass every second, a middle one every 5 s, a full one every FULL_GC_TICKS seconds. Memory use is the same; only the thread it is freed on changes.
+
+    A full pass walks every tracked object (a window this size holds hundreds of thousands) and stops the GUI thread for all of it, so it is the
+    one that shows as a hitch: it runs rarely, and `freeze_startup_objects` takes the objects that live as long as the program out of its reach."""
     gc.disable()
     ticks = [0]
 
     def tick() -> None:
         ticks[0] += 1
-        gc.collect(2 if ticks[0] % 60 == 0 else 1 if ticks[0] % 5 == 0 else 0)
+        gc.collect(2 if ticks[0] % FULL_GC_TICKS == 0 else 1 if ticks[0] % 5 == 0 else 0)
 
     timer = QTimer()
     timer.setInterval(1000)
@@ -128,8 +155,10 @@ def main() -> int:
     if SELF_TEST_FLAG in sys.argv[1:]:  # before the crash handler below: its dialog would hang a headless run
         after = sys.argv[sys.argv.index(SELF_TEST_FLAG) + 1:]
         code = self_test(Path(after[0]) if after else None)
-        if getattr(sys, "frozen", False):
-            _hard_exit(code)  # no event loop to unwind; skip every DLL's shutdown code, which is what crashes
+        if sys.platform == "win32" or getattr(sys, "frozen", False):
+            # This CLI check never enters app.exec(). Windows Qt teardown can hang
+            # even from source. Return the completed report's exit code as in the build.
+            _hard_exit(code)
         return code
     crashlog.install(_tell_about_crash)
     if sys.platform == "win32":
@@ -141,12 +170,20 @@ def main() -> int:
     if links and magnet.send_to_running(links):
         return 0  # an open Distill took it
     prepare(app)
+    perfprobe.install(app)  # (does nothing unless DISTILL_PERF=1)
     _keep_alive.append(collect_garbage_on_gui_thread())  # (kept in a list: a timer nobody holds is freed and stops)
+    beat = QTimer()  # the watchdog's pulse: if the GUI thread stops answering for 12 s, the stacks go to the crash file
+    beat.setInterval(1000)
+    beat.timeout.connect(crashlog.heartbeat)
+    _keep_alive.append(beat)
     splash = BootSplash.start()  # the logo, filling while the window is built; nothing else is on screen until it is ready
     window = DistillWindow()
     splash.allow(window)
     splash.finish(window)  # the logo finishes filling, then the window appears under it as it fades
     magnet.serve(window)
+    crashlog.heartbeat()
+    beat.start()  # (started once the window is up: the build is one long call and would trip it)
+    QTimer.singleShot(4000, freeze_startup_objects)  # once the start-up work has settled
     if links:
         QTimer.singleShot(0, lambda: window.open_magnets(links))
     return app.exec()

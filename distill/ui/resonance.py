@@ -7,6 +7,7 @@ Names: `_rs_` is shared helpers, `_ap_` the artist page, `_ex_` Explore, `_lib_`
 from __future__ import annotations
 
 import collections
+import dataclasses
 import threading
 import time
 import urllib.parse
@@ -1323,9 +1324,10 @@ class ResonanceMixin:
         entries = store.library(self.lib_sort.currentData() or "added", text=self.lib_filter.text(),
                                 platform=self.lib_platform.currentData() or "")
         items = libraryview.album_items(entries)
-        self.lib_grid.clear()
+        old = getattr(self, "_lib_existing", {})
+        self._lib_existing = {}
         self._lib_widgets, self._lib_tiles = [], {}
-        everything = bool(store.library())
+        everything = bool(items) or bool(store.library())
         self.lib_empty.setVisible(not items)
         self.lib_empty.setText("Nothing matches that filter." if everything and not items else
                                "Your library is empty.\nPress the star on an album to keep it here: it streams from the "
@@ -1334,29 +1336,38 @@ class ResonanceMixin:
         asked: list[libraryview.AlbumItem] = []
         for item in items:
             e = item.entry
-            facts = [x for x in (e.platform, str(e.year) if e.year else "", _plural(e.track_count, "song") if e.track_count else "") if x]
-            album = e.album()
-            tile = AlbumTile(e.title, "  \u00b7  ".join(facts), item.badge, e.art, AUDIO_OK, artist=homefeed.artist_of(album))
-            tile.setToolTip(e.title + (f"\nPlayed {_plural(e.play_count, 'time')}" if e.play_count else ""))
-            tile.set_meta(item.badge, lit=item.saved)
-            tile.opened.connect(lambda a=album: self._st_open_album(a))
-            tile.played.connect(lambda a=album: self._rs_play_album(a))
-            tile.moreClicked.connect(lambda w, a=album, rs=[x.album() for x in item.remotes]: self._lib_menu(w, a, rs))
+            # Include the remote menu targets in the snapshot. Reconnect actions only
+            # when the entry changes, even if a sort moves every tile.
+            signature = dataclasses.astuple(item)
+            before, tile = old.get(e.id, (None, None))
+            changed = before != signature
+            if changed:
+                facts = [x for x in (e.platform, str(e.year) if e.year else "", _plural(e.track_count, "song") if e.track_count else "") if x]
+                album = e.album()
+                tile = AlbumTile(e.title, "  \u00b7  ".join(facts), item.badge, e.art, AUDIO_OK, artist=homefeed.artist_of(album))
+                tile.setToolTip(e.title + (f"\nPlayed {_plural(e.play_count, 'time')}" if e.play_count else ""))
+                tile.set_meta(item.badge, lit=item.saved)
+                tile.opened.connect(lambda a=album: self._st_open_album(a))
+                tile.played.connect(lambda a=album: self._rs_play_album(a))
+                tile.moreClicked.connect(lambda w, a=album, rs=[x.album() for x in item.remotes]: self._lib_menu(w, a, rs))
+                if item.downloadable:
+                    tile.downloadClicked.connect(lambda it=item: self._lib_download(it))
+            self._lib_existing[e.id] = (signature, tile)
             if item.downloadable:
                 key = libraryview.release_key(e)
-                tile.downloadClicked.connect(lambda it=item: self._lib_download(it))
                 self._lib_tiles[key] = (tile, item)
                 known = store.web_get(f"dlsrc:{key}", SOURCE_TTL)
                 if isinstance(known, dict):
                     self._lib_apply_source(tile, known.get("name", ""))
                 else:
+                    self._lib_apply_source(tile, "")
                     asked.append(item)
-            self.lib_grid.add_tile(tile, flow=False)
             self._lib_widgets.append((e.art, tile))
             if e.art:
                 self._st_want_art(e.art)
-                tile.set_cover(self._st_art_cache.get(e.art))
-        self.lib_grid.reflow()
+                if changed:
+                    tile.set_cover(self._st_art_cache.get(e.art))
+        self.lib_grid.replace_tiles([tile for _, tile in self._lib_widgets])
         self._lib_ask_sources(asked)
 
     def _lib_apply_source(self, tile: AlbumTile, name: str) -> None:

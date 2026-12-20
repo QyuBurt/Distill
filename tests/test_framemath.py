@@ -13,10 +13,19 @@ class RefreshIntervalTests(unittest.TestCase):
         self.assertEqual(fm.refresh_interval_ms(59.94), 16)
         self.assertEqual(fm.refresh_interval_ms(75), 13)
         self.assertEqual(fm.refresh_interval_ms(120), 8)
+        self.assertEqual(fm.refresh_interval_ms(144), 6)
+        self.assertEqual(fm.refresh_interval_ms(240), 4)
+        self.assertEqual(fm.refresh_interval_ms(280), 3)  # the highest it goes: a frame on every refresh of a 280 Hz screen
 
-    def test_fast_screens_are_capped(self):
-        self.assertEqual(fm.refresh_interval_ms(144), 8)  # no faster than 120 frames a second
-        self.assertEqual(fm.refresh_interval_ms(360), 8)
+    def test_faster_screens_are_drawn_at_a_whole_fraction_of_their_rate(self):
+        self.assertEqual(fm.refresh_interval_ms(360), 5)  # 180
+        self.assertEqual(fm.refreshes_per_frame(240), 1)
+        self.assertEqual(fm.refreshes_per_frame(280), 1)
+        self.assertEqual(fm.refreshes_per_frame(280.04), 1)  # (rates are reported a little off)
+        self.assertEqual(fm.refreshes_per_frame(279.96), 1)
+        self.assertEqual(fm.refreshes_per_frame(360), 2)  # 180
+        self.assertEqual(fm.refreshes_per_frame(500), 2)  # 250
+        self.assertEqual(fm.refreshes_per_frame(600), 3)  # 200
 
     def test_a_screen_that_will_not_say_gets_sixty(self):
         for bad in (0, -1, 5, 5000, float("nan"), float("inf"), None, "fast"):
@@ -72,3 +81,24 @@ class SteadyPaceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FramePeriodTests(unittest.TestCase):
+    def test_a_frame_is_a_whole_number_of_refreshes(self):
+        for hz in (60.0, 59.94, 75.0, 120.0, 144.0, 165.0, 240.0, 280.0):
+            self.assertAlmostEqual(fm.frame_period(hz), 1.0 / hz, places=9, msg=hz)
+            self.assertAlmostEqual(fm.frame_period(hz, 1000.0 / hz), 1.0 / hz, places=9, msg=hz)  # (what frame_ms asks for)
+            self.assertAlmostEqual(fm.frame_period(hz, 1.0), 1.0 / hz, places=9, msg=hz)
+
+    def test_a_slower_wish_is_the_nearest_whole_number_of_refreshes(self):
+        self.assertAlmostEqual(fm.frame_period(60, 25), 2 / 60)  # 1.5 refreshes -> 2: 30 fps
+        self.assertAlmostEqual(fm.frame_period(60, 33), 2 / 60)
+        self.assertAlmostEqual(fm.frame_period(144, 25), 4 / 144)  # 3.6 -> 4: 36 fps
+        self.assertAlmostEqual(fm.frame_period(60, 100), 6 / 60)
+
+    def test_screens_over_the_cap_keep_to_refreshes(self):
+        self.assertAlmostEqual(fm.frame_period(360), 2 / 360)
+
+    def test_an_unknown_screen_is_sixty(self):
+        for bad in (0, None, float("nan"), 5000):
+            self.assertAlmostEqual(fm.frame_period(bad), 1 / 60, msg=bad)

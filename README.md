@@ -7,8 +7,6 @@
 **Your retro and PC game library, in one app.**
 Compress disc images, download games and soundtracks, install PC ports, and clean up your collection.
 
-[Download the latest release](../../releases/latest) · [Report a problem](../../issues)
-
 </div>
 
 ---
@@ -19,7 +17,7 @@ A Windows desktop app that puts the tools you'd normally run by hand in one plac
 
 ## Download
 
-Grab a build from the [Releases](../../releases/latest) page:
+The normal release process produces these Windows formats. The rendering review bundle lists its actual contents separately.
 
 | File | What it is |
 | --- | --- |
@@ -44,7 +42,7 @@ Older versions kept all of this loose beside the `.exe`. The first start of a ne
 
 ## Features
 
-The short version. The [feature guide](docs/FEATURES.md) has the detail.
+Here is a short overview of the application.
 
 - **PC Recomps:** a poster grid of native PC ports of console games. Install, update, roll back and play with one click, checked against each project's published checksum. Add your own or bookmark projects to watch.
 - **Emulators:** a catalog of about 36 emulators with install, update and launch.

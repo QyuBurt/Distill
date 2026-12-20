@@ -24,7 +24,7 @@ from ..switchconv import (
 )
 from ..system import resolve_tool_path
 from . import motion
-from .emu_cards import segment_css, TwoColumn
+from .emu_cards import segment_css
 from .frameless import FramelessDialog
 from .state import LABEL_W
 from .theme import T
@@ -237,22 +237,16 @@ class SwitchMixin:
                     "console and point at that folder.",
                     tip="A NUP holds unencrypted data, so no keys are needed to pack a dump. Artwork beside a dump folder is picked up "
                         "by name: 'Game Folder.png' next to 'Game Folder/'."))
-        main = QWidget()  # the mode's options on the left, the performance budget on the right
-        main_lay = QVBoxLayout(main)
-        main_lay.setContentsMargins(0, 0, 0, 0)
-        main_lay.setSpacing(14)
-        main_lay.addWidget(dirs)  # half width like the other cards
-        main_lay.addWidget(c1)
-        main_lay.addWidget(c2)
-        main_lay.addStretch(1)
-        side = QWidget()
-        side_lay = QVBoxLayout(side)
-        side_lay.setContentsMargins(0, 0, 0, 0)
-        side_lay.setSpacing(14)
-        side_lay.addStretch(1)
-        self.perf_slots["switch"] = side_lay
-        lay.addWidget(TwoColumn(main, side, wide_at=760, equal=True))
-        lay.addWidget(self.sw_meta_box)  # the title list takes the full width
+        # One column, like the other tool pages: folders, the mode's options, the title list, then the folded Performance card.
+        lay.addWidget(dirs)
+        lay.addWidget(c1)
+        lay.addWidget(c2)
+        lay.addWidget(self.sw_meta_box)
+        perf_slot = QVBoxLayout()  # the Performance card moves in here (see _place_perf)
+        perf_slot.setContentsMargins(0, 0, 0, 0)
+        perf_slot.addStretch(0)
+        self.perf_slots["switch"] = perf_slot
+        lay.addLayout(perf_slot)
         lay.addWidget(self.sw_note_label())
         lay.addStretch(1)
         page.setProperty("compact", True)

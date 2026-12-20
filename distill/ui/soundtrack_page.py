@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QSize, QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QDesktopServices, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QPushButton,
@@ -2745,20 +2745,22 @@ class SoundtrackMixin(DiscordMixin):
                     data = st.fetch_cover(url, ART_MAX_BYTES)  # (a cover.jpg saved beside the tracks, or the sharpest picture of a listed album's cover)
                 if data and not st.is_local_path(url):  # (a file on this computer is its own copy)
                     self._st_covers.put(url, data)
+            image = QImage.fromData(data)
+            if max(image.width(), image.height()) > ART_PIXELS:
+                image = image.scaled(ART_PIXELS, ART_PIXELS, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
         except Exception:  # no cover art is fine, it just isn't shown
-            data = b""
-        self.ui_q.put(("st_art", url, data))
+            image = QImage()
+        self.ui_q.put(("st_art", url, image))
 
-    def _st_on_art(self, url: str, data: bytes) -> None:
+    def _st_on_art(self, url: str, image: QImage) -> None:
         self._st_art_loading.discard(url)
-        if not data:
+        if image.isNull():
             if not hasattr(self, "_st_art_failed"):
                 self._st_art_failed: dict[str, float] = {}
             self._st_art_failed[url] = time.monotonic()
-        pix = QPixmap()
-        if data and pix.loadFromData(data):
-            if max(pix.width(), pix.height()) > ART_PIXELS:
-                pix = pix.scaled(ART_PIXELS, ART_PIXELS, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        else:
+            pix = QPixmap.fromImage(image)
             self._st_art_cache.put(url, pix, ART_CACHE_MAX)
             for row in self._st_album_views():
                 if row.album is not None and row.album.art == url:
@@ -2780,7 +2782,7 @@ class SoundtrackMixin(DiscordMixin):
             for w in getattr(self, "_q_widgets", []) + getattr(self, "_pl_widgets", []):  # queue and playlist rows
                 if isinstance(w, QueueRow) and w.art == url:
                     w.set_cover(pix)
-        elif url == self._st_art_url_playing():
+        if image.isNull() and url == self._st_art_url_playing():
             self.now_playing.set_art(None)  # nothing usable came back: drop the placeholder
             return
         if url == self._st_art_url_playing() and url in self._st_art_cache:
@@ -2794,6 +2796,41 @@ class SoundtrackMixin(DiscordMixin):
             player.pause()
         else:
             player.play()
+
+    def _st_fade_out_and_pause(self) -> bool:
+        """Fade the sidebar player out and pause it (a game's video snap is about to be heard). It stays paused until the person presses
+        play, and its output is put back to the usual level meanwhile, so that press is at the volume they chose. False when nothing was
+        playing."""
+        if not AUDIO_OK or getattr(self, "_st_duck", None) is not None or not self._st_is_playing():
+            return False
+        from PySide6.QtCore import QVariantAnimation
+        from .. import videosnap as vs
+        player, start = self._st_player, self._st_output_level()
+
+        def outputs():
+            return [o for o in (self._st_output, getattr(self, "_st_output_b", None)) if o is not None]
+
+        def step(t) -> None:
+            for o in outputs():
+                o.setVolume(start * vs.volume_of(1.0 - vs.ease(float(t))))
+
+        def done() -> None:
+            self._st_duck = None
+            if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                player.pause()
+            for o in outputs():
+                o.setVolume(self._st_output_level())
+            self._st_sync_icons()
+
+        anim = QVariantAnimation(self)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setDuration(vs.FADE_OUT_MS)
+        anim.valueChanged.connect(step)
+        anim.finished.connect(done)
+        self._st_duck = anim
+        anim.start()
+        return True
 
     def _st_step(self, delta: int, auto: bool = False) -> None:
         """Next (+1) or previous (-1). Previous restarts a track that is well under way, as players usually do."""

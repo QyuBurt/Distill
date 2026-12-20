@@ -70,3 +70,18 @@ def install(on_crash: Callable[[Path | None, BaseException], None] | None = None
         with contextlib.suppress(OSError, RuntimeError, ValueError):
             _fault_stream = open(CRASH_FILE, "a", encoding="utf-8")  # noqa: SIM115 - kept open on purpose
             faulthandler.enable(_fault_stream)
+
+
+def heartbeat(timeout: float = 12.0) -> None:
+    """Call this from a GUI-thread timer. If it is not called again within `timeout` seconds, every thread's stack is written to the crash
+    file (and again every `timeout` seconds while it stays stuck). A frozen window ("Not Responding") raises no error and is ended from
+    outside, so without this it leaves no trace at all."""
+    if _fault_stream is None:
+        return
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        faulthandler.dump_traceback_later(timeout, repeat=True, file=_fault_stream)  # (re-arming cancels the earlier one)
+
+
+def stop_heartbeat() -> None:
+    with contextlib.suppress(Exception):
+        faulthandler.cancel_dump_traceback_later()

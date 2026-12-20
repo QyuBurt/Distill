@@ -53,6 +53,12 @@ GAMES = (
             "https://retroachievements.org/controlpanel.php",
             (("ra_user", "User name", "RetroAchievements user name (optional)", False),
              ("ra", "Web API key", "RetroAchievements Web API key (optional)", True)), "Enter both the user name and the key."),
+    Service("emumovies", "EmuMovies",
+            "Your EmuMovies membership. Adds video snaps (HD, HQ and SQ) to a game's Video row, found by platform and name. The same user name "
+            "and password as the EmuMovies website; a password of only letters and numbers is the safest.",
+            "https://emumovies.com/",
+            (("emumovies_user", "User name", "EmuMovies user name (optional)", False),
+             ("emumovies_pass", "Password", "EmuMovies password (optional)", True)), "Enter both the user name and the password."),
 )
 UPDATES = (
     Service("github", "GitHub",
@@ -251,6 +257,9 @@ class ApiKeysPanel(QWidget):
             from .. import gamemedia, recomps  # noqa: PLC0415
             if service.id == "ra":
                 problem = gamemedia.ra_test(values["ra_user"], values["ra"])
+            elif service.id == "emumovies":
+                from .. import emumovies  # noqa: PLC0415
+                problem = emumovies.test_login(values["emumovies_user"], values["emumovies_pass"])
             elif service.id == "sgdb":
                 problem = recomps.sgdb_test(values["sgdb"])
             elif service.id == "igdb":

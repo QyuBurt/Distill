@@ -256,7 +256,7 @@ class SmoothWheelTests(unittest.TestCase):
         self.wheel.bar.setRange(0, 1000)
 
     def test_timer_uses_the_current_screen_when_starting_a_glide(self):
-        for hz, expected in ((None, 8), (60, 8), (120, 8), (144, 6), (240, 4), (280, 4)):
+        for hz, expected in ((None, 16), (60, 16), (120, 8), (144, 6), (240, 4), (280, 3)):  # (a hint: the frames themselves are aimed at the refresh, see PacedTimer)
             with self.subTest(hz=hz):
                 self.view.refresh_hz = hz
                 self.assertTrue(self.wheel.nudge(-1))
@@ -276,7 +276,7 @@ class SmoothWheelTests(unittest.TestCase):
             self.assertTrue(self.wheel.nudge(-1))
             self.view.refresh_hz = 60
             self.assertTrue(self.wheel.nudge(-2))
-            self.assertEqual(self.wheel._anim.interval(), 4)
+            self.assertEqual(self.wheel._anim.interval(), 3)  # (started on the 280 Hz screen; a glide already running keeps its pace)
             self.assertTrue(self.wheel._anim.isActive())
             for _ in range(200):
                 if not self.wheel._anim.isActive():

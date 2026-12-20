@@ -531,7 +531,7 @@ class Callout(QFrame):
         col.setSpacing(2)
         if title:
             col.addWidget(_label(title, f"background: transparent; border: none; color: {T.title.name() if loud else T.fg2.name()}; font-weight: 600;"))
-        col.addWidget(_label(text, f"background: transparent; border: none; color: {T.fg.name() if loud else T.fg2.name()};" + ("" if loud else " font-size: 9.5pt;"), wrap=True))
+        col.addWidget(_label(text, f"background: transparent; border: none; color: {T.fg.name() if loud else T.fg2.name()};", wrap=True))
         lay.addLayout(col, 1)
 
 

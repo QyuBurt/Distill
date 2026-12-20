@@ -976,21 +976,23 @@ class AlbumTile(QWidget):
             self.moreClicked.emit(self)
 
 
-class SkeletonTile(QWidget):
+class SkeletonTile(Shimmer):
     """The place of a tile whose albums are still on their way: its shape, with a light band sweeping over it (see shimmer.py).
     Instead of 'Loading...' and then a row that appears all at once, the row is there from the start and fills in."""
 
     def __init__(self, index: int = 0, round_cover: bool = False):
-        super().__init__()
-        self.art = ""  # (code that walks a row's tiles by cover address passes over this)
+        super().__init__(TILE_W / 2 if round_cover else 12.0, stagger(index))
+        self.art = ""  # code that walks the row by cover address passes over this
         self.setFixedSize(TILE_W, TILE_H)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        delay = stagger(index)
-        cover = Shimmer(TILE_W / 2 if round_cover else 12.0, delay, self)
-        cover.setGeometry(0, 0, TILE_W, TILE_W)
-        for k, share in enumerate((0.72, 0.46)):
-            line = Shimmer(5.0, delay, self)
-            line.setGeometry(0, TILE_W + 10 + k * 22, int(TILE_W * share), 13)
+
+    def paintEvent(self, _event) -> None:
+        # The three panels share the same phase. One widget and one beat
+        # subscription avoid rejoining the timer three times on every page show.
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._paint_panel(p, QRectF(0, 0, TILE_W, TILE_W), self.radius)
+            for k, share in enumerate((0.72, 0.46)):
+                self._paint_panel(p, QRectF(0, TILE_W + 10 + k * 22, int(TILE_W * share), 13), 5.0)
 
     def set_cover(self, _pix) -> None:  # a stand-in has no cover to set
         pass
@@ -1038,12 +1040,24 @@ class AlbumGrid(QWidget):
             self._flow()
 
     def clear(self) -> None:
+        self.replace_tiles([])
+
+    def replace_tiles(self, tiles: list[AlbumTile]) -> None:
+        """Apply one ordered refresh, releasing only tiles that left the grid."""
         self._drop_skeletons()
+        kept = set(tiles)
         for tile in self._tiles:
+            if tile in kept:
+                continue
             tile.hide()  # (a visible widget made parentless flashes up as a window)
             tile.setParent(None)
             tile.deleteLater()
-        self._tiles = []
+        self._tiles = tiles
+        for tile in tiles:
+            if tile.parent() is not self:
+                tile.setParent(self)
+            if tile.isHidden():
+                tile.show()
         self._flow()
 
     def columns(self) -> int:

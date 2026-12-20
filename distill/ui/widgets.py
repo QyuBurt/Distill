@@ -13,7 +13,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QGradient, QIcon, QImage, QKey
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QCheckBox, QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QRadioButton, QSizePolicy,
-    QScrollArea, QStackedWidget, QStyledItemDelegate, QTableView, QToolButton, QToolTip, QTreeWidget,
+    QScrollArea, QStackedLayout, QStackedWidget, QStyledItemDelegate, QTableView, QToolButton, QToolTip, QTreeWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -58,7 +58,7 @@ def detail_shell(view: QWidget) -> QVBoxLayout:
     return lay
 
 
-SETTINGS_WIDTH = 1240  # a settings page is never wider than this (the same column as every tool page: nav.PAGE_COLUMN_WIDTH): cards stretched across a full-screen window are hard to read
+SETTINGS_WIDTH = 960  # a settings page is never wider than this (the same column as every tool page: nav.FORM_COLUMN_WIDTH): rows stretched across a full-screen window are hard to read
 
 
 def centered(content: QWidget, max_width: int = SETTINGS_WIDTH) -> QWidget:
@@ -1664,7 +1664,6 @@ class Logo(QWidget):
     soft glow of the brand gradient, like the Start button while a batch runs."""
 
     clicked = Signal()
-    secret = Signal()  # Shift + click: the aquarium (an easter egg)
     ICON, GLOW = 36, 9  # the icon's size, and the room kept around it for the glow
 
     def __init__(self) -> None:
@@ -1713,7 +1712,7 @@ class Logo(QWidget):
 
     def mouseReleaseEvent(self, e: QMouseEvent) -> None:
         if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
-            (self.secret if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else self.clicked).emit()
+            self.clicked.emit()
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
@@ -3161,15 +3160,19 @@ class ScrollRefit(QObject):
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         kind = event.type()
-        if (kind == QEvent.Type.LayoutRequest or (kind == QEvent.Type.Resize and obj is self._area.viewport())) and not self._pending:
+        if kind == QEvent.Type.LayoutRequest or (kind == QEvent.Type.Resize and obj is self._area.viewport()):
+            self.schedule()
+        return False
+
+    def schedule(self):
+        if not self._pending:
             self._pending = True
             QTimer.singleShot(0, self.refit)
-        return False
 
     def set_fit_to_window(self, on: bool) -> None:
         self.fit_to_window = on
         self._apply_fit()
-        QTimer.singleShot(0, self.refit)
+        self.schedule()
 
     def _apply_fit(self) -> None:
         """With `fit_to_window`: while the page's real minimum fits the window it is made exactly the window's height (so a list on it
@@ -3200,7 +3203,23 @@ class ScrollRefit(QObject):
             pass
 
 
-class SizedStack(QStackedWidget):
+class _PageLayout(QStackedLayout):
+    """Measure wrapping content on the live page only.
+
+    Qt asks the layout directly for height-for-width. The stock stack measures
+    hidden pages too, even with Ignored size policies and a custom sizeHint.
+    """
+
+    def hasHeightForWidth(self) -> bool:
+        page = self.currentWidget()
+        return page is not None and page.hasHeightForWidth()
+
+    def heightForWidth(self, width: int) -> int:
+        page = self.currentWidget()
+        return page.heightForWidth(width) if page is not None else -1
+
+
+class SizedStack(QFrame):
     """A stack that is only as tall as the page showing (a plain one is as tall as its tallest page).
 
     A page marked compact (property "compact") also gets its height pinned to its content, so whatever sits below
@@ -3213,9 +3232,20 @@ class SizedStack(QStackedWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.currentChanged.connect(lambda _i: self._fit())
+        self._pages = _PageLayout(self)
+        self._pages.setContentsMargins(0, 0, 0, 0)
+        self._pages.currentChanged.connect(lambda _i: self._fit())
         self._veil: motion.FadeVeil | None = None
         self._veil_dir = -1  # -1 drifts up, +1 down
+
+    def addWidget(self, widget):
+        return self._pages.addWidget(widget)
+
+    def currentWidget(self):
+        return self._pages.currentWidget()
+
+    def count(self):
+        return self._pages.count()
 
     def setCurrentWidget(self, widget: QWidget, direction: int = -1) -> None:
         """Switch pages. The page being left is photographed first and laid over the new one, then fades and drifts
@@ -3228,8 +3258,10 @@ class SizedStack(QStackedWidget):
                 and self.isVisible() and self.window().isVisible() and not self.window().isMinimized()):
             self._end_veil()
             shot = self.grab()
-        super().setCurrentWidget(widget)
-        self._fit()
+        if widget is self.currentWidget():
+            self._fit()
+        else:
+            self._pages.setCurrentWidget(widget)  # currentChanged runs _fit once
         if shot is not None and not shot.isNull():
             self._start_veil(shot)
 
@@ -3264,7 +3296,7 @@ class SizedStack(QStackedWidget):
         motion.release_scroll_hold(self)  # a new page has new content: the old page's held scroll range doesn't apply
         current = self.currentWidget()
         for i in range(self.count()):
-            page = self.widget(i)
+            page = self._pages.widget(i)
             page.setSizePolicy(QSizePolicy.Policy.Preferred,
                                QSizePolicy.Policy.Preferred if page is current else QSizePolicy.Policy.Ignored)
         self.refit()

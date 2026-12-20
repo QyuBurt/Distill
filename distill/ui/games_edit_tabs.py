@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLab
 from .. import gamemedia as mm
 from .. import games as gm
 from .. import launchprofile as lp
+from .. import emumovies, trailer
 from . import icons
 from .frameless import FramelessDialog, hairline
 from .games_manual_dialog import ManualPickerDialog
@@ -107,6 +108,10 @@ class _PreviewBox(_Clickable):
     def set_zoomable(self, on: bool) -> None:
         self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
         self.setToolTip("Click to see it larger" if on else "")
+
+
+def shutil_rm(folder) -> None:
+    trailer.discard(Path(folder) / "x")
 
 
 class _Row(QFrame):
@@ -236,6 +241,9 @@ class MediaTab(QWidget):
     platform, platform name) from the Details tab as it is now, so a name or platform changed there is what is searched."""
     _progress = Signal(int, int, str)  # (steps done, steps in all, what is being fetched)
     _finished = Signal(int)  # sent when the fetching is over; the number says which run
+    _video_found = Signal(int, object)  # (run, trailer addresses)
+    _video_progress = Signal(int, int, str)  # (run, percent or -1, what is happening)
+    _video_done = Signal(int, str, str)  # (run, the file, or the reason there is none)
 
     def __init__(self, key: str, lookup: Callable[[], tuple[str, str, str]], sgdb_key: str, cover_actions: dict[str, Callable[[], None]],
                  plan: mm.MediaPlan, parent: QWidget | None = None):
@@ -243,6 +251,9 @@ class MediaTab(QWidget):
         self.key, self.lookup, self.sgdb_key, self.cover_actions, self.plan = key, lookup, sgdb_key, cover_actions, plan
         self._cover: QPixmap | None = None
         self._run = 0
+        self._video_run = 0
+        self._video_busy = False
+        self._video_name = ""  # what a staged video is called in the row (a trailer has no file name worth showing)
         self._alive = True
         self._new_shots: list[QPixmap | None] = []  # previews of plan.shots_add, in step with it
         self._art_src: dict[str, bytes | Path | None] = {}  # what each picture's box shows now (to be enlarged on a click)
@@ -293,6 +304,8 @@ class MediaTab(QWidget):
         body.addWidget(self.shots_row)
         self.manual_row = self._build_manual()
         body.addWidget(self.manual_row)
+        self.video_row = self._build_video()
+        body.addWidget(self.video_row)
         body.addStretch(1)
 
         outer.addWidget(hairline())
@@ -319,6 +332,10 @@ class MediaTab(QWidget):
         outer.addLayout(foot)
         self._progress.connect(self._on_progress)
         self._finished.connect(self._on_finished)
+        self._video_found.connect(self._on_video_found)
+        self._video_progress.connect(self._on_video_progress)
+        self._video_done.connect(self._on_video_done)
+        trailer.sweep()  # (trailers fetched in an earlier window that was closed without Save)
         self.refresh()
 
     def closing(self) -> None:
@@ -351,6 +368,17 @@ class MediaTab(QWidget):
         row.none_btn.clicked.connect(self.clear_manual)
         return row
 
+    def _build_video(self) -> QFrame:
+        row = _Row("Video snap", "This game's own video snap or trailer, played in Attract mode when the computer is plugged in. Each game keeps its own, or none.")
+        row.find_btn.setToolTip("Look for video snaps (EmuMovies, when a login is saved in Settings > API Keys) and trailers (YouTube, Steam) and pick one for this game")
+        row.file_btn.setToolTip("Choose a video file from this computer")
+        row.none_btn.setToolTip("Remove the video")
+        row.auto_btn.setVisible(False)
+        row.find_btn.clicked.connect(self.find_video)
+        row.file_btn.clicked.connect(self.choose_video)
+        row.none_btn.clicked.connect(self.clear_video)
+        return row
+
     # ---- showing what there is --------------------------------------------------------------------------------------
     def set_cover(self, pix: QPixmap | None) -> None:
         self._cover = pix
@@ -375,6 +403,7 @@ class MediaTab(QWidget):
                 self._refresh_art(stem, row)
         self._refresh_shots()
         self._refresh_manual()
+        self._refresh_video()
 
     def _staged(self, stem: str) -> tuple[str, bytes | None] | None:
         return self.plan.art.get(stem)
@@ -480,6 +509,24 @@ class MediaTab(QWidget):
         self.manual_row.set_state(text, tip)
         self.manual_row.preview.show_icon(icons.pixmap("book", T.fg if has else T.fg3, 36))
         self.manual_row.none_btn.setEnabled(has)
+
+    def _refresh_video(self) -> None:
+        op, kept = self.plan.video, mm.cached_video(self.key)
+        has = (op[0] == "set") if op is not None else kept is not None
+        if self._video_busy:
+            text, tip = "Fetching the trailer...", "Fetching the trailer."
+        elif op is not None:
+            name = self._video_name or Path(op[1]).name
+            text = f"{name}: saved on Save" if op[0] == "set" else "Removed on Save"
+            tip = f"{name}: saved when you press Save." if op[0] == "set" else "Removed when you press Save."
+        else:
+            text = f"A video is kept for this game ({kept.name})" if kept else "No video yet"
+            tip = "A video is kept for this game. Attract mode plays it." if kept else "No video yet. Find a trailer, or add a file."
+        self.video_row.set_state(text, tip)
+        self.video_row.preview.show_icon(icons.pixmap("play", T.fg if has else T.fg3, 36))
+        self.video_row.none_btn.setEnabled(has and not self._video_busy)
+        self.video_row.find_btn.setEnabled(not self._video_busy)
+        self.video_row.file_btn.setEnabled(not self._video_busy)
 
     # ---- seeing a picture large -------------------------------------------------------------------------------------------
     def zoom_cover(self) -> None:
@@ -598,7 +645,8 @@ class MediaTab(QWidget):
     def find_manual(self) -> None:
         """Look for the game's manual online; the one chosen is saved with the rest when Save is pressed."""
         name, platform, system = self.lookup()
-        dlg = ManualPickerDialog(self, name, system, platform)
+        had = mm.cached_manual(self.key) is not None or (self.plan.manual is not None and self.plan.manual[0] == "set")
+        dlg = ManualPickerDialog(self, name, system, platform, emumovies_first=not had)  # (EmuMovies first; another one wanted goes to the Archive)
         if dlg.exec() == ManualPickerDialog.DialogCode.Accepted and dlg.path is not None:
             self.plan.manual = ("set", str(dlg.path))
             self._refresh_manual()
@@ -606,6 +654,115 @@ class MediaTab(QWidget):
     def clear_manual(self) -> None:
         self.plan.manual = ("clear", "") if mm.cached_manual(self.key) is not None else None
         self._refresh_manual()
+
+    # ---- the video ----------------------------------------------------------------------------------------------------------
+    def choose_video(self) -> None:
+        exts = " ".join(f"*{e}" for e in mm.VIDEO_SUFFIXES)
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a video", "", f"Videos ({exts});;All files (*)")
+        if not path:
+            return
+        if Path(path).suffix.lower() not in mm.VIDEO_SUFFIXES or not Path(path).is_file():
+            self.say("That file couldn't be used as a video. Use an mp4, webm, mkv, mov, m4v, avi or wmv file.")
+            return
+        self._stage_video(("set", path), "")
+
+    def clear_video(self) -> None:
+        self._stage_video(("clear", "") if mm.cached_video(self.key) is not None else None, "")
+
+    def _stage_video(self, op: tuple[str, str] | None, name: str) -> None:
+        if self.plan.video is not None and self.plan.video[0] == "set" and (op is None or op != self.plan.video):
+            trailer.discard(self.plan.video[1])  # (only ever a folder a fetched trailer was put in)
+        self.plan.video, self._video_name = op, name
+        self._refresh_video()
+
+    def find_video(self) -> None:
+        """Look for the game's trailer online; one found is fetched and kept for the game when Save is pressed."""
+        if self._video_busy:
+            return
+        name, _platform, system = self.lookup()
+        self._video_run += 1
+        run = self._video_run
+        self._video_busy = True
+        self.say("Looking for a trailer...")
+        self._refresh_video()
+
+        def work() -> None:
+            try:
+                urls = trailer.find(name, system)
+            except Exception:  # a site that is down is just no trailer
+                urls = []
+            self._emit(self._video_found, run, urls)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_video_found(self, run: int, urls: list) -> None:
+        if run != self._video_run:
+            return
+        if not urls:
+            self._video_busy = False
+            self.say("No video snap or trailer was found for this game. You can add a video file instead."
+                     + ("" if emumovies.credentials() else " Video snaps need an EmuMovies login in Settings > API Keys."))
+            self._refresh_video()
+        elif len(urls) == 1 and "emumovies.com" not in trailer.host(urls[0]):
+            self._fetch_video(urls[0], run)
+        else:  # several, or a video snap (offered in HD / HQ / SQ): the player picks
+            self._video_busy = False
+            self._refresh_video()
+            menu = QMenu(self)
+            for i, url in enumerate(urls, 1):
+                menu.addAction(trailer.label(url, i), lambda _c=False, u=url: self._start_fetch(u))
+            btn = self.video_row.find_btn
+            menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+
+    def _start_fetch(self, url: str) -> None:
+        self._video_run += 1
+        self._video_busy = True
+        self._fetch_video(url, self._video_run)
+
+    def _fetch_video(self, url: str, run: int) -> None:
+        folder = trailer.make_temp()
+        self.say("Downloading the trailer...")
+        self.bar.setRange(0, 0)
+        self.bar.setVisible(True)
+        self._refresh_video()
+        label = trailer.label(url).replace("Trailer ", "") or "Trailer"
+
+        def work() -> None:
+            try:
+                path = trailer.download(url, folder, lambda f, t: self._emit(self._video_progress, run, -1 if f is None else int(f * 100), t),
+                                        stop=lambda: not self._alive or run != self._video_run)
+                self._emit(self._video_done, run, str(path), label)
+            except trailer.TrailerError as exc:
+                shutil_rm(folder)
+                self._emit(self._video_done, run, "", str(exc))
+            except Exception:
+                shutil_rm(folder)
+                self._emit(self._video_done, run, "", "The trailer couldn't be fetched.")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_video_progress(self, run: int, pct: int, text: str) -> None:
+        if run != self._video_run:
+            return
+        self.bar.setRange(0, 100 if pct >= 0 else 0)
+        if pct >= 0:
+            self.bar.setValue(pct)
+        self.say(text)
+
+    def _on_video_done(self, run: int, path: str, info: str) -> None:
+        if run != self._video_run:
+            if path:
+                trailer.discard(path)
+            return
+        self._video_busy = False
+        if not self._busy:
+            self.bar.setVisible(False)
+        if not path:
+            self.say(info)
+            self._refresh_video()
+            return
+        self._stage_video(("set", path), f"Video ({info})")
+        self.say("The trailer is ready. It is kept for this game when you press Save.")
 
     # ---- finding what is missing ------------------------------------------------------------------------------------------
     def find_missing(self) -> None:

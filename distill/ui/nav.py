@@ -20,10 +20,20 @@ NAV_GROUPS = (
 # pages show lists and grids and use the whole width.
 CENTERED_PAGES = frozenset(key for group, items in NAV_GROUPS if group in ("DOWNLOADS", "TOOLS", "ORGANISE LIBRARY")
                            for key, _title in items)
-PAGE_COLUMN_WIDTH = 1240
+PAGE_COLUMN_WIDTH = 1240  # wide enough for cards side by side: Files & Torrents and the All Tools hub
+# The pages that are ONE column of cards (every tool, every Organise page) are narrower: at the full width their fields and short controls
+# stretch across a lot of empty room. Settings pages use this column too (widgets.SETTINGS_WIDTH), so a form is the same width everywhere.
+FORM_COLUMN_WIDTH = 960
+FORM_PAGES = frozenset(key for group, items in NAV_GROUPS if group in ("TOOLS", "ORGANISE LIBRARY") for key, _title in items
+                       if key != "convert")  # (the hub is a grid of cards, so it keeps the wide column)
+
+
+def column_width(key: str) -> int:
+    """How wide a centred page's column may be."""
+    return FORM_COLUMN_WIDTH if key in FORM_PAGES else PAGE_COLUMN_WIDTH
 # Pages made of a list or grid that scrolls by itself: they fill the window's height (the list takes what the rest leaves), and the
 # window's own scrollbar is only there if the window is too short for even the least they need.
-FILL_PAGES = frozenset({"sound", "games", "dl"})
+FILL_PAGES = frozenset({"sound", "games", "recomps", "dl"})
 
 
 # (title, blurb) under each page's name, as designed

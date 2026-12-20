@@ -11,11 +11,11 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QRect, QSignalBlocker, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QTableView, QVBoxLayout, QWidget)
 
 from .. import apikeys, artprogress
 from .perf import LruDict, debounce_text
@@ -23,8 +23,11 @@ from .. import knownmerges as km
 from ..linksource import servers_of as ls_servers
 from .. import libraryhealth as lh
 from .. import datlibrary, datname, dumpstatus, gamerename, savebackup
+from .. import fetchjob
 from .. import mediascrape as ms
+from .. import videosnap as vs
 from .. import gamemedia as mm
+from .. import videofetch as vf
 from .. import coverdrop as cdrop
 from .. import games as gm
 from .. import launcher
@@ -37,11 +40,11 @@ from ..models import fmt_size
 from ..organize import find_library
 from . import flight, icons, loadmath as lmath, motion, msgbox, shimmermath
 from .games_dialog import ClickLabel, EditGameDialog, ImagePreview, LibrariesDialog, PlatformSetupDialog, RetroAchievementsDialog, StatsDialog
-from .emu_cards import LAUNCHBOX_COLOUR, FactList, SourceChip, chip_css, clear_layout, pill_css, section_header, TwoColumn
+from .emu_cards import LAUNCHBOX_COLOUR, FactList, SourceChip, break_path, chip_css, clear_layout, pill_css, section_header, TwoColumn
 from .motion import smooth_scroll
 from .nav import PAGE_INFO
 from ..artqueue import ArtQueue
-from .recomp_page import ART_CACHE_MAX, DETAIL_H, DETAIL_W, ID_ROLE, CoverFrame, cover_pixmap, rounded_pixmap
+from .recomp_page import ART_CACHE_MAX, DETAIL_H, DETAIL_W, ID_ROLE, CoverFrame, CoverLoader, cover_pixmap, rounded_pixmap
 from .theme import T
 from . import games_widgets as gw
 from .logo_editor import LogoEditorDialog
@@ -52,7 +55,7 @@ from .games_merge_dialog import MergedGamesDialog
 from .games_rename_dialog import RenameFromDatDialog
 from .games_manual_dialog import ManualPickerDialog
 from .games_saves_dialog import BackupAllDialog, SavesDialog
-from .games_scrape_dialog import MediaScrapeDialog
+from .games_fetch_wizard import FetchWizard
 from .games_uninstall_dialog import InstalledRommDialog
 from .shimmer import FetchStrip, Shimmer, fade_in
 from .games_widgets import (BackdropView, BADGE, ButtonFill, CoverStage, FAV_COLOUR, ROMM_COLOUR, cell_metrics, COUNT_ROLE, EmptyLibrary, GameDelegate, GameGrid, GridPage,
@@ -71,9 +74,11 @@ class GamesMixin:
 
     def _gm_init(self) -> None:
         self._gm_store: gm.GameStore | None = None
+        self._gm_procs: list = []  # the games Distill started that may still be running (attract mode keeps out of their way)
         self._gm_by_id: dict[str, gm.Game] = {}
         self._gm_art: LruDict = LruDict()
         self._gm_art_tried: set[str] = set()
+        self._gm_cover_loader = CoverLoader(self, self._gm_cover_ready)
         self._gm_disk_checked: dict[str, float] = {}  # game -> when the cover folder was last looked at for it
         self._gm_art_pending: set[str] = set()  # covers asked for and not yet back: their cards shimmer
         self._gm_art_born: dict[str, float] = {}  # when a cover arrived (for the fade that brings it in)
@@ -84,6 +89,10 @@ class GamesMixin:
         self._gm_untimed = False  # the last game started could not be timed (started as administrator)
         self._gm_media_stop: dict[str, threading.Event] = {}  # a game's picture fetching that can be stopped from its page
         self._gm_shots_shown = 0  # screenshot tiles already on the page (only newer ones fade in)
+        self._gm_snap = None  # the open game's video snap tile (first in the screenshots row), while it is playing
+        self._gm_job: fetchjob.FetchJob | None = None  # the Fetch pictures wizard's run (it outlives the wizard; the bar along the bottom reads it)
+        self._gm_job_found: list[str] = []  # games whose cover it has found, not yet shown by the grid
+        self._gm_job_lock = threading.Lock()
         self._gm_progress = artprogress.ArtProgress()  # what the covers and details fetch is doing: the bar along the bottom reads it (run_panel._art_target)
         self._gm_art_q = ArtQueue(self._gm_art_work, self._gm_art_done, workers=GM_ART_WORKERS, busy=rc.SgdbBusy, on_busy=self._gm_art_busy_again,
                                   on_start=lambda g: self._gm_progress.begin(g.id, "info"), max_pending=GM_ART_BACKLOG, on_drop=self._gm_art_dropped)
@@ -114,6 +123,7 @@ class GamesMixin:
         self._gm_hold_id = ""  # the game whose grid cell is left empty while its cover flies to it
         self._gm_media_key = ""  # the game whose background, screenshots and achievements the detail page is showing
         self._gm_media_busy: set[str] = set()  # games whose pictures are being looked for right now
+        self._gm_video_busy: set[str] = set()  # games whose EmuMovies video is being fetched right now
         self._gm_art_busy: set[tuple[str, str]] = set()  # (game, 'disc' | 'cart') being looked for right now
         self._gm_ra_mode = ""  # what the achievements card shows: '', 'connect', 'loading', 'error', 'game'
         self._gm_zoom = 1.0  # poster size, 1.0 = normal (the slider; remembered between runs)
@@ -292,8 +302,8 @@ class GamesMixin:
         self.gm_list.setMinimumHeight(480)
         self.gm_list.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)  # a narrow window narrows the grid, it never forces the page wider
         smooth_scroll(self.gm_list, bounce=True)
-        self.gm_list.itemActivated.connect(self._gm_open_item)
-        self.gm_list.itemClicked.connect(self._gm_open_item)
+        self.gm_list.activated.connect(self._gm_open_item)
+        self.gm_list.clicked.connect(self._gm_open_item)
         lay.addWidget(self.gm_list, 1)
         self.gm_table = self._gm_build_table()
         lay.addWidget(self.gm_table, 1)
@@ -310,20 +320,19 @@ class GamesMixin:
         self.gm_bar.platform_btn.setMenu(menu)
         return view
 
-    def _gm_build_table(self) -> QTableWidget:
+    def _gm_build_table(self) -> QTableView:
         """The list view: one row a game, a column for what is worth sorting by. Clicking a heading sorts by it; clicking it again turns it round."""
-        cols = list(gm.LIST_COLUMNS.items())
-        table = QTableWidget(0, len(cols))
-        table.setHorizontalHeaderLabels([head for _key, (head, _first) in cols])
+        table = QTableView()
+        table.setModel(gw.GameRows(self, table))
         table.verticalHeader().setVisible(False)
         table.verticalHeader().setDefaultSectionSize(34)
-        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+        table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         table.setShowGrid(False)
         table.setFrameShape(QFrame.Shape.NoFrame)
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        table.setVerticalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+        table.setVerticalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         table.setMinimumHeight(480)
         table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
@@ -338,15 +347,15 @@ class GamesMixin:
             if width:
                 table.setColumnWidth(i, width)
         T.bind_css(table, lambda: (
-            f"QTableWidget {{ background: transparent; border: none; outline: 0; color: {T.fg.name()}; }}"
-            f"QTableWidget::item {{ padding: 0 10px; border-bottom: 1px solid {T.card_border.name()}; }}"
-            f"QTableWidget::item:selected {{ background: {T.hover.name()}; color: {T.fg.name()}; }}"
+            f"QTableView {{ background: transparent; border: none; outline: 0; color: {T.fg.name()}; }}"
+            f"QTableView::item {{ padding: 0 10px; border-bottom: 1px solid {T.card_border.name()}; }}"
+            f"QTableView::item:selected {{ background: {T.hover.name()}; color: {T.fg.name()}; }}"
             f"QHeaderView::section {{ background: transparent; color: {T.fg3.name()}; border: none; border-bottom: 1px solid {T.card_border.name()}; "
             f"padding: 8px 10px; font-weight: 600; }}"))
         smooth_scroll(table)
         head.sectionClicked.connect(self._gm_column_clicked)
-        table.itemSelectionChanged.connect(self._gm_table_selected)
-        table.cellDoubleClicked.connect(lambda row, _col: self._gm_show_detail(self._gm_row_id(row)))
+        table.selectionModel().selectionChanged.connect(self._gm_table_selected)
+        table.doubleClicked.connect(lambda index: self._gm_show_detail(index.data(ID_ROLE)))
         table.customContextMenuRequested.connect(self._gm_table_context)
         return table
 
@@ -548,7 +557,9 @@ class GamesMixin:
         self.gmd_shots_card.lay.setContentsMargins(20, 16, 20, 12)
         self.gmd_shots_card.lay.setSpacing(12)
         shots_head = section_header("Screenshots", "image")
-        shots_head.addWidget(SourceChip("LaunchBox", "From the LaunchBox Games Database", LAUNCHBOX_COLOUR))
+        self.gmd_shots_title = shots_head.itemAt(1).widget()  # "Video & screenshots" when the game has a video snap
+        self.gmd_shots_src = SourceChip("LaunchBox", "From the LaunchBox Games Database", LAUNCHBOX_COLOUR)
+        shots_head.addWidget(self.gmd_shots_src)
         self.gmd_shots_card.add(shots_head)
         self.gmd_shots = HStrip(SHOT_H)
         self.gmd_shots_card.add(self.gmd_shots)
@@ -604,12 +615,15 @@ class GamesMixin:
         self._gm_sources_sync(False)
         self._gm_refresh_health()
         self._gm_refresh_buttons()
+        if self._gm_current and self.gm_views.currentIndex() == 1 and (g := self._gm_game()) is not None:
+            self._gm_show_shots(g, mm.cached_screenshots(self._gm_media_key))  # (the card was left open: its video starts again)
 
     def _gm_on_hide(self) -> None:
         """The Games page was left for another. What is being fetched carries on (the bar along the bottom shows it), but the page stops
         animating and nothing is left half-way: a cover's flight and the grid's shimmer end here."""
         self._gm_cancel_flight()
         self._gm_shimmer.stop()
+        self._gm_release_snap()  # (the card stays open for when the page comes back; its sound fades out now)
         if hasattr(self, "gmd_notes"):
             self.gmd_notes.flush()  # whatever was typed last is saved before the page goes
 
@@ -915,6 +929,7 @@ class GamesMixin:
     def _gm_leave_detail(self) -> None:
         if self.gm_views.currentIndex() == 1:
             self._gm_cancel_flight()
+            self._gm_release_snap()
             self._gm_current = ""
             self.gm_views.setCurrentIndex(0)
             self.gmd_notes.flush()  # whatever was typed last is saved before the page moves on
@@ -940,8 +955,9 @@ class GamesMixin:
         if mode == "installed":  # the Installed pill: what can be started from this computer now
             wanted["installed"] = "yes"
         games = self.gm_store.games(system=platform, query=self.gm_search.text(), favorites=mode == "fav", recent=mode == "recent", sort=self._gm_sort,
-                                    filters=wanted, collection=self._gm_collection, smart=self._gm_smart, added=mode == "new")
+                                    filters=wanted, collection=self._gm_collection, smart=self._gm_smart, added=mode == "new", for_view=True)
         if self._gm_filters.get("missing"):
+            self._gm_missing_token += 1  # ignore any older background scan
             self._gm_missing = gm.missing_ids(games)
             games = [g for g in games if g.id in self._gm_missing]
         self._gm_groups, self._gm_group_of = {}, {}
@@ -959,24 +975,8 @@ class GamesMixin:
         self._gm_selected &= {g.id for g in shown}  # a game that is no longer shown can't stay selected
         if self._gm_view == "list":
             self._gm_fill_table(shown)
-            self._gm_selection_changed()
-            self._gm_update_filter_button()
-            if not self._gm_filters.get("missing"):
-                self._gm_check_missing(shown)
-            if not self._gm_scanning and not self._gm_matching:
-                self.gm_status.setText(self._gm_summary(len(shown)) if not empty else "")
-            return
-        self.gm_list.setUpdatesEnabled(False)
-        self.gm_list.clear()
-        for g in shown:
-            item = QListWidgetItem()
-            item.setData(ID_ROLE, g.id)
-            item.setSizeHint(self._gm_cell_size())
-            versions = len(gm.visible_versions(self._gm_groups.get(g.id, [])))
-            item.setToolTip(f"{g.name}\n{g.system}" + (f", {g.region}" if g.region else "") + (f"\n{versions} versions in your library" if versions > 1 else "")
-                            + (f"\n{g.discs} discs" if g.discs > 1 else ""))
-            self.gm_list.addItem(item)
-        self.gm_list.setUpdatesEnabled(True)
+        else:
+            self._gm_replace_rows(self.gm_list, shown)
         self._gm_selection_changed()
         self._gm_update_filter_button()
         if not self._gm_filters.get("missing"):
@@ -1173,11 +1173,7 @@ class GamesMixin:
             timer.setInterval(400)
             timer.timeout.connect(lambda: self.gm_store.set_setting("zoom", str(round(self._gm_zoom * 100))))
         timer.start()
-        size = self._gm_cell_size()
-        self.gm_list.setUpdatesEnabled(False)
-        for i in range(self.gm_list.count()):
-            self.gm_list.item(i).setSizeHint(size)
-        self.gm_list.setUpdatesEnabled(True)
+        # Uniform cells share the delegate's size hint. Qt coalesces slider changes.
         self.gm_list.scheduleDelayedItemsLayout()
         self.gm_list.viewport().update()
 
@@ -1450,45 +1446,35 @@ class GamesMixin:
         self._gm_fill()
 
     def _gm_row_id(self, row: int) -> str:
-        item = self.gm_table.item(row, 0)
-        return str(item.data(ID_ROLE)) if item is not None else ""
+        rows = self.gm_table.model().rows
+        return rows[row] if 0 <= row < len(rows) else ""
+
+    @staticmethod
+    def _gm_replace_rows(view, rows):
+        bar = view.verticalScrollBar()
+        offset = bar.value()
+        model = view.model()
+        current = view.currentIndex()
+        gid, column = current.data(ID_ROLE), current.column()
+        model.replace(rows)
+        if gid in model.by_id:
+            view.selectionModel().setCurrentIndex(model.index(model.by_id[gid], column), QItemSelectionModel.SelectionFlag.NoUpdate)
+        if offset:
+            view.doItemsLayout()
+            bar.setValue(offset)
 
     def _gm_fill_table(self, shown: list[gm.Game]) -> None:
         col, descending = self._gm_col
-        rows = gm.sort_by_column(shown, col, descending)
-        keys = list(gm.LIST_COLUMNS)
-        now = time.time()
         table = self.gm_table
-        table.setUpdatesEnabled(False)
-        table.blockSignals(True)
-        table.setRowCount(len(rows))
-        for r, g in enumerate(rows):
-            for c, key in enumerate(keys):
-                item = QTableWidgetItem(gm.column_text(g, key, now))
-                if c == 0:
-                    item.setData(ID_ROLE, g.id)
-                    versions = len(gm.visible_versions(self._gm_groups.get(g.id, [])))
-                    item.setToolTip(f"{g.name}\n{g.system}" + (f", {g.region}" if g.region else "") + (f"\n{versions} versions in your library" if versions > 1 else ""))
-                if key in ("year", "rating", "last_played", "play_seconds", "added"):
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                table.setItem(r, c, item)
-        table.blockSignals(False)
-        table.horizontalHeader().setSortIndicator(keys.index(col), Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder)
-        table.setUpdatesEnabled(True)
-        self._gm_dim_missing()
-        self._gm_sync_table_selection()
+        with QSignalBlocker(table.selectionModel()):
+            self._gm_replace_rows(table, gm.sort_by_column(shown, col, descending))
+            self._gm_sync_table_selection()
+        table.horizontalHeader().setSortIndicator(table.model().keys.index(col),
+                                                  Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder)
 
     def _gm_dim_missing(self) -> None:
-        """Rows whose file isn't there are drawn in the muted colour, as the posters are dimmed."""
-        if self._gm_view != "list":
-            return
-        dim, normal = QColor(T.disabled_fg), QColor(T.fg)
-        table = self.gm_table
-        for r in range(table.rowCount()):
-            colour = dim if self._gm_row_id(r) in self._gm_missing else normal
-            for c in range(table.columnCount()):
-                if (item := table.item(r, c)) is not None:
-                    item.setForeground(colour)
+        if self._gm_view == "list":
+            self.gm_table.viewport().update()
 
     def _gm_column_clicked(self, index: int) -> None:
         """A heading was clicked: sort by it (the way it starts is the natural one for it); clicking the same one again turns it round."""
@@ -1507,22 +1493,23 @@ class GamesMixin:
         """Make the list's highlighted rows match `_gm_selected` (it was changed from the bar or a menu)."""
         if self._gm_view != "list":
             return
-        table = self.gm_table
-        table.blockSignals(True)
-        table.clearSelection()
-        mode = table.selectionMode()
-        table.setSelectionMode(QTableWidget.SelectionMode.MultiSelection)
-        for r in range(table.rowCount()):
-            if self._gm_row_id(r) in self._gm_selected:
-                table.selectRow(r)
-        table.setSelectionMode(mode)
-        table.blockSignals(False)
+        model = self.gm_table.model()
+        selection = self.gm_table.selectionModel()
+        picked = sorted(model.by_id[gid] for gid in self._gm_selected if gid in model.by_id)
+        ranges = QItemSelection()
+        first = 0
+        for i, row in enumerate(picked):
+            if i + 1 == len(picked) or picked[i + 1] != row + 1:
+                ranges.select(model.index(picked[first], 0), model.index(row, model.columnCount() - 1))
+                first = i + 1
+        with QSignalBlocker(selection):
+            selection.select(ranges, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
     def _gm_table_context(self, pos) -> None:
-        item = self.gm_table.itemAt(pos)
-        if item is None:
+        index = self.gm_table.indexAt(pos)
+        if not index.isValid():
             return
-        gid = self._gm_row_id(item.row())
+        gid = index.data(ID_ROLE)
         if gid and gid not in self._gm_selected:  # right-clicking a row outside the selection is about that row alone
             self._gm_selected = {gid}
             self._gm_sync_table_selection()
@@ -1745,15 +1732,16 @@ class GamesMixin:
         self._toast(f"{len(self._gm_selected)} game{'s' if len(self._gm_selected) != 1 else ''} selected. Use the bar below to deal with them.", "info", 6000)
 
     def _gm_fetch_pictures(self, ids: list[str] | None = None) -> None:
-        """The Fetch pictures window: look online for the backgrounds, discs and screenshots many games lack. `ids` are the games chosen
-        (offered as a choice beside the whole library and each platform)."""
+        """The Fetch pictures wizard: choose platforms and what to collect (details, covers, backgrounds, discs, screenshots, EmuMovies
+        videos), then it runs in the background and the bar along the bottom shows how it is going. The run belongs to this page, so closing
+        the wizard leaves it going; opened again while it runs, the wizard shows its progress with Pause and Stop. `ids` are the games chosen."""
         games = {g.id: g for g in self.gm_store.games()}
         everything = [(self._gm_group_of.get(g.id, g.id), g.name, g.system, g.id) for g in games.values()]
         if not everything:
             self._toast("Add some games first.", "warn", 4000)
             return
         selected = [(self._gm_group_of.get(g.id, g.id), g.name, g.system, g.id) for g in self._gm_tool_games(ids)] if ids else None
-        sgdb, q = self.rc_store.sgdb_key(), self.ui_q
+        sgdb, store = self.rc_store.sgdb_key(), self.gm_store
 
         def needs(gid: str, retry: bool) -> bool:  # (the covers are the grid's own: a cover the player removed is not looked for)
             g = games.get(gid)
@@ -1762,13 +1750,68 @@ class GamesMixin:
         def fetch(gid: str, retry: bool) -> bool:  # (on a worker thread: the Game objects were taken beforehand)
             found = gm.fetch_cover(games[gid], sgdb, retry)
             if found is not None:
-                q.put(("games_art", gid, found))  # the grid shows it, fading in
+                with self._gm_job_lock:
+                    self._gm_job_found.append(gid)  # the grid is told in batches (_gm_job_flush), not once per cover
             return found is not None
 
-        dlg = MediaScrapeDialog(self, everything, selected, sgdb, ms.CoverHooks(needs, fetch))
+        def details_needs(gid: str, retry: bool) -> bool:
+            g = games.get(gid)
+            return g is not None and (lbm.needs_match(g) or (retry and g.lb_match == lbm.NONE) or gm.details_missing(g, self.rc_store, retry))
+
+        def details_fetch(gid: str, retry: bool) -> bool:
+            g = games[gid]
+            lbm.ensure_match(g, store, force=retry and g.lb_match == lbm.NONE)  # links it to its LaunchBox entry and fills what is empty
+            try:
+                gm.launchbox_details(g, self.rc_store, force=retry and gm.details_missing(g, self.rc_store, True))  # (the description and facts, kept for the idle show and the page)
+            except Exception:  # noqa: BLE001 - the link is what counts
+                pass
+            return g.lb_match in (lbm.AUTO, lbm.CONFIRMED) or gm.saved_details(gid, self.rc_store) is not None
+
+        def video_meta(gid: str) -> tuple[str, str]:
+            g = games.get(gid)
+            return (g.region, Path(g.path).stem) if g is not None else ("", "")
+
+        def cover_store(gid: str, data: bytes) -> bool:  # (a cover out of an EmuMovies art set: never over one the player chose or removed, or one already there)
+            g = games.get(gid)
+            if g is None or gm.cover_path(g) is not None or rc.cover_source(gm.shim(g)) in (rc.CUSTOM_SRC, rc.REMOVED_SRC):
+                return False
+            try:
+                rc.set_cover(gid, data, source="emumovies")
+            except rc.RecompError:
+                return False
+            with self._gm_job_lock:
+                self._gm_job_found.append(gid)
+            return True
+
+        hooks = ms.CoverHooks(needs, fetch, details_needs, details_fetch, video_meta, cover_store)
+
+        def start(jobs, sgdb_key: str, retry: bool, quality: str | None, use_sets: bool, keep_sets: bool) -> fetchjob.FetchJob:
+            job = fetchjob.FetchJob(jobs, sgdb_key, retry, hooks, quality=quality, use_sets=use_sets, keep_sets=keep_sets,
+                                    on_done=lambda tally, stopped: self.ui_q.put(("games_job_done", tally.found.get("details", 0), tally.total_found())))
+            self._gm_job = job
+            job.start()
+            return job
+
+        dlg = FetchWizard(self, everything, selected, hooks, sgdb, self._gm_job, start)
         dlg.exec()
+        if dlg.started:  # (the wizard closed itself on Start: the page is free, and the bar along the bottom follows the run)
+            self._toast("Fetching in the background. The bar along the bottom shows how it is going; click it for Pause and Stop.", "info", 7000)
         if dlg.found_any and self._gm_current and (cur := self._gm_game()) is not None:
             self._gm_load_media(cur)  # the page that is open picks up what was just fetched
+
+    def _gm_job_flush(self) -> None:
+        """Covers a wizard run has found since the last look: their cards read them from disk the next time they are drawn (the bar's tick
+        calls this a few times a second; the old way queued one event, and one picture decode, per cover)."""
+        with self._gm_job_lock:
+            gids, self._gm_job_found = self._gm_job_found, []
+        if not gids:
+            return
+        for gid in gids:
+            self._gm_art_tried.discard(gid)
+            self._gm_art_pending.discard(gid)
+            self._gm_disk_checked.pop(gid, None)
+        if self.gm_list.isVisible():
+            self.gm_list.viewport().update()
 
     def _gm_verify(self, ids: list[str]) -> None:
         """Check the files of these games against a DAT the player picks (No-Intro, Redump, TOSEC) and say what matches."""
@@ -1817,8 +1860,8 @@ class GamesMixin:
 
     def _gm_context(self, pos) -> None:
         """Right-click on a poster: what can be done with that game (or with all the selected games, when it is one of them)."""
-        item = self.gm_list.itemAt(pos)
-        if item is not None:
+        item = self.gm_list.indexAt(pos)
+        if item.isValid():
             self._gm_context_menu(str(item.data(ID_ROLE)), self.gm_list.viewport().mapToGlobal(pos))
 
     def _gm_context_menu(self, gid: str, where) -> None:
@@ -1986,9 +2029,7 @@ class GamesMixin:
 
     def _gm_shown_ids(self) -> list[str]:
         """The ids of the games showing, in the order they are shown (posters or rows)."""
-        if self._gm_view == "list":
-            return [self._gm_row_id(r) for r in range(self.gm_table.rowCount())]
-        return [str(self.gm_list.item(i).data(ID_ROLE)) for i in range(self.gm_list.count())]
+        return list((self.gm_table if self._gm_view == "list" else self.gm_list).model().rows)
 
     def _gm_select_all(self) -> None:
         self._gm_selected = set(self._gm_shown_ids())
@@ -2122,6 +2163,9 @@ class GamesMixin:
         ids = self._gm_expand(ids)
         if ids:
             self.gm_store.set_system_many(ids, system)
+            for gid in ids:
+                self._gm_cover_loader.discard(gid)
+                self._gm_disk_checked.pop(gid, None)
             self._gm_art_tried.difference_update(ids)  # a cover is looked for again on the new platform
             self._gm_details.clear()
             self._gm_refetch.update(ids)
@@ -2295,6 +2339,11 @@ class GamesMixin:
                 if current:
                     self._gm_pending -= {"back", "shots"}  # (whatever did not report is over too)
                     self._gm_settled()
+            elif kind == "video_done":
+                self._gm_video_busy.discard(key)
+                if current:
+                    self._gm_pending.discard("video")
+                    self._gm_update_fetch()
             elif kind == "art_done":
                 self._gm_art_busy.discard((key, payload))
                 if current:
@@ -2310,6 +2359,8 @@ class GamesMixin:
                         self._gm_set_backdrop(QPixmap(str(payload)), fade=True)
                 elif kind == "shots":
                     self._gm_show_shots(g, [Path(x) for x in payload])
+                elif kind == "video" and payload:
+                    self._gm_show_shots(g, mm.cached_screenshots(key))  # (the new video tile joins the row and starts)
                 elif kind == "shots_done":
                     self._gm_pending.discard("shots")
                     self._gm_show_shots(g, mm.cached_screenshots(key))  # (none found: the placeholders go)
@@ -2355,6 +2406,15 @@ class GamesMixin:
                     self._gm_show_detail(self._gm_current)
             else:
                 self.gm_status.setText(f"Getting info... {done} of {total}")
+        elif name == "games_job_done":  # a Fetch pictures run is over (ev: details linked, items found)
+            self._gm_job_flush()
+            if ev[1]:
+                self._gm_details.clear()  # (read again, from the matched entries, as games are opened)
+                self._gm_reload()
+            if ev[2]:
+                self.gm_list.viewport().update()
+                if self._gm_current and (cur := self._gm_game()) is not None:
+                    self._gm_load_media(cur)
         elif name == "games_bulk_done":
             self._gm_bulk_busy = False
         elif name == "games_bulk_matched":
@@ -2394,12 +2454,26 @@ class GamesMixin:
 
     def _gm_shimmer_tick(self) -> None:
         now = time.monotonic()
+        dirty = self._gm_art_pending.union(self._gm_art_born)
         for gid in [g for g, born in self._gm_art_born.items() if now - born >= COVER_FADE]:
             del self._gm_art_born[gid]
         if not (self._gm_art_pending or self._gm_art_born) or not self.gm_list.isVisible():
             self._gm_shimmer.stop()
+        if self.gm_list.isVisible():
+            self._gm_update_cells(dirty)
+
+    def _gm_update_cells(self, ids):
+        grid = self.gm_list
+        model = grid.model()
+        viewport = grid.viewport()
+        if len(ids) > 64:
+            viewport.update()
             return
-        self.gm_list.viewport().update()
+        for gid in ids:
+            if gid in model.by_id:
+                rect = grid.visualRect(model.index(model.by_id[gid], 0))
+                if viewport.rect().intersects(rect):
+                    viewport.update(rect)
 
     def _gm_fade_of(self, gid: str) -> float:
         """How far a cover that has just arrived has come in (1 = all the way, or it did not just arrive)."""
@@ -2410,21 +2484,29 @@ class GamesMixin:
         return 1.0 if x >= 1.0 else x * x * (3 - 2 * x)
 
     def _gm_ensure_art(self, g: gm.Game, painting: bool = False) -> None:
-        """Make sure the game's cover is on its way. `painting`: called from the grid's paint, which happens many times a second, so nothing
-        here may touch a widget or do more than a little disk work (the cover folder is looked at once every few seconds per game, not on every frame)."""
+        """Defer disk checks and decoding during paint. Detail pages can still request a cover immediately."""
         gid = g.id
-        if gid in self._gm_art_pending:  # asked for and not back yet: nothing to look at
+        if gid in self._gm_art_pending:
             return
         now = time.monotonic()
         if gid not in self._gm_art and now - self._gm_disk_checked.get(gid, -DISK_RECHECK) >= DISK_RECHECK:
             self._gm_disk_checked[gid] = now
+            if painting:
+                dropped = self._gm_cover_loader.request(g, gm.shim(g), self.rc_store.sgdb_key(), self.devicePixelRatioF())
+                self._gm_disk_checked.pop(dropped, None)
+                return
             if (hit := gm.cover_path(g)) is not None:
-                self._gm_set_art(gid, hit, repaint=False, painting=painting)
+                self._gm_set_art(gid, hit, repaint=False)
+        if not painting and gid not in self._gm_art_tried:
+            key = self.rc_store.sgdb_key()
+            self._gm_fetch_art(g, key, rc.cover_settled(gm.shim(g), key))
+
+    def _gm_fetch_art(self, g, key, settled):
+        gid = g.id
         if gid in self._gm_art_tried:
             return
-        key = self.rc_store.sgdb_key()
-        if rc.cover_settled(gm.shim(g), key):
-            self._gm_match_later(g)  # it has its cover, but is still matched: its details and the rest of its art should be the right entry's
+        if settled:
+            self._gm_match_later(g)
             return
         self._gm_art_tried.add(gid)
         self._gm_art_pending.add(gid)
@@ -2449,12 +2531,14 @@ class GamesMixin:
     def _gm_art_busy_again(self, g: gm.Game) -> None:
         self._gm_art_tried.discard(g.id)  # SteamGridDB was busy: the game is asked about again next time it is drawn
         self._gm_art_pending.discard(g.id)
+        self._gm_disk_checked.pop(g.id, None)
 
     def _gm_art_dropped(self, games: list[gm.Game]) -> None:
         """Covers that were asked for and taken off the queue before they began (the grid moved on): forgotten, so they are asked for again if they are drawn."""
         for g in games:
             self._gm_art_tried.discard(g.id)
             self._gm_art_pending.discard(g.id)
+            self._gm_disk_checked.pop(g.id, None)
         self._gm_progress.drop([g.id for g in games])
 
     def _gm_match_dropped(self, games: list[gm.Game]) -> None:
@@ -2481,13 +2565,26 @@ class GamesMixin:
             self._gm_progress.add(g.id, g.name)
             self._gm_match_q.add(g)
 
-    def _gm_set_art(self, gid: str, path: Path | None, repaint: bool = True, painting: bool = False) -> None:
-        pix = cover_pixmap(path, DETAIL_W, DETAIL_H, self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0)
+    def _gm_set_art(self, gid: str, path: Path | None, repaint: bool = True) -> None:
+        self._gm_cover_loader.discard(gid)
+        pix = cover_pixmap(path, DETAIL_W, DETAIL_H, self.devicePixelRatioF())
+        self._gm_art_in(gid, pix, repaint, False)
+
+    def _gm_cover_ready(self, g, key, pix, settled):
+        if g.id not in self._gm_disk_checked:
+            return
+        self._gm_art_in(g.id, pix, True, True)
+        if g.id in self.gm_list.model().by_id and self._gm_view == "grid":
+            self._gm_fetch_art(g, key, settled)
+        else:
+            self._gm_disk_checked.pop(g.id, None)
+
+    def _gm_art_in(self, gid: str, pix: QPixmap | None, repaint: bool, painting: bool) -> None:
         if pix is None:
             return
         self._gm_art.put(gid, pix, ART_CACHE_MAX)
         if repaint:
-            self.gm_list.viewport().update()
+            self._gm_update_cells((gid,))
         if card_art := getattr(self, "_rc_card_art", None):  # a recomp's Game card showing a stand-in for this game: draw the cover now
             if card_art.pop(gid, None) is not None and getattr(self, "_rc_current", ""):
                 QTimer.singleShot(0, self._rc_refresh_detail)
@@ -2578,6 +2675,7 @@ class GamesMixin:
         done, failed, spare = args
         self._gm_coverdrop_busy = False
         for gid in done:  # the grid and the game's page read the new picture from disk the next time they draw it
+            self._gm_cover_loader.discard(gid)
             self._gm_art.pop(gid, None)
             self._gm_art_tried.discard(gid)
             self._gm_disk_checked.pop(gid, None)
@@ -2598,6 +2696,7 @@ class GamesMixin:
         except rc.RecompError as exc:
             msgbox.warning(self, "Cover", str(exc))
             return
+        self._gm_cover_loader.discard(g.id)
         self._gm_art.pop(g.id, None)
         self._gm_art_tried.discard(g.id)
         self._gm_disk_checked.pop(g.id, None)
@@ -2608,7 +2707,7 @@ class GamesMixin:
             self.gm_list.viewport().update()
 
     # ---- a game's page --------------------------------------------------------------------------------------
-    def _gm_open_item(self, item: QListWidgetItem) -> None:
+    def _gm_open_item(self, item: QModelIndex) -> None:
         gid = str(item.data(ID_ROLE))
         if self._gm_selected:  # while games are selected, a click on a poster selects it too rather than opening it
             self._gm_toggle_select(gid)
@@ -2618,6 +2717,7 @@ class GamesMixin:
     def _gm_back(self) -> None:
         gid = self._gm_current
         self._gm_cancel_flight()
+        self._gm_release_snap()  # the card is closing: the video's sound fades out with it
         leaving = None  # the page's cover and where it is, for it to glide back to its place in the grid
         if gid and self._gm_can_fly() and self.gm_views.currentIndex() == 1:
             view = self.settings_scroll.viewport()
@@ -2649,13 +2749,10 @@ class GamesMixin:
         if self._gm_view == "list":  # rows have no cover to fly to
             return None
         shown = self._gm_group_of.get(gid, gid)
-        for i in range(self.gm_list.count()):
-            item = self.gm_list.item(i)
-            if item.data(ID_ROLE) == shown:
-                break
-        else:
+        model = self.gm_list.model()
+        if shown not in model.by_id:
             return None
-        cell = self.gm_list.visualItemRect(item)
+        cell = self.gm_list.visualRect(model.index(model.by_id[shown], 0))
         grid = self.gm_list.viewport()
         if not grid.rect().intersects(cell):
             return None
@@ -2744,6 +2841,7 @@ class GamesMixin:
         if len(ids) < 2 or shown not in ids:
             return
         target = ids[(ids.index(shown) + delta) % len(ids)]
+        self._gm_release_snap()  # the swipe starts now, and so does the sound fading out (the next game's video comes in with the card)
         self.gm_views.slide(delta, lambda: self._gm_show_detail(target))
 
     def _gm_fill_detail(self, g: gm.Game) -> None:
@@ -2886,6 +2984,8 @@ class GamesMixin:
         plan = gm.plan_launch(g, choice, self._gm_retro(), self.gm_store.default_for(g.system), self._gm_emus(g.system), resume=resume,
                               profile=self.gm_store.profile(g.id))  # (the game's own launch settings, if it has any)
         proc = gm.spawn(plan)
+        if proc is not None:
+            self._gm_procs.append(proc)
         self.gm_store.record_play(g.id)
         self._gm_untimed = proc is None
         if proc is None:  # started as administrator: Windows keeps the process to itself, so there is nothing to time
@@ -2990,6 +3090,8 @@ class GamesMixin:
             self._gm_apply_cover(g, None)
         elif fresh is not None and (fresh.name, fresh.system) != (g.name, g.system):
             gm.forget_cover(g)  # a cover is looked for again under the new name and platform (one the player chose stays)
+            self._gm_disk_checked.pop(gid, None)
+            self._gm_cover_loader.discard(gid)
             self._gm_art.pop(gid, None)
             self._gm_art_tried.discard(gid)
         if fresh is not None:
@@ -3031,10 +3133,11 @@ class GamesMixin:
             return self._gm_find_manual(g, key)
         return chosen is pick and self._gm_choose_manual(g, key)
 
-    def _gm_find_manual(self, g: gm.Game, key: str) -> bool:
-        """Search the Internet Archive for the game's manual, and keep the one the player picks."""
+    def _gm_find_manual(self, g: gm.Game, key: str, different: bool = False) -> bool:
+        """Find the game's manual online: EmuMovies first (its manual is used as it is, when it has one and a login is saved), then the Internet
+        Archive, where the player picks from what is found. `different` (the player already has a manual and wants another) goes straight to the Archive."""
         platform = gm.LB_PLATFORM_NAMES.get(g.system, "" if g.system == gm.UNKNOWN else g.system)
-        dlg = ManualPickerDialog(self, g.name, g.system, platform, g.region)
+        dlg = ManualPickerDialog(self, g.name, g.system, platform, g.region, Path(g.path).stem, emumovies_first=not different)
         if dlg.exec() != QDialog.DialogCode.Accepted or dlg.path is None:
             return False
         ok = mm.set_manual(key, dlg.path)
@@ -3084,7 +3187,7 @@ class GamesMixin:
         if chosen is read:
             self._gm_read_manual(g, key)
         elif chosen is find:
-            self._gm_find_manual(g, key)
+            self._gm_find_manual(g, key, different=has)
         elif chosen is pick:
             self._gm_choose_manual(g, key)
         elif chosen is remove:
@@ -3168,7 +3271,31 @@ class GamesMixin:
 
             for fn in (work_back if j == "back" else work_shots for j in jobs):
                 threading.Thread(target=fn, daemon=True).start()
+        self._gm_fetch_video(g, key)
         self._gm_load_ra(g, key)
+
+    def _gm_fetch_video(self, g: gm.Game, key: str) -> None:
+        """The game's video snap from EmuMovies, looked for by itself like the pictures are: only with an EmuMovies login saved, only when the game
+        has no video, and not again for a week after "none" (or at all once the player took its video away). The quality is the one chosen in
+        Settings > Games. It joins the row of screenshots when it arrives."""
+        if key in self._gm_video_busy or not vf.lacks(key):
+            return
+        self._gm_video_busy.add(key)
+        self._gm_pending.add("video")
+        self._gm_pending_total = max(self._gm_pending_total, len(self._gm_pending))
+        self._gm_update_fetch()
+        q, title, system, want = self.ui_q, g.name, g.system, vf.quality()
+
+        def work() -> None:
+            try:
+                found = vf.fetch(key, title, system, want=want)
+                q.put(("games_media", key, "video", str(found) if found else ""))
+            except Exception:  # no video this time: the row stays as it is
+                pass
+            finally:
+                q.put(("games_media", key, "video_done", ""))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _gm_show_media_art(self, g: gm.Game, key: str, platform: str) -> None:
         """The disc (a disc game) or cartridge (a cartridge game) behind the page's cover: what is saved shows at once, else it is fetched from
@@ -3220,10 +3347,63 @@ class GamesMixin:
                 holder = Shimmer(12, shimmermath.stagger(i))
                 holder.setFixedSize(SHOT_W, SHOT_H)
                 tiles.append(holder)
-        self.gmd_shots.set_tiles(tiles)
-        self.gmd_shots_card.setVisible(bool(tiles))
+        snap, snap_new = self._gm_sync_snap(g)  # the game's video, first in the row
+        self.gmd_shots.set_tiles([snap, *tiles] if snap is not None else tiles)
+        self.gmd_shots_card.setVisible(bool(tiles) or snap is not None)
+        self.gmd_shots_title.setText("Video & screenshots" if snap is not None and len(tiles) else "Video" if snap is not None else "Screenshots")
+        self.gmd_shots_src.setVisible(bool(tiles))  # (the LaunchBox chip is for the pictures; the video is the player's own or EmuMovies')
         for tile in fresh:
             fade_in(tile)
+        if snap is not None and snap_new:
+            fade_in(snap)
+            snap.start()  # autoplays (silent, or with sound if the player turned it on)
+
+    # ---- the video snap -------------------------------------------------------------------------------------------
+    def _gm_sync_snap(self, g: gm.Game):
+        """(the open game's video tile or None, whether it was just made). A video already playing for this game is kept as it is, so
+        refilling the row (a screenshot arriving) does not restart it."""
+        key = self._gm_group_of.get(g.id, g.id)
+        path = mm.cached_video(key)
+        identity = None
+        if path is not None:
+            try:
+                identity = (str(path), path.stat().st_mtime_ns)
+            except OSError:
+                path = None
+        if self._gm_snap is not None and vs.same_video(self._gm_snap.identity, identity):
+            return self._gm_snap, False
+        self._gm_release_snap()
+        if path is None:
+            return None, False
+        try:
+            from .video_snap import VideoSnapTile
+            tile = VideoSnapTile(path, identity, vs.sound_wanted(self.gm_store.setting(vs.KEY)), SHOT_W, SHOT_H)
+        except ImportError:  # no multimedia in this build: the row is just the screenshots
+            return None, False
+        tile.soundChanged.connect(lambda on: self.gm_store.set_setting(vs.KEY, vs.sound_value(on)))  # remembered for every game, every run
+        tile.soundOn.connect(self._gm_duck_music)  # a video with sound takes over from the soundtrack player
+        tile.expandRequested.connect(self._gm_expand_snap)
+        self._gm_snap = tile
+        return tile, True
+
+    def _gm_duck_music(self) -> None:
+        """The video's sound is starting: the soundtrack player fades out and pauses, and stays paused until the player presses play. (A
+        muted video leaves the music alone.)"""
+        if (fade := getattr(self, "_st_fade_out_and_pause", None)) is not None:
+            fade()
+
+    def _gm_expand_snap(self) -> None:
+        tile, g = self._gm_snap, self._gm_game()
+        if tile is None or g is None:
+            return
+        from .video_snap import VideoPreview
+        VideoPreview(self, g.name, tile).exec()
+
+    def _gm_release_snap(self) -> None:
+        """Let the playing video go: its sound fades out by itself. (The tile keeps its last picture until the row is refilled.)"""
+        snap, self._gm_snap = self._gm_snap, None
+        if snap is not None:
+            snap.release()
 
     def _gm_stop_fetch(self) -> None:
         """Stop looking for the open game's pictures (the one being fetched this moment finishes quietly): the placeholders and the line go."""
@@ -3245,8 +3425,8 @@ class GamesMixin:
         if not self._gm_pending:
             self.gmd_fetch.finish()
             return
-        names = {"back": "background", "disc": "disc", "cart": "cartridge", "shots": "screenshots"}
-        words = [names[k] for k in ("back", "disc", "cart", "shots") if k in self._gm_pending]
+        names = {"back": "background", "disc": "disc", "cart": "cartridge", "shots": "screenshots", "video": "video"}
+        words = [names[k] for k in ("back", "disc", "cart", "shots", "video") if k in self._gm_pending]
         total = max(self._gm_pending_total, len(self._gm_pending))
         what = words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
         self.gmd_fetch.show_progress(total - len(self._gm_pending), total, f"Looking for the {what}...")
@@ -3372,4 +3552,4 @@ class GamesMixin:
             ("PLATFORM", g.system, None), ("REGION", g.region, None), ("FORMAT", g.kind, None), ("DISCS", str(g.discs) if g.discs > 1 else "", None),
             ("SIZE", fmt_size(g.size) if g.size else "", None), ("PLAYED", played, None), ("LAST SESSION", gm.fmt_playtime(g.last_session) if g.last_session else "", None),
             ("DUMP", dump_text, {"ok": T.ok, "warn": T.warn, "bad": T.bad}.get(dump_level)),
-            ("FILE", g.path, None)])
+            ("FILE", break_path(g.path), None)])  # (wrapped at its separators: a long path runs off the card otherwise)

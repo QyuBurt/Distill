@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 MIN_DONE_FOR_ETA = 3  # no estimate from fewer finished games than this: the first few say nothing about the rest
 MIN_SECONDS_FOR_ETA = 4.0
@@ -144,3 +144,167 @@ class ArtProgress:
                 eta = elapsed / self._done * left
             active = tuple((self._open[g], st) for g, st in self._active.items() if g in self._open)
             return Snapshot(True, self._total, self._done, self._covers, self._matched, active, max(0, left - len(active)), eta)
+
+
+# ---- the Fetch pictures wizard's job ------------------------------------------------------------------------------------
+# One unit of work here is a picture (or the details, or the video) for a game, not a whole game: a wizard run says "340 / 5,120" about
+# what the player ticked, so the bar moves smoothly even when each game wants five things.
+KIND_WORDS = {"details": "details", "cover": "cover", "back": "background", "disc": "disc", "cart": "cartridge", "shots": "screenshots", "video": "video", "manual": "manual"}
+
+
+@dataclass
+class JobSnapshot:
+    running: bool
+    total: int = 0  # (game, kind) items in the run
+    done: int = 0
+    games: int = 0  # games in the run
+    found: dict = field(default_factory=dict)  # kind -> items found
+    missed: int = 0  # items there was nothing online for
+    errors: int = 0
+    active: tuple[tuple[str, str], ...] = ()  # (game, kind) being fetched right now
+    phase: str = ""  # a sentence about work that is not one item ("Reading the EmuMovies list for PlayStation...")
+    paused: bool = False
+    stopping: bool = False
+    eta: float | None = None
+
+    @property
+    def fraction(self) -> float:
+        return min(1.0, self.done / self.total) if self.total else 0.0
+
+    @property
+    def total_found(self) -> int:
+        return sum(self.found.values())
+
+
+class JobProgress:
+    """What a wizard run is doing, counted so the bar along the bottom and the wizard's own last page can both say it. Worker threads call
+    begin / finish; the window reads snapshot() a few times a second (nothing is pushed to it, so a run of thousands cannot flood the
+    event loop). Time spent paused is not counted into the estimate."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._running = False
+        self._reset(0, 0)
+
+    def _reset(self, total: int, games: int) -> None:
+        self._total, self._games = total, games
+        self._done = self._missed = self._errors = 0
+        self._found: dict[str, int] = {}
+        self._active: dict[int, tuple[str, str]] = {}
+        self._next = 0
+        self._phase = ""
+        self._paused = self._stopping = False
+        self._started = self._clock()
+        self._paused_at: float | None = None
+        self._paused_for = 0.0
+
+    def start(self, total: int, games: int) -> None:
+        with self._lock:
+            self._reset(total, games)
+            self._running = True
+
+    def end(self) -> None:
+        with self._lock:
+            self._running = False
+            self._active.clear()
+            self._phase = ""
+            self._stopping = False
+
+    def running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    def begin(self, name: str, kind: str) -> int:
+        with self._lock:
+            self._next += 1
+            self._active[self._next] = (name, kind)
+            return self._next
+
+    def finish(self, token: int, kind: str, outcome: str) -> None:
+        """`outcome`: 'found', 'missed' (nothing online) or 'error'."""
+        with self._lock:
+            self._active.pop(token, None)
+            self._done += 1
+            if outcome == "found":
+                self._found[kind] = self._found.get(kind, 0) + 1
+            elif outcome == "error":
+                self._errors += 1
+            else:
+                self._missed += 1
+
+    def set_phase(self, text: str) -> None:
+        with self._lock:
+            self._phase = text
+
+    def set_paused(self, paused: bool) -> None:
+        with self._lock:
+            if paused and self._paused_at is None:
+                self._paused_at = self._clock()
+            elif not paused and self._paused_at is not None:
+                self._paused_for += self._clock() - self._paused_at
+                self._paused_at = None
+            self._paused = paused
+
+    def set_stopping(self) -> None:
+        with self._lock:
+            self._stopping = True
+
+    def snapshot(self) -> JobSnapshot:
+        with self._lock:
+            now = self._clock()
+            paused_for = self._paused_for + (now - self._paused_at if self._paused_at is not None else 0.0)
+            elapsed = now - self._started - paused_for
+            eta = None
+            if self._running and self._done >= MIN_DONE_FOR_ETA and elapsed >= MIN_SECONDS_FOR_ETA and self._total > self._done:
+                eta = elapsed / self._done * (self._total - self._done)
+            return JobSnapshot(self._running, self._total, self._done, self._games, dict(self._found), self._missed, self._errors,
+                               tuple(self._active.values()), self._phase, self._paused, self._stopping, eta)
+
+
+def job_line(snap: JobSnapshot, note: str = "") -> str:
+    """\"Fetching pictures  |  340 / 5,120  |  Sonic (cover), Zelda (video) +2  |  ~12m left\" for the bar."""
+    bits = ["Fetching pictures", f"{snap.done:,} / {snap.total:,}"]
+    if snap.paused:
+        bits.append("Paused")
+    elif snap.stopping:
+        bits.append("Stopping...")
+    elif snap.active:
+        names = [f"{name} ({KIND_WORDS.get(kind, kind)})" for name, kind in snap.active[:SHOWN_NAMES]]
+        more = len(snap.active) - SHOWN_NAMES
+        bits.append(", ".join(names) + (f" +{more}" if more > 0 else ""))
+    elif snap.phase:
+        bits.append(snap.phase)
+    if note and not snap.paused:
+        bits.append(note)
+    elif snap.eta is not None and not snap.paused and not snap.stopping:
+        bits.append(f"{fmt_eta(snap.eta)} left")
+    return "  |  ".join(bits)
+
+
+def found_words(found: dict) -> str:
+    """'120 covers, 80 videos' (what has been found so far, in the order a run fetches it)."""
+    order = ("details", "cover", "back", "disc", "cart", "shots", "video", "manual")
+    plural = {"details": "games with details", "cover": "covers", "back": "backgrounds", "disc": "discs", "cart": "cartridges", "shots": "games with screenshots", "video": "videos", "manual": "manuals"}
+    return ", ".join(f"{found[k]:,} {plural.get(k, k)}" for k in order if found.get(k))
+
+
+def job_tooltip(snap: JobSnapshot, note: str = "") -> str:
+    lines = [f"{snap.done:,} of {snap.total:,} items done, for {snap.games:,} games"]
+    if snap.found:
+        lines.append("Found: " + found_words(snap.found))
+    if snap.missed:
+        lines.append(f"Nothing online for {snap.missed:,}")
+    if snap.errors:
+        lines.append(f"{snap.errors:,} couldn't be fetched")
+    if snap.phase:
+        lines.append(snap.phase)
+    lines += [f"Now: {name} ({KIND_WORDS.get(kind, kind)})" for name, kind in snap.active[:12]]
+    if snap.paused:
+        lines.append("Paused: open the window to resume it")
+    elif snap.eta is not None:
+        lines.append(f"About {fmt_eta(snap.eta).lstrip('~')} to go")
+    if note:
+        lines.append(note)
+    lines.append("Click to open the Fetch window (pause or stop it there)")
+    return "\n".join(lines)

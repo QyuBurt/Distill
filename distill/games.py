@@ -190,6 +190,7 @@ class GameStore:
         self.path = path or rc.root() / "games.db"
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
+        self._view_cache = None
         self.revision = 0  # goes up whenever a call changes the file: lets the page tell that nothing it shows can be out of date
         with self._db() as db:
             db.executescript(_SCHEMA)
@@ -220,6 +221,7 @@ class GameStore:
             if self._conn is not None:
                 self._conn.close()
                 self._conn = None
+                self._view_cache = None
 
     @contextlib.contextmanager
     def _db(self):
@@ -337,7 +339,7 @@ class GameStore:
 
     # ---- reading it ---------------------------------------------------------------------------------------
     def games(self, system: str = "", query: str = "", favorites: bool = False, recent: bool = False, sort: str = "name",
-              filters: dict | None = None, collection: int = 0, smart: int = 0, added: bool = False) -> list[Game]:
+              filters: dict | None = None, collection: int = 0, smart: int = 0, added: bool = False, *, for_view: bool = False) -> list[Game]:
         if smart:  # a smart collection's saved rules, with whatever is chosen now added on top
             rules = self.smart_rules(smart)
             system = system or rules.get("system", "")
@@ -360,7 +362,16 @@ class GameStore:
             args.append(time.time() - RECENT_ADD_DAYS * 86400)
         sql = _SELECT + " WHERE " + " AND ".join(where)
         with self._db() as db:
-            games = [_game(r) for r in db.execute(sql, args)]
+            # One candidate set for the library view. Check both our writes and
+            # commits by other connections. Reapply text/filters/sort every time.
+            # Other callers still receive fresh, independently mutable Game objects.
+            stamp = (sql, args, self.revision, db.execute("PRAGMA data_version").fetchone()) if for_view and not added else None
+            if stamp is not None and self._view_cache is not None and self._view_cache[0] == stamp:
+                games = self._view_cache[1]
+            else:
+                games = [_game(r) for r in db.execute(sql, args)]
+                if stamp is not None:
+                    self._view_cache = stamp, games
         if query.strip():
             words = [w for w in re.split(r"\s+", query.casefold().strip()) if w]
             games = [g for g in games if all(w in g.name.casefold() or w in g.system.casefold() or w in g.developer.casefold() or w in g.publisher.casefold() or w in g.notes.casefold() or w in g.tags.casefold()
@@ -1072,6 +1083,8 @@ def _fold_switch_dlc(groups: dict[tuple[str, str], list[Game]]) -> list[list[Gam
                 f = switchfiles.classify(_file_name(g))
                 if f.kind == switchfiles.BASE and f.title_id:
                     owners.setdefault(f.title_id, i)
+    if not owners:
+        return lists
     merged: dict[int, int] = {}
     for i, versions in enumerate(lists):
         files = [switchfiles.classify(_file_name(g)) for g in versions if switchfiles.is_switch(g.system)]
@@ -1097,6 +1110,10 @@ def group_versions(games: list[Game]) -> list[tuple[Game, list[Game]]]:
         groups.setdefault(version_key(g), []).append(g)
     out = []
     for versions in _fold_switch_dlc(groups):
+        if len(versions) == 1:
+            out.append((versions[0], versions))
+            continue
+
         def rank(iv):
             g = iv[1]
             role = switchfiles.role_rank(_file_name(g)) if switchfiles.is_switch(g.system) else 0
@@ -1903,6 +1920,13 @@ def cover_path(game: Game) -> Path | None:
     return rc.cached_cover(shim(game))  # type: ignore[arg-type]
 
 
+def cover_checker():
+    """A function telling whether a game has a cover, from one look at the cover folder's index (no stat of the file per game, which is
+    what cover_path does): for a pass over the whole library, where a stat each is a visible pause. The index is at most a second old."""
+    index = rc.art_index_snapshot()
+    return lambda game: shim(game).id in index  # type: ignore[arg-type]
+
+
 # ---- covers for a title that is not in the library (the recomp Game card, recompcover.py) --------------------------------
 def title_cover_id(title: str, system: str) -> str:
     """The name a cover found for a bare title is kept under: the same for the same title on the same console however it is spelled
@@ -2001,6 +2025,47 @@ def _fallback_details(game: Game) -> Details | None:
         return None
     got = Details(facts.summary, facts.developer, facts.publisher, facts.genres, facts.year)
     return None if got.empty() else got
+
+
+def saved_details(game_id: str, store: rc.Store | None) -> Details | None:
+    """What was saved about the game by an earlier look-up (the Games page, the Fetch pictures wizard), however old: for places that only show
+    what is already known and never go to a site (the idle show). None when nothing was saved or what was saved is empty."""
+    if store is None:
+        return None
+    try:
+        hit = store.cache_stale(f"lbg1:{game_id}")
+    except Exception:  # an unreadable cache is just no details
+        return None
+    if not isinstance(hit, dict):
+        return None
+    got = Details(**{k: str(hit.get(k, "")) for k in Details.__slots__})
+    return None if got.empty() else got
+
+
+def local_details(game: Game) -> Details | None:
+    """What the local LaunchBox database says about the game (its linked entry, else the best match by name), read at once with no site involved.
+    None when the database isn't there or doesn't know the game."""
+    if not lbdump.available():
+        return None
+    try:
+        lb_id = game.lb_id or lbdump.best(game.name, LB_PLATFORM_NAMES.get(game.system, "" if game.system == UNKNOWN else game.system))
+        e = lbdump.entry(lb_id) if lb_id else None
+    except Exception:  # an unreadable database is just no details
+        return None
+    if e is None:
+        return None
+    got = Details(e["overview"], e["developer"], e["publisher"], e["genres"], e["released"] or e["year"])
+    return None if got.empty() else got
+
+
+def details_missing(game: Game, store: rc.Store | None, retry: bool = False) -> bool:
+    """Does the game still need its description and facts looked up? Not when they are saved or the local database has them at once; not when
+    the lookup was made this week and found nothing (unless `retry`)."""
+    if saved_details(game.id, store) is not None or local_details(game) is not None:
+        return False
+    if retry or store is None:
+        return True
+    return store.cache_get(f"lbg1:{game.id}", rc.OVERVIEW_TTL) is None
 
 
 def launchbox_details(game: Game, store: rc.Store | None = None, force: bool = False) -> Details:

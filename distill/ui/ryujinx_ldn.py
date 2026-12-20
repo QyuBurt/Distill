@@ -43,6 +43,7 @@ class LdnMixin:
         head = section_header("Public lobbies", "gamepad")
         self.emd_ldn_count = QLabel()
         T.bind_css(self.emd_ldn_count, lambda: pill_css(T.fg3))
+        self.emd_ldn_count.setVisible(False)  # (until the first list arrives: an empty pill is a blank blob)
         head.addWidget(self.emd_ldn_count)
         # The list is long and only some people want it, so it is folded away until asked for; the count and the totals line above it stay.
         self.emd_ldn_toggle = QPushButton()

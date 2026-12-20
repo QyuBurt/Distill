@@ -17,8 +17,9 @@ except ImportError:
 @unittest.skipUnless(HAVE_QT, "PySide6 not installed")
 class NormalizeIconTests(unittest.TestCase):
     def setUp(self):
-        from PySide6.QtGui import QGuiApplication
-        self.app = QGuiApplication.instance() or QGuiApplication([])
+        # Discovery reuses this application for later QWidget tests in the same process.
+        from PySide6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
         self.dir = Path(tempfile.mkdtemp())
 
     def make(self, name, w, h, fmt="PNG"):

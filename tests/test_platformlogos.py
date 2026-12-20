@@ -388,6 +388,14 @@ class VectorizeTests(unittest.TestCase):
         self.assertEqual(seen["options"]["img_format"], "png")
         self.assertEqual(seen["options"]["mode"], "spline")
 
+    @unittest.skipUnless(pl.vectorizer_available(), "optional vtracer is not installed")
+    def test_installed_vectorizer_traces_a_bundled_logo(self):
+        from xml.etree import ElementTree
+        png = (pl.constants.ASSETS_DIR / "icons" / "distill-bright-128.png").read_bytes()
+        root = ElementTree.fromstring(pl.vectorize_svg(png))
+        self.assertTrue(root.tag.endswith("svg"))
+        self.assertTrue(any(node.tag.endswith("path") for node in root.iter()))
+
     def test_without_vtracer_it_is_reported_not_raised_by_the_check(self):
         import sys
         old = sys.modules.get("vtracer")

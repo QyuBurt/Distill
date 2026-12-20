@@ -29,7 +29,7 @@ from ..ytdlp import load_settings as load_ytdlp_settings
 from ..orgpages import ORG_PAGES
 from . import boot_splash
 from ..pagesummary import workflow_summary
-from ..runview import DL, RunFacts, bar_jobs, controls, view_of
+from ..runview import DL, FETCH, RunFacts, bar_jobs, controls, view_of
 from .update_prompt import UpdatePromptMixin
 from .perf import LruDict
 from ..torbox import torbox_key
@@ -49,8 +49,7 @@ from .icon import make_app_icon
 from .models import DlModel, DlProxy
 from .monitor import ResourceMonitor
 from .now_playing import NowPlaying
-from .emu_cards import TwoColumn
-from .nav import CENTERED_PAGES, FILL_PAGES, NAV_GROUPS, PAGE_CHIP, PAGE_COLUMN_WIDTH, PAGE_DETAIL, PAGE_INFO
+from .nav import CENTERED_PAGES, column_width, FILL_PAGES, NAV_GROUPS, PAGE_CHIP, PAGE_DETAIL, PAGE_INFO
 from .organize_page import OrganizeMixin
 from .patch_view import PatchViewMixin
 from ..preview import TARGETS as PREVIEW_MODES
@@ -66,9 +65,10 @@ from ..mediastore import MediaStore
 from .soundtrack_page import SoundtrackMixin
 from .resonance import ResonanceMixin
 from .switch_page import SwitchMixin
-from .run_panel import RunMixin
+from .run_panel import OptionsFit, RunMixin
 from .settings_page import SettingsMixin
 from .state import _which_any, DOWNLOAD_TOOLS, LABEL_W, OrgState, TabUI, TOOLS
+from .attract_ctl import AttractMixin
 from .theme import T
 from .tooltips import TooltipWrapper
 from . import icons, motion
@@ -94,7 +94,7 @@ BUSY_LABELS = {
 }
 
 
-class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, DownloadMixin, SoundtrackMixin, ResonanceMixin, GamesMixin, RecompMixin, EmulatorMixin, ConvertHubMixin, PreviewMixin, SwitchMixin, SettingsMixin, FeedbackMixin, PersistMixin, UpdatePromptMixin,
+class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, DownloadMixin, SoundtrackMixin, ResonanceMixin, GamesMixin, RecompMixin, EmulatorMixin, ConvertHubMixin, PreviewMixin, SwitchMixin, SettingsMixin, FeedbackMixin, PersistMixin, UpdatePromptMixin,
                      QMainWindow):
     MODES = ("chd", "rvz", "cso", "pkg", "pkg5", "zar", "ps3", "xbox")  # pkg5: the PS5 page, which runs the "pkg" engine mode
     SIDEBAR_WIDTH = 268
@@ -208,7 +208,6 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._first_run = not persist.SETTINGS_FILE.exists() and not any(CONFIG_DIR.glob("distill_*.json"))
         self._settings_restore()
         QTimer.singleShot(600, self._maybe_whats_new)
-        QTimer.singleShot(800, self._aquarium_boot)
         QTimer.singleShot(2500, self._update_check_start)  # asks GitHub in the background; prompts only if a newer release exists
         self.start_btn.setEnabled(False)  # enabled once the tool checks have finished
         self._poll = QTimer(self)
@@ -341,37 +340,6 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         palette as it styles it, so a palette set afterwards leaves those widgets on the old theme's colours."""
         if QApplication.instance().palette() != (pal := T.palette()):
             QApplication.instance().setPalette(pal)
-
-    def _aquarium_ensure(self):
-        """The aquarium easter egg (distill/easter_eggs/aquarium), made the first time it is needed."""
-        ctl = getattr(self, "_aquarium", None)
-        if ctl is None:
-            from ..easter_eggs import AQUARIUM_FILE
-            from ..easter_eggs.aquarium.controller import AquariumController
-            ctl = self._aquarium = AquariumController(self, AQUARIUM_FILE)
-        return ctl
-
-    def _aquarium_secret(self) -> None:
-        """Shift + click the logo: finds the aquarium the first time, shows or hides it after that."""
-        self._aquarium_ensure().on_secret()
-
-    def _aquarium_boot(self) -> None:
-        """At start-up: bring the aquarium back if it has been found (it also catches up on the time since it was last open)."""
-        from ..easter_eggs import AQUARIUM_FILE
-        from ..easter_eggs.aquarium.store import peek_unlocked
-        try:
-            if peek_unlocked(AQUARIUM_FILE):
-                self._aquarium_ensure()
-        except Exception:
-            pass  # an easter egg must never get in the way of the app
-
-    def _aquarium_shutdown(self) -> None:
-        ctl = getattr(self, "_aquarium", None)
-        if ctl is not None:
-            try:
-                ctl.shutdown()
-            except Exception:
-                pass
 
     def _sync_logo_tip(self) -> None:
         tip = "Switch to light theme" if T.dark else "Switch to dark theme"
@@ -548,7 +516,6 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             self.runner.shutdown()
         if self.dl_runner is not None:
             self.dl_runner.shutdown()
-        self._aquarium_shutdown()
         self._settings_save()
         self._dl_save_session()
         event.accept()
@@ -558,6 +525,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         # torn down, and it is where Distill.pyw's crash log recorded a Windows access violation again and again. Nothing after this line
         # needs the event loop: everything was saved above, and the process ends on the next line.
         from ..app import _hard_exit  # imported here: app.py imports this window
+        self._attract_stop()  # (its app-wide event filter must not outlive the window)
         _hard_exit(0)  # worker threads may still be inside a (non-interruptible) extraction. TerminateProcess, not os._exit: os._exit still runs
         # every DLL's shutdown code (Qt's, libtorrent's), which is the access violation the crash log shows here
 
@@ -636,7 +604,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(10)
         self.stack = SizedStack()
-        self.perf_slots: dict[str, QVBoxLayout] = {}  # each split page's right column: the shared Performance card moves into the one showing
+        self.perf_slots: dict[str, QVBoxLayout] = {}  # each tool page's bottom slot: the shared Performance card moves into the one showing
         total = len(self.MODES) + len(ORG_PAGES) + 7  # page builds, for the start-up logo's fill (boot_splash.advance)
         built = [0]
 
@@ -681,9 +649,12 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._scroll_refit = ScrollRefit(self.settings_scroll)  # (no scrollbar for a height the page no longer needs)
         self.splitter.addWidget(self.settings_scroll)
         self.splitter.addWidget(self._build_run_panel())
-        self.splitter.setStretchFactor(0, 3)
-        self.splitter.setStretchFactor(1, 2)
-        self.splitter.setSizes([480, 320])
+        self.splitter.setStretchFactor(0, 0)  # the options pane keeps the height of its cards (_fit_options_pane); the log takes the rest
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([640, 260])
+        self._splitter_user = False  # set when the person drags the handle: from then on the pane is only ever shrunk to fit
+        self.splitter.splitterMoved.connect(lambda *_: setattr(self, "_splitter_user", True))
+        self.settings_scroll.widget().installEventFilter(OptionsFit(self))
         wrap = QWidget()
         wl = QVBoxLayout(wrap)
         wl.setContentsMargins(self.PAGE_MARGIN, 0, self.PAGE_MARGIN - 8, 14)
@@ -731,6 +702,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             QShortcut(QKeySequence(seq), self, activated=lambda b=button: None if self.current_page == "sound" else b.click())  # click() is a no-op while disabled; the Distill Resonance page has no bar, so no keys either
         QShortcut(QKeySequence("Ctrl+,"), self, activated=lambda: self._open_settings())
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self._open_goto)
+        self._attract_setup()
         for n in range(1, 10):  # Ctrl+1 ... Ctrl+9 open the first nine pinned pages, in sidebar order
             QShortcut(QKeySequence(f"Ctrl+{n}"), self, activated=lambda n=n: self._nav_nth(n))
         QShortcut(QKeySequence("Ctrl+B"), self, activated=lambda: self.compact_box.toggle())  # compact sidebar on / off
@@ -788,7 +760,6 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         brand.setSpacing(12 - Logo.GLOW)
         self.logo = Logo()  # click it to change between the dark and light looks
         self.logo.clicked.connect(self._toggle_theme)
-        self.logo.secret.connect(self._aquarium_secret)
         self._sync_logo_tip()
         brand.addWidget(self.logo)
         names = QVBoxLayout()
@@ -1086,8 +1057,10 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             self._nav_click(pages[n - 1])
 
     def _run_bar_clicked(self) -> None:
-        if jobs := bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target()):
+        if jobs := bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target(), self._fetch_target()):
             self._show_page(jobs[0][1])  # the page doing the work the bar is showing (a conversion first); a click on its own page does nothing
+            if jobs[0][0] == FETCH:
+                QTimer.singleShot(0, self._gm_fetch_pictures)  # the Fetch pictures window again, on the run's progress (Pause and Stop are there)
 
     def _nav_click(self, key: str) -> None:
         self._show_page(key)  # a run carries on in the background: its bar along the bottom leads back to it
@@ -1250,7 +1223,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         further_up = key in order and before in order and order.index(key) < order.index(before)
         self._place_perf(key)
         capped = key in CENTERED_PAGES  # a form page: a column of a respectable width in the middle, not stretched across a full-screen window
-        self._page_column.setMaximumWidth(PAGE_COLUMN_WIDTH if capped else 16777215)
+        self._page_column.setMaximumWidth(column_width(key) if capped else 16777215)
         self._page_row.setStretch(0, 1 if capped else 0)
         self._page_row.setStretch(2, 1 if capped else 0)
         sound = key == "sound"
@@ -1260,7 +1233,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         self._inner_lay.setStretch(self._inner_lay.count() - 1, 0 if fill else 1)
         T.flush(self.pages[key])  # a page that waited out a theme change takes the new look before it slides in
         self.stack.setCurrentWidget(self.pages[key], 1 if further_up else -1)
-        QTimer.singleShot(0, self._scroll_refit.refit)  # (the window's scrollbar follows the new page's height, not the last one's)
+        self._scroll_refit.schedule()  # (the window's scrollbar follows the new page's height, not the last one's)
         if sound:
             QTimer.singleShot(0, self._st_page_shown)  # the Home lists, their covers and the queue rows load when the page is first opened
         motion.set_visible(self.markers, key == "dl", axis="width")  # only Files & Torrents uses yt-dlp, ffmpeg and a debrid service
@@ -1297,7 +1270,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             self._cv_refresh()
 
     def _place_perf(self, key: str) -> None:
-        """Move the one Performance card into the right column of the page being shown (below that page's own settings)."""
+        """Move the one Performance card into the bottom slot of the page being shown (below that page's own settings and workflow)."""
         slot = self.perf_slots.get(key)
         if slot is None or slot.indexOf(self.perf) >= 0:
             return
@@ -1420,16 +1393,14 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         if mode in PREVIEW_MODES:
             dirs.add(self._pv_row(mode))  # Estimate savings: sample the folder, nothing is converted
 
-        main = QWidget()  # below the folders: this tool's workflow on the left, its settings and the performance budget on the right
-        main_lay = QVBoxLayout(main)
-        main_lay.setContentsMargins(0, 0, 0, 0)
-        main_lay.setSpacing(14)
-        side = QWidget()
+        # One column, in the order a person reads it: the folders, this tool's own settings (CHD compression, PS3 output ...), the workflow
+        # (folded to a line), and last the shared Performance card (also folded), which _place_perf moves into the slot at the bottom.
+        lay.setSpacing(14)
+        side = QWidget()  # this tool's own settings cards: empty for some tools
         side_lay = QVBoxLayout(side)
         side_lay.setContentsMargins(0, 0, 0, 0)
         side_lay.setSpacing(14)
-        self.perf_slots[mode] = side_lay
-        main_lay.addWidget(dirs)  # the folders card is half width like the rest
+        lay.addWidget(dirs)
 
         opts = Expander("Workflow", expanded=False)  # folded to a line saying what it is set to (see pagesummary)
         if mode != "zar":  # folders are packed as they are
@@ -1450,7 +1421,7 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
         opts.add(tv.delete)
         opts.set_summary(lambda: workflow_summary(tv.extract.isChecked() if mode != "zar" else None, tv.verify.isChecked(), tv.delete.isChecked(),
                                                   always_verified=mode in ("pkg", "pkg5", "ps3")))
-        main_lay.addWidget(opts)
+        workflow = opts
 
         def form(card: Card, label: str, widget: QWidget, note: str = "", label_w: int = LABEL_W) -> None:
             v = QVBoxLayout()  # label over the control, note under it: a half-width column has no room for them in a row
@@ -1504,9 +1475,14 @@ class DistillWindow(DropMixin, RunMixin, OrganizeMixin, PatchViewMixin, Download
             group.addButton(self.ps5_anyps5)
             group.addButton(self.ps5_kyty)
             side_lay.addWidget(card)
-        main_lay.addStretch(1)
-        side_lay.addStretch(1)
-        lay.addWidget(TwoColumn(main, side, wide_at=760, equal=True))
+        side.setVisible(side_lay.count() > 0)  # (no empty gap for a tool with no settings of its own)
+        lay.addWidget(side)
+        lay.addWidget(workflow)
+        perf_slot = QVBoxLayout()  # the Performance card moves in here (see _place_perf)
+        perf_slot.setContentsMargins(0, 0, 0, 0)
+        perf_slot.addStretch(0)
+        self.perf_slots[mode] = perf_slot
+        lay.addLayout(perf_slot)
         lay.addStretch(1)  # spare height goes below the cards, never into them
         page.setProperty("compact", True)  # SizedStack pins the page's height to its cards
         return page

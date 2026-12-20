@@ -3014,6 +3014,11 @@ def invalidate_art_index() -> None:
         _ART_INDEX["mtime"] = None
 
 
+def art_index_snapshot() -> dict[str, Path]:
+    """{poster id: file} as the poster folder was last read (see _art_index)."""
+    return _art_index()
+
+
 def cached_cover(rc: Recomp) -> Path | None:
     hit = _art_index().get(rc.id)
     if hit is not None and not hit.exists():  # (gone since the folder was read)

@@ -110,15 +110,20 @@ class Shimmer(QWidget):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        self._paint_panel(p, QRectF(self.rect()), self.radius)
+
+    def _paint_panel(self, p: QPainter, rect: QRectF, radius: float) -> None:
+        r = rect.adjusted(0.5, 0.5, -0.5, -0.5)
         path = QPainterPath()
-        path.addRoundedRect(r, self.radius, self.radius)
+        path.addRoundedRect(r, radius, radius)
         p.fillPath(path, T.input)
         p.setPen(QPen(T.card_border, 1))
         p.drawPath(path)
         if self._joined:
+            p.save()
             p.setClipPath(path)
             paint_band(p, r, self.delay)
+            p.restore()
 
 
 def fade_in(widget: QWidget, duration: int = 260) -> None:

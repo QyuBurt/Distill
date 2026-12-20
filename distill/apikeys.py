@@ -27,7 +27,7 @@ from .layout import CONFIG_DIR
 FILE = CONFIG_DIR / "distill_keys.json"
 LEGACY_KEYS_FILE = CONFIG_DIR / "distill_apikeys.json"  # before the one file: the four keys below
 LEGACY_LOGINS_FILE = CONFIG_DIR / "distill_logins.json"  # before the one file: the Accounts page's sign-ins
-NAMES = ("sgdb", "github", "ra_user", "ra", "romm_url", "romm", "igdb_id", "igdb_secret")  # what can be saved as a key: SteamGridDB (posters, icons), GitHub (rate limit for updates and downloads), RetroAchievements (user name, Web API key), IGDB (a Twitch client ID and secret, for covers and descriptions), RomM's old address and token (no longer set in Settings: sources.bind moves them into a Games source once, then clears them)
+NAMES = ("sgdb", "github", "ra_user", "ra", "romm_url", "romm", "igdb_id", "igdb_secret", "emumovies_user", "emumovies_pass")  # what can be saved as a key: SteamGridDB (posters, icons), GitHub (rate limit for updates and downloads), RetroAchievements (user name, Web API key), IGDB (a Twitch client ID and secret, for covers and descriptions), RomM's old address and token (no longer set in Settings: sources.bind moves them into a Games source once, then clears them)
 
 _lock = threading.RLock()
 _cache: dict | None = None  # {"keys": {name: value}, "logins": {...}} as last read or written
