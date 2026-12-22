@@ -146,10 +146,30 @@ class ArtProgress:
             return Snapshot(True, self._total, self._done, self._covers, self._matched, active, max(0, left - len(active)), eta)
 
 
-# ---- the Fetch pictures wizard's job ------------------------------------------------------------------------------------
+# ---- the Fetch media wizard's job ------------------------------------------------------------------------------------
 # One unit of work here is a picture (or the details, or the video) for a game, not a whole game: a wizard run says "340 / 5,120" about
 # what the player ticked, so the bar moves smoothly even when each game wants five things.
 KIND_WORDS = {"details": "details", "cover": "cover", "back": "background", "disc": "disc", "cart": "cartridge", "shots": "screenshots", "video": "video", "manual": "manual"}
+
+
+@dataclass
+class BucketSnapshot:
+    """One kind of thing for one platform: how far it is, and what is being fetched for it right now."""
+    total: int = 0
+    done: int = 0
+    found: int = 0
+    missed: int = 0
+    errors: int = 0
+    active: tuple[str, ...] = ()  # the games being fetched for it right now
+    note: str = ""  # a transfer in words ("Downloading: 120 of 275 MB") for a set or file that is coming down
+
+
+class _Bucket:
+    __slots__ = ("total", "done", "found", "missed", "errors", "active", "note")
+
+    def __init__(self, total: int = 0):
+        self.total, self.done, self.found, self.missed, self.errors, self.note = total, 0, 0, 0, 0, ""
+        self.active: dict[int, str] = {}
 
 
 @dataclass
@@ -166,6 +186,7 @@ class JobSnapshot:
     paused: bool = False
     stopping: bool = False
     eta: float | None = None
+    rows: dict = field(default_factory=dict)  # platform -> {kind -> BucketSnapshot}: the drop-down of what is going on where
 
     @property
     def fraction(self) -> float:
@@ -187,8 +208,10 @@ class JobProgress:
         self._running = False
         self._reset(0, 0)
 
-    def _reset(self, total: int, games: int) -> None:
+    def _reset(self, total: int, games: int, plan: dict | None = None) -> None:
         self._total, self._games = total, games
+        self._buckets: dict[tuple[str, str], _Bucket] = {k: _Bucket(n) for k, n in (plan or {}).items()}
+        self._token_at: dict[int, tuple[str, str]] = {}
         self._done = self._missed = self._errors = 0
         self._found: dict[str, int] = {}
         self._active: dict[int, tuple[str, str]] = {}
@@ -199,9 +222,10 @@ class JobProgress:
         self._paused_at: float | None = None
         self._paused_for = 0.0
 
-    def start(self, total: int, games: int) -> None:
+    def start(self, total: int, games: int, plan: dict | None = None) -> None:
+        """`plan`: {(platform, kind): items} for the run, so every platform and kind is listed from the start (with what is yet to do)."""
         with self._lock:
-            self._reset(total, games)
+            self._reset(total, games, plan)
             self._running = True
 
     def end(self) -> None:
@@ -215,16 +239,32 @@ class JobProgress:
         with self._lock:
             return self._running
 
-    def begin(self, name: str, kind: str) -> int:
+    def _bucket(self, system: str, kind: str) -> _Bucket:
+        key = (system, kind)
+        if key not in self._buckets:
+            self._buckets[key] = _Bucket()
+        return self._buckets[key]
+
+    def begin(self, name: str, kind: str, system: str = "") -> int:
         with self._lock:
             self._next += 1
             self._active[self._next] = (name, kind)
+            self._token_at[self._next] = (system, kind)
+            self._bucket(system, kind).active[self._next] = name
             return self._next
 
     def finish(self, token: int, kind: str, outcome: str) -> None:
         """`outcome`: 'found', 'missed' (nothing online) or 'error'."""
         with self._lock:
             self._active.pop(token, None)
+            at = self._token_at.pop(token, None)
+            if at is not None:
+                b = self._bucket(*at)
+                b.active.pop(token, None)
+                b.done += 1
+                b.found += outcome == "found"
+                b.errors += outcome == "error"
+                b.missed += outcome not in ("found", "error")
             self._done += 1
             if outcome == "found":
                 self._found[kind] = self._found.get(kind, 0) + 1
@@ -236,6 +276,11 @@ class JobProgress:
     def set_phase(self, text: str) -> None:
         with self._lock:
             self._phase = text
+
+    def set_note(self, system: str, kind: str, text: str) -> None:
+        """A line for one platform's kind while a big file is coming down ('' when it is over)."""
+        with self._lock:
+            self._bucket(system, kind).note = text
 
     def set_paused(self, paused: bool) -> None:
         with self._lock:
@@ -258,13 +303,16 @@ class JobProgress:
             eta = None
             if self._running and self._done >= MIN_DONE_FOR_ETA and elapsed >= MIN_SECONDS_FOR_ETA and self._total > self._done:
                 eta = elapsed / self._done * (self._total - self._done)
+            rows: dict[str, dict[str, BucketSnapshot]] = {}
+            for (system, kind), b in self._buckets.items():
+                rows.setdefault(system, {})[kind] = BucketSnapshot(b.total, b.done, b.found, b.missed, b.errors, tuple(b.active.values())[:3], b.note)
             return JobSnapshot(self._running, self._total, self._done, self._games, dict(self._found), self._missed, self._errors,
-                               tuple(self._active.values()), self._phase, self._paused, self._stopping, eta)
+                               tuple(self._active.values()), self._phase, self._paused, self._stopping, eta, rows)
 
 
 def job_line(snap: JobSnapshot, note: str = "") -> str:
-    """\"Fetching pictures  |  340 / 5,120  |  Sonic (cover), Zelda (video) +2  |  ~12m left\" for the bar."""
-    bits = ["Fetching pictures", f"{snap.done:,} / {snap.total:,}"]
+    """\"Fetching media  |  340 / 5,120  |  Sonic (cover), Zelda (video) +2  |  ~12m left\" for the bar."""
+    bits = ["Fetching media", f"{snap.done:,} / {snap.total:,}"]
     if snap.paused:
         bits.append("Paused")
     elif snap.stopping:

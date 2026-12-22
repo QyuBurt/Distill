@@ -645,8 +645,7 @@ class MediaTab(QWidget):
     def find_manual(self) -> None:
         """Look for the game's manual online; the one chosen is saved with the rest when Save is pressed."""
         name, platform, system = self.lookup()
-        had = mm.cached_manual(self.key) is not None or (self.plan.manual is not None and self.plan.manual[0] == "set")
-        dlg = ManualPickerDialog(self, name, system, platform, emumovies_first=not had)  # (EmuMovies first; another one wanted goes to the Archive)
+        dlg = ManualPickerDialog(self, name, system, platform)
         if dlg.exec() == ManualPickerDialog.DialogCode.Accepted and dlg.path is not None:
             self.plan.manual = ("set", str(dlg.path))
             self._refresh_manual()
@@ -776,7 +775,7 @@ class MediaTab(QWidget):
             todo.append((kind, f"the {'disc' if kind == 'disc' else 'cartridge'} picture", lambda say: mm.fetch_media_art(key, kind, name, platform, retry=True)))
         if self._wanted_shots():
             def shots(say) -> None:
-                mm.fetch_screenshots(key, name, platform, retry=True, on_update=lambda paths: say(f"Screenshots: {min(len(paths), 8)} of 8"))
+                mm.fetch_screenshots(key, name, platform, retry=True, on_update=lambda paths: say(f"Screenshots: {len(paths)}"))
             todo.append(("shots", "the screenshots", shots))
         if not todo:
             self.say("Nothing is missing. (Pictures you turned off are left alone.)")

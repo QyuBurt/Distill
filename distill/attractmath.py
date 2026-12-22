@@ -64,13 +64,18 @@ def moved_past_jitter(anchor: tuple[float, float], pos: tuple[float, float], age
 OPEN, PLAY, EXIT, NEXT, PREV = "open", "play", "exit", "next", "prev"
 
 
+MUTE = "mute"
+
+
 def action_for_key(name: str) -> str:
-    """What a key does: Enter opens the shown game's page, P plays it, every other key leaves."""
+    """What a key does: Enter opens the shown game's page, P plays it, M mutes or unmutes the trailers, every other key leaves."""
     n = name.casefold()
     if n in ("return", "enter"):
         return OPEN
     if n == "p":
         return PLAY
+    if n == "m":
+        return MUTE
     return EXIT
 
 
@@ -270,7 +275,8 @@ def build_loop(cands: list[Cand], now: float, today: date, rng: random.Random, *
         by_system.setdefault(c.system, []).append(c)
     names = list(by_system)
     order: list[str] = []
-    weights = {n: sum(score(c, now, rng) for c in by_system[n]) for n in names}
+    # Every platform starts level, however many games it has. Downloaded art and videos raise its chance, up to ten times.
+    weights = {n: 1.0 + 9.0 * sum(c.has_backdrop or c.has_video for c in by_system[n]) / len(by_system[n]) for n in names}
     left = list(names)
     while left and len(order) < platforms:
         pool_names = [n for n in left if n != last_system] or left
@@ -322,24 +328,6 @@ def keep_indices(i: int, n: int) -> set[int]:
 def ease_out_cubic(t: float) -> float:
     t = min(max(t, 0.0), 1.0)
     return 1.0 - (1.0 - t) ** 3
-
-
-# ---- a description longer than its box ---------------------------------------------------------------------------------------
-DESC_MAX_CHARS = 700  # a description is cut (at a sentence end) here, so that what scrolls can be read in the time a scene has
-DESC_HOLD_S = 2.5  # the first lines stand still this long before the text starts to move
-DESC_TAIL_S = 1.5  # and the last lines rest this long before the scene ends
-
-
-def scroll_offset(text_h: float, box_h: float, seconds: float, t: float, line_h: float) -> float:
-    """How far (pixels) a description of height `text_h` in a box of height `box_h` has scrolled `t` seconds after its words came in, in a scene
-    of `seconds` (counted from the same moment). 0 while it fits and during the first hold; then a slow, steady pace that brings the last line
-    into view before the scene ends, never quicker than a line a second or so and never slower than a third of a line a second."""
-    over = text_h - box_h
-    if over <= 0 or t <= DESC_HOLD_S:
-        return 0.0
-    run = max(2.0, seconds - DESC_HOLD_S - DESC_TAIL_S)
-    speed = min(max(over / run, 0.35 * line_h), 1.1 * line_h)
-    return min(over, (t - DESC_HOLD_S) * speed)
 
 
 def reveal(t: float, index: int, reduce: bool = False) -> float:
@@ -454,42 +442,25 @@ def _stack(rows: list[tuple[str, float]], gap: float, centre: float) -> dict[str
 
 
 def layout(w: float, h: float, kind: str = "game", has_cover: bool = True, n_shots: int = 0) -> dict:
-    """Where everything goes on a w x h screen. Sizes follow the screen's height, so a 4K screen is the same picture with more pixels.
-    Keys: cover, eyebrow, title, chips, text (overview or blurb), shots (a list), logo, stats (a list), x, width, and the font sizes in
-    pixels: title_px, eyebrow_px, body_px, chip_px, stat_px."""
-    m = 0.06 * w
-    eyebrow_px, body_px, chip_px = max(11.0, 0.016 * h), max(13.0, 0.023 * h), max(11.0, 0.017 * h)
-    gap = 0.02 * h
-    out: dict = {"eyebrow_px": eyebrow_px, "body_px": body_px, "chip_px": chip_px, "shots": [], "stats": [], "cover": None, "logo": None}
+    """Big Box "Colorful" arrangement. Games: words and a stats card on the left, media panel on the right, cover over the seam.
+    Platforms: hardware on the left, words on the right. Sizes follow the screen's height."""
+    out = {"eyebrow_px": max(11.0, .02 * h), "body_px": max(13.0, .021 * h), "chip_px": max(11.0, .017 * h),
+           "title_px": max(28.0, .058 * h), "stat_px": max(20.0, .038 * h), "shots": [], "stats": [], "cover": None, "logo": None, "panel": None}
     if kind == "platform":
-        x, width = m, min(0.62 * w, w - 2 * m)
-        title_px, stat_px = max(34.0, 0.09 * h), max(20.0, 0.05 * h)
-        logo_h = 0.09 * h
-        rows = [("logo", logo_h), ("eyebrow", eyebrow_px * 1.6), ("title", title_px * 1.2), ("text", body_px * 1.55 * 2), ("stats", stat_px * 1.2 + chip_px * 1.6)]
-        pos = _stack(rows, gap, h / 2)
-        out.update(x=x, width=width, title_px=title_px, stat_px=stat_px, logo=(x, pos["logo"][0], logo_h * 2.4, logo_h))
-        sw = min(0.16 * w, width / 3)
-        out["stats"] = [(x + i * sw, pos["stats"][0], sw, pos["stats"][1]) for i in range(3)]
+        x, width = .05 * w, .36 * w
+        out.update(cover=(.46 * w, .1 * h, .5 * w, .8 * h), logo=None)
+        ys = {"eyebrow": (.24, .035), "title": (.28, .15), "text": (.23, .44)}
+        out["stats"] = [(x + (i % 2) * width / 2, (.70 + .10 * (i // 2)) * h, width / 2, .09 * h) for i in range(4)]
     else:
-        title_px, stat_px = max(28.0, 0.07 * h), max(20.0, 0.05 * h)
+        x, width = .05 * w, .27 * w
+        out["panel"] = (.37 * w, .023 * h, .617 * w, .90 * h)
         if has_cover:
-            cw = min(0.22 * w, 0.62 * h * 0.75)
-            ch = cw * 4 / 3
-            out["cover"] = (m, (h - ch) / 2, cw, ch)
-            x = m + cw + 0.05 * w
-            width = max(w - x - m, 0.2 * w)
-        else:
-            x, width = m, min(w - 2 * m, 0.62 * w)
-        shot_w = min((width - 2 * gap) / 3, 0.16 * w) if n_shots else 0.0
-        shot_h = shot_w / 1.6
-        rows = [("eyebrow", eyebrow_px * 1.6), ("title", title_px * 1.2), ("chips", chip_px * 2.0), ("text", body_px * 1.55 * 4)]
-        if n_shots:
-            rows.append(("shots", shot_h))
-        pos = _stack(rows, gap, h / 2)
-        out.update(x=x, width=width, title_px=title_px, stat_px=stat_px)
-        if n_shots:
-            out["shots"] = [(x + i * (shot_w + gap), pos["shots"][0], shot_w, shot_h) for i in range(min(n_shots, 3))]
-    for name in ("eyebrow", "title", "chips", "text"):
-        if name in pos:
-            out[name] = (out["x"], pos[name][0], out["width"], pos[name][1])
+            cw = min(.197 * w, .36 * h)
+            out["cover"] = (.37 * w - cw * .13, .26 * h, cw, .48 * h)
+        ys = {"eyebrow": (.21, .03), "title": (.25, .15), "text": (.42, .25)}
+        out["card"] = (x, .71 * h, width, .19 * h)
+    lw = min(width, .32 * h)
+    out.update(x=x, width=width, logo=(x + (width - lw) / 2, .12 * h, lw, .08 * h))  # centred over the words, the same on both kinds
+    for name, (top, tall) in ys.items():
+        out[name] = (x, top * h, width, tall * h)
     return out

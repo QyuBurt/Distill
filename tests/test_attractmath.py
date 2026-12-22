@@ -407,31 +407,3 @@ class Layout(unittest.TestCase):
         lay = am.layout(1920, 1080, "platform")
         self.assertEqual(len(lay["stats"]), 3)
         self.assertIsNotNone(lay["logo"])
-
-
-class DescriptionScroll(unittest.TestCase):
-    LINE = 30.0
-
-    def test_a_description_that_fits_never_moves(self):
-        for t in (0, 5, 12):
-            self.assertEqual(am.scroll_offset(100, 120, am.SCENE_S, t, self.LINE), 0.0)
-
-    def test_it_holds_first_so_the_opening_lines_can_be_read(self):
-        self.assertEqual(am.scroll_offset(400, 120, am.SCENE_S, am.DESC_HOLD_S, self.LINE), 0.0)
-        self.assertGreater(am.scroll_offset(400, 120, am.SCENE_S, am.DESC_HOLD_S + 1.0, self.LINE), 0.0)
-
-    def test_it_only_ever_moves_forward_and_stops_on_the_last_line(self):
-        over = 400 - 120
-        offs = [am.scroll_offset(400, 120, am.SCENE_S, t / 4, self.LINE) for t in range(0, 4 * 13)]
-        self.assertEqual(offs, sorted(offs))
-        self.assertLessEqual(max(offs), over)
-
-    def test_it_is_slow_never_faster_than_about_a_line_a_second(self):
-        a = am.scroll_offset(2000, 120, am.SCENE_S, am.DESC_HOLD_S + 1.0, self.LINE)
-        self.assertLessEqual(a, 1.1 * self.LINE + 1e-6)
-
-    def test_a_modest_overflow_is_fully_shown_before_the_scene_ends(self):
-        over = 3 * self.LINE
-        end = am.scroll_offset(120 + over, 120, am.SCENE_S, am.SCENE_S - am.DESC_TAIL_S, self.LINE)
-        self.assertAlmostEqual(end, over, places=3)
-

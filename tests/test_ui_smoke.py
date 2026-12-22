@@ -36,6 +36,87 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
                 mock.patch("threading.Thread.start", lambda self: None):  # no network, no background workers
             return DistillWindow()
 
+    def test_nothing_flashes_up_as_a_window_of_its_own_while_the_app_is_built(self):
+        """A widget made visible BEFORE it is put in its parent is, for that moment, a window of its own: a small blank one with caption buttons that
+        flashes over the page. The settings rows did it ~110 times as the app booted, and the Fetch media cards once for each platform. Every show is
+        watched here (a plain widget, a label... with no parent being shown); nothing but real windows may be."""
+        import tempfile
+        import threading
+        import time
+        import traceback
+        from pathlib import Path
+        from unittest import mock
+
+        from PySide6 import QtWidgets as W
+        from PySide6.QtWidgets import QApplication
+
+        from distill import emumovies as em
+        from distill import fetchjob
+        from distill import gamemedia as mm
+        from distill import mediascrape as ms
+        from distill.ui import games_fetch_wizard as fw
+        from distill.ui.nav import PAGE_INFO
+
+        found: list[str] = []
+        originals = {}
+        real_windows = (W.QMainWindow, W.QDialog, W.QMenu, W.QSplashScreen)
+
+        def watch(name):
+            original = originals[name] = getattr(W.QWidget, name)
+
+            def wrapper(self, *args, **kwargs):
+                showing = name in ("show", "showNormal", "showMaximized") or (name == "setVisible" and args and args[0]) or (name == "setHidden" and args and not args[0])
+                if showing and self.parentWidget() is None and not isinstance(self, real_windows):
+                    where = [f"{f.filename.rsplit('distill', 1)[-1]}:{f.lineno}" for f in traceback.extract_stack(limit=6)[:-1] if "distill" in f.filename]
+                    found.append(f"{type(self).__name__} shown with no parent at {' <- '.join(reversed(where[-3:]))}")
+                return original(self, *args, **kwargs)
+
+            setattr(W.QWidget, name, wrapper)
+
+        def spin(seconds):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                QApplication.processEvents()
+                time.sleep(0.005)
+
+        for name in ("show", "setVisible", "setHidden", "showNormal", "showMaximized"):
+            watch(name)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        try:
+            win = self.make_window()  # (the app being built)
+            self.addCleanup(win.close)
+            for key in PAGE_INFO:
+                win._show_page(key)
+                spin(0.05)
+            entries = [(f"k{s}{i}", f"G{i}", s, f"g{s}{i}") for s in ("Amiga", "SNES", "Dreamcast") for i in range(4)]
+            hooks = ms.CoverHooks(lambda gid, retry: True, lambda gid, retry: True)
+            with mock.patch.object(mm, "MEDIA_DIR", Path(tmp.name) / "media"), mock.patch.object(em, "credentials", lambda: ("u", "p")):
+                dlg = fw.FetchWizard(win, entries, entries[:2], hooks, "", None, lambda *a: None)  # (the Fetch media wizard, and each of its steps)
+                self.addCleanup(dlg.close)
+                dlg.show()
+                deadline = time.monotonic() + 15
+                while dlg._scan is None and time.monotonic() < deadline:
+                    spin(0.01)
+                dlg._go(fw.WHAT)
+                dlg._go(fw.REVIEW)
+                jobs = ms.build_jobs(entries, ["cover"], False, hooks)
+                job = fetchjob.FetchJob(jobs, "", False, hooks)
+                done = threading.Event()
+                job.on_done = lambda tally, stopped: done.set()
+                job.start()  # (and its progress page, a card for each platform, opened)
+                done.wait(10)
+                again = fw.FetchWizard(win, entries, None, hooks, "", job, lambda *a: job)
+                self.addCleanup(again.close)
+                for card in again.tree.cards.values():
+                    card.set_expanded(True)
+                again._poll()
+                spin(0.1)
+        finally:
+            for name, original in originals.items():
+                setattr(W.QWidget, name, original)
+        self.assertEqual(found, [])
+
     def test_window_builds_with_every_page(self):
         win = self.make_window()
         self.addCleanup(win.close)
@@ -3417,7 +3498,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         hooks = ms.CoverHooks(lambda gid, retry: False, lambda gid, retry: False)
         jobs = []
 
-        def start(chosen, sgdb_key, retry, quality, use_sets, keep_sets):
+        def start(chosen, sgdb_key, retry, quality, use_sets, keep_sets, replace=False):
             job = fetchjob.FetchJob(chosen, sgdb_key, retry, hooks, quality=quality, use_sets=use_sets, keep_sets=keep_sets)
             jobs.append(job)
             job.start()
@@ -3452,7 +3533,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             self.assertEqual([j.gid for j in dlg._jobs], ["g1", "g3"])
             dlg._next()
             self.assertEqual(dlg.pages.currentIndex(), fw.REVIEW)
-            self.assertEqual(dlg.table.rowCount(), 2)
+            self.assertEqual(len(dlg.review_cards), 2)
             self.assertIn("2 games", dlg.summary.text())
             self.assertTrue(dlg.start_btn.isVisibleTo(dlg) and not dlg.next_btn.isVisibleTo(dlg))  # (the last step starts: the others go on)
             with mock.patch.object(ms, "fetch_one", return_value=True):
@@ -3468,6 +3549,72 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             self.assertFalse(again.stop_btn.isVisibleTo(again))
             self.assertTrue(again.again_btn.isVisibleTo(again))
             self.assertTrue(again.cancel_btn.isVisibleTo(again))  # (a way to close it, as an icon)
+            # the drop-down: a card for each platform, opening to show each kind and how far it is
+            self.assertEqual(set(again.tree.cards), {"SNES", "Arcade"})
+            card = again.tree.cards["SNES"]
+            self.assertFalse(card.expanded)
+            self.assertIn("1 / 1", card.count.text())
+            card.set_expanded(True)
+            again._poll()
+            self.assertEqual(list(card.kinds), ["back"])
+            self.assertIn("1 / 1", card.kinds["back"].count.text())
+            self.assertIn("1 found", card.kinds["back"].detail.text())
+            self.assertTrue(card.expanded)  # (a card the player opened stays open as the numbers change)
+
+    def test_a_long_count_never_makes_a_platform_card_wider_than_its_column(self):
+        from distill.ui.games_fetch_wizard import ChoiceCard
+
+        card = ChoiceCard("gamepad", "Amiga", "2,081 games")
+        narrow = card.minimumSizeHint().width()
+        card.setDetail("2,745 games  -  2,745 to fetch for, and a good many more words than a column has room for " * 3)
+        self.assertEqual(card.minimumSizeHint().width(), narrow)  # (the line gives way at the edge: the grid cannot grow past the window once what is missing is counted)
+
+    def test_the_video_quality_is_a_three_stop_switch_inside_the_videos_card(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest import mock
+
+        from PySide6.QtWidgets import QApplication
+
+        from distill import emumovies as em
+        from distill import gamemedia as mm
+        from distill import mediascrape as ms
+        from distill.ui import games_fetch_wizard as fw
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        win = self.make_window()
+        self.addCleanup(win.close)
+        hooks = ms.CoverHooks(lambda gid, retry: False, lambda gid, retry: False)
+        with mock.patch.object(mm, "MEDIA_DIR", Path(tmp.name) / "media"), mock.patch.object(em, "credentials", lambda: ("u", "p")):
+            dlg = fw.FetchWizard(win, [("k1", "Metroid", "SNES", "g1")], None, hooks, "", None, lambda *a: None)
+            self.addCleanup(dlg.close)
+            deadline = time.monotonic() + 15
+            while dlg._scan is None and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+            dlg._go(fw.WHAT)
+            self.assertEqual([dlg.quality.itemText(i) if hasattr(dlg.quality, "itemText") else dlg.quality.texts()[i] for i in range(dlg.quality.count())], ["SQ", "HQ", "HD"])
+            self.assertTrue(dlg.quality.isVisibleTo(dlg))  # (in the card, while the card is on)
+            dlg.quality.setCurrentIndex(dlg.quality.findData("HD"))
+            self.assertEqual(dlg.quality.currentData(), "HD")
+            dlg.boxes[fw.ms.VIDEO].setChecked(False)
+            dlg._refresh()
+            self.assertFalse(dlg.quality.isVisibleTo(dlg))  # (and gone with the card turned off)
+
+    def test_the_games_toolbar_has_a_fetch_media_button_that_opens_the_wizard(self):
+        from unittest import mock
+
+        win = self.make_window()
+        self.addCleanup(win.close)
+        self.assertEqual(win.gm_fetch_btn.text(), "")  # (a symbol: its words are the tooltip)
+        self.assertIn("Fetch media", win.gm_fetch_btn.accessibleName())
+        strip = win.gm_fetch_btn.parentWidget()
+        self.assertIs(win.gm_scan_btn.parentWidget(), strip)  # (in the strip at the top right, with Libraries, Installed and Scan)
+        with mock.patch.object(type(win), "_gm_fetch_pictures") as opened:
+            win.gm_fetch_btn.click()
+        opened.assert_called_once_with()  # (not given the click's True/False as if it were a list of games)
 
     def test_the_bar_along_the_bottom_follows_a_fetch_pictures_run(self):
         import threading
@@ -3487,11 +3634,11 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.addCleanup(release.set)
         with mock.patch.object(ms.lbdump, "available", lambda: False):
             job.start()
-            self.assertEqual(win._fetch_target(), ("games", "Fetching pictures"))
+            self.assertEqual(win._fetch_target(), ("games", "Fetching media"))
             win._art_bar_tick()
             self.assertEqual(win._bar_view, FETCH)
-            title, detail, value = win._away_facts([(FETCH, "games", "Fetching pictures")])
-            self.assertTrue(detail.startswith("Fetching pictures  |  0 / 1"), detail)
+            title, detail, value = win._away_facts([(FETCH, "games", "Fetching media")])
+            self.assertTrue(detail.startswith("Fetching media  |  0 / 1"), detail)
             self.assertIn("Click to open the Fetch window", win._fetch_tip())
             release.set()
             for _ in range(500):

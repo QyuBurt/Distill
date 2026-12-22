@@ -743,7 +743,7 @@ def _wiki_cover(q: Query) -> list:
     return [("wikipedia", img)] if img else []
 
 
-def cover_urls(q: Query, state: State | None = None) -> Iterator[tuple[str, str]]:
+def cover_urls(q: Query, state: State | None = None, only: list[str] | None = None) -> Iterator[tuple[str, str]]:
     """(source, address) of box art to try, best first: libretro, GameTDB, IGDB, then Wikipedia's picture. Lazy: the next source is only asked
     when the caller has not been satisfied by the one before."""
     c = CONSOLES.get(q.system)
@@ -757,14 +757,15 @@ def cover_urls(q: Query, state: State | None = None) -> Iterator[tuple[str, str]
                 out.append(("libretro", url))
         return out
 
-    for source_id, fn in (("libretro", libretro),
-                          ("gametdb", lambda: [("gametdb", u) for u in gametdb_urls(q)]),
-                          ("igdb", lambda: _igdb_cover(q)),
-                          ("wikipedia", lambda: _wiki_cover(q))):
+    fns = {"libretro": libretro, "gametdb": lambda: [("gametdb", u) for u in gametdb_urls(q)],
+           "igdb": lambda: _igdb_cover(q), "wikipedia": lambda: _wiki_cover(q)}
+    from . import fetchprefs  # noqa: PLC0415
+    order = fetchprefs.order() or list(fns)
+    for source_id, fn in ((s, fns[s]) for s in (order if only is None else only) if s in fns):
         yield from _safely(state, source_id, fn)
 
 
-def shot_urls(q: Query, state: State | None = None, limit: int = 8) -> Iterator[tuple[str, str]]:
+def shot_urls(q: Query, state: State | None = None, limit: int = 8, only: list[str] | None = None) -> Iterator[tuple[str, str]]:
     """(source, address) of in-game pictures: libretro's snap, then IGDB's screenshots, then Steam's (when switched on)."""
     c = CONSOLES.get(q.system)
     n = 0
@@ -772,9 +773,10 @@ def shot_urls(q: Query, state: State | None = None, limit: int = 8) -> Iterator[
     def libretro() -> list:
         return [("libretro", u) for folder in (c.libretro if c else ()) for u in (libretro_find(folder, "Named_Snaps", q),) if u]
 
-    for source_id, fn in (("libretro", libretro),
-                          ("igdb", lambda: _igdb_shots(q)),
-                          ("steam", lambda: _steam_shots(q))):
+    fns = {"libretro": libretro, "igdb": lambda: _igdb_shots(q), "steam": lambda: _steam_shots(q)}
+    from . import fetchprefs  # noqa: PLC0415 - fetchprefs imports this module
+    order = fetchprefs.order() or list(fns)
+    for source_id, fn in ((s, fns[s]) for s in (order if only is None else only) if s in fns):
         for item in _safely(state, source_id, fn):
             yield item
             n += 1

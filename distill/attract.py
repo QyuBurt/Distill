@@ -33,6 +33,18 @@ def _load_info() -> dict[str, dict]:
     return _info
 
 
+def hardware_image(*names: str):
+    """The picture in media/Hardware (beside the app) named for this platform, or None."""
+    folder = constants.APP_DIR / "media" / "Hardware"
+    key = lambda s: "".join(c for c in s.casefold() if c.isalnum())
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        files = {key(p.stem): p for p in folder.iterdir() if p.suffix.lower() in (".png", ".jpg", ".webp")}
+    except OSError:
+        return None
+    return next((files[key(n)] for n in names if n and key(n) in files), None)
+
+
 def platform_info(system: str) -> dict:
     """{'year', 'maker', 'blurb'} for a platform, or {} when we know nothing about it (its scene then shows only the numbers)."""
     return dict(_load_info().get(system.casefold(), {}))
@@ -100,6 +112,7 @@ class Facts:
     released: str = ""
     overview: str = ""
     rating: int = 0
+    public_rating: float = 0.0
     play_seconds: float = 0.0
     discs: int = 0
     on_server: bool = False  # a game on the player's RomM server that is not installed: P installs it
@@ -130,6 +143,12 @@ def facts_words(game, details=None, media_store=None) -> Facts:
         f.publisher = f.publisher or d.publishers.split(",")[0].strip()
         f.released = d.released
         f.overview = d.overview
+    if not f.overview or not f.rating:
+        from . import games as gm, lbdump
+        found = lbdump.best(game.name, gm.LB_PLATFORM_NAMES.get(game.system, game.system))
+        if found:
+            f.overview = f.overview or (lbdump.entry(found) or {}).get("overview", "")
+            f.public_rating = lbdump.rating(found)
     if media_store is not None:
         try:
             f.album = media_store.game_album(game.id)

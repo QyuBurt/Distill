@@ -1,4 +1,4 @@
-"""Fetching pictures for many games at once: the engine behind the Games page's "Fetch pictures" wizard.
+"""Fetching media for many games at once: the engine behind the Games page's "Fetch media" wizard.
 
 `build_jobs` works out, for the games asked about, what each still lacks (leaving alone what the player turned off, and what was looked for
 in the last week without luck unless `retry`); `scrape` then fetches it a few games at a time, reporting after every item which one is being
@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
+from . import mediareplace
 from . import emumovies
 from . import emusets
 from . import gamemedia as mm
@@ -76,6 +77,7 @@ class Tally:
     errors: int = 0
     games: int = 0  # games finished
     pictures: int = 0  # pictures tried, found or not
+    items: list = field(default_factory=list)  # (job, kind) for every picture found, for the results gallery
 
     def total_found(self) -> int:
         return sum(self.found.values())
@@ -136,8 +138,11 @@ class MediaIndex:
         return name in self.names and mm._missed(self.base / name)
 
 
-def lacks(key: str, system: str, kind: str, retry: bool, gid: str = "", covers: CoverHooks | None = None, index: MediaIndex | None = None) -> bool:
+def lacks(key: str, system: str, kind: str, retry: bool, gid: str = "", covers: CoverHooks | None = None, index: MediaIndex | None = None,
+          replace: bool = False) -> bool:
     """Does the game still lack this kind of picture (and is it worth looking)? With an `index` the media folder is not touched."""
+    if replace and kind in mediareplace.KINDS:
+        return mediareplace.allowed(key, system, kind, gid)
     if kind == DETAILS:
         return covers is not None and covers.details_needs is not None and bool(gid) and covers.details_needs(gid, retry)
     if kind == "cover":
@@ -171,7 +176,7 @@ def lacks(key: str, system: str, kind: str, retry: bool, gid: str = "", covers: 
 
 
 def build_jobs(entries: Iterable[tuple], kinds: Iterable[str], retry: bool = False, covers: CoverHooks | None = None,
-               index: MediaIndex | None = None, cancelled: Callable[[], bool] = lambda: False) -> list[Job]:
+               index: MediaIndex | None = None, cancelled: Callable[[], bool] = lambda: False, replace: bool = False) -> list[Job]:
     """`entries` are (picture key, name, platform[, game id]) for the games asked about; the game id is needed for covers and details. One job
     for each game that lacks something of `kinds` (versions of a game share their pictures, so they make one job). The media folder is read
     once (pass an `index` to share one read between calls). Stops early, with what it has, when `cancelled`."""
@@ -189,7 +194,7 @@ def build_jobs(entries: Iterable[tuple], kinds: Iterable[str], retry: bool = Fal
             continue
         seen.add(key)
         gid = rest[0] if rest else ""
-        wants = [k for k in wanted if lacks(key, system, k, retry, gid, covers, index)]
+        wants = [k for k in wanted if lacks(key, system, k, retry, gid, covers, index, replace)]
         if wants:
             jobs.append(Job(key, name, system, gm.LB_PLATFORM_NAMES.get(system, "" if system in ("", gm.UNKNOWN) else system), wants, gid))
     return jobs
@@ -234,7 +239,7 @@ def fetch_one(job: Job, kind: str, sgdb_key: str, retry: bool) -> bool:
 
 def scrape(jobs: list[Job], sgdb_key: str, retry: bool, on_progress: Callable[[Progress], None], cancelled: Callable[[], bool],
            workers: int | None = None, pause: float | None = None, covers: CoverHooks | None = None, tracker=None,
-           wait: Callable[[], None] | None = None, quality: str | None = None, use_sets: bool = False, keep_sets: bool = False) -> Tally:
+           wait: Callable[[], None] | None = None, quality: str | None = None, use_sets: bool = False, keep_sets: bool = False, replace: bool = False) -> Tally:
     """Fetch what the jobs ask for. Blocks until done or cancelled; `on_progress` is called (from worker threads) before each item and after
     each game. An item that can't be fetched is counted and the rest carry on. `tracker` (artprogress.JobProgress) is told of every item as it
     begins and ends, for a window that reads it by itself; `wait` is called before each item and returns when the run may go on (it is how
@@ -271,8 +276,8 @@ def scrape(jobs: list[Job], sgdb_key: str, retry: bool, on_progress: Callable[[P
         if tracker is not None and token is not None:
             tracker.finish(token, kind, "error" if ok is None else "found" if ok else "missed")
 
-    def begin(name: str, kind: str):
-        return tracker.begin(name, kind) if tracker is not None else None
+    def begin(name: str, kind: str, system: str = ""):
+        return tracker.begin(name, kind, system) if tracker is not None else None
 
     def work(job: Job) -> None:
         for kind in job.wants:
@@ -283,14 +288,20 @@ def scrape(jobs: list[Job], sgdb_key: str, retry: bool, on_progress: Callable[[P
             if cancelled():
                 return
             report(job.name, kind, job.label(kind))
-            token = begin(job.name, kind)
+            token = begin(job.name, kind, job.system)
             try:
                 if kind == DETAILS:
                     ok = bool(covers.details_fetch(job.gid, retry)) if covers is not None and covers.details_fetch is not None else None
-                elif kind == "cover":
-                    ok = covers.fetch(job.gid, retry) if covers is not None else None
                 else:
-                    ok = fetch_one(job, kind, sgdb_key, retry)
+                    def get() -> bool | None:
+                        if kind == "cover":
+                            return covers.fetch(job.gid, retry or replace) if covers is not None else None
+                        return fetch_one(job, kind, sgdb_key, retry or replace)
+
+                    ok = mediareplace.replacing(job.key, job.system, kind, job.gid, get) if replace else get()
+                    if ok:
+                        with lock:
+                            tally.items.append((job, kind))
             except Exception:  # a game that can't be fetched for must not stop the others
                 ok = None
             count(kind, ok)
@@ -313,7 +324,7 @@ def scrape(jobs: list[Job], sgdb_key: str, retry: bool, on_progress: Callable[[P
 
         def on_begin(item) -> None:
             kind = VIDEO if isinstance(item, vf.VideoItem) else MANUAL
-            tokens[(kind, item.key)] = begin(item.name, kind)
+            tokens[(kind, item.key)] = begin(item.name, kind, item.system)
             report(item.name, kind, LABELS[kind])
 
         def on_result(kind: str):
@@ -374,18 +385,21 @@ def scrape(jobs: list[Job], sgdb_key: str, retry: bool, on_progress: Callable[[P
             if kind in item.job.wants:
                 item.job.wants.remove(kind)  # (the pool has not started: nothing else is reading it)
             count(kind, True)
-            note(begin(item.name, kind), kind, True)
+            with lock:
+                tally.items.append((item.job, kind))
+            note(begin(item.name, kind, item.system), kind, True)
             report(item.name, kind, item.job.label(kind))
 
         try:
-            emusets.fetch_art_sets(items, keep_sets, cancelled, store, found, on_phase=(tracker.set_phase if tracker is not None else (lambda t: None)), wait=wait)
+            emusets.fetch_art_sets(items, keep_sets, cancelled, store, found, on_phase=(tracker.set_phase if tracker is not None else (lambda t: None)), wait=wait,
+                                   on_transfer=(tracker.set_note if tracker is not None else (lambda system, kind, text: None)))
         except Exception:  # noqa: BLE001 - the sets failing leaves the games to the usual look-up
             pass
         finally:
             if tracker is not None:
                 tracker.set_phase("")
 
-    if use_sets:
+    if use_sets and not replace:  # (a set never overwrites, so replacing goes game by game)
         art_sets_phase()
     lane = threading.Thread(target=video_lane, daemon=True) if any(VIDEO in j.wants or MANUAL in j.wants for j in jobs) else None
     if lane is not None:

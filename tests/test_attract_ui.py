@@ -1,7 +1,6 @@
 """Attract mode's window and its place in the main window, built off-screen. Skipped when PySide6 isn't installed."""
 from __future__ import annotations
 
-import math
 import os
 import sys
 import tempfile
@@ -238,28 +237,9 @@ class Window(unittest.TestCase):
         self.assertEqual(len(set(edges)), 1, edges)
         w.finish("exit")
 
-    def test_there_is_no_progress_bar_unless_settings_turns_it_on(self):
-        from distill.ui.attract import AttractOptions
-        with mock.patch("distill.ui.attract.wavybar.paint") as paint:
-            w = self.make()
-            w._display_hz = lambda: 60.0
-            w.begin()
-            self.run_for(w, 3.0)
-            w.grab()
-            w.finish("exit")
-            self.assertFalse(paint.called)
-            w = self.make(options=AttractOptions(show_progress=True))
-            w._display_hz = lambda: 60.0
-            w.begin()
-            self.run_for(w, 3.0)
-            w.grab()
-            w.finish("exit")
-            self.assertTrue(paint.called)
-
     def test_the_progress_bar_is_the_wavy_one_and_grows_along_the_scene(self):
         from PySide6.QtGui import QImage
-        from distill.ui.attract import AttractOptions
-        w = self.make(options=AttractOptions(show_progress=True))
+        w = self.make()
         w._display_hz = lambda: 60.0
         w.begin()
         self.run_for(w, 1.0)
@@ -275,70 +255,6 @@ class Window(unittest.TestCase):
         self.assertGreater(played_pixels(), early)  # the played part is longer
         w.finish("exit")
         self.assertIsInstance(w.grab().toImage(), QImage)
-
-    def _first_game(self, w):
-        w.begin()
-        self.run_for(w, am.SCENE_S + 4.5)
-        return w._cur
-
-    def test_a_long_description_scrolls_slowly_and_fades_where_more_lies_beyond(self):
-        w = self.make()
-        w._display_hz = lambda: 60.0
-        v = self._first_game(w)
-        body, tall, th = w._desc(v)
-        self.assertTrue(body)
-        self.assertIsNotNone(tall)  # (the fake game's description is taller than its four lines)
-        _x, _y, _bw, bh = v.lay["text"]
-        self.assertGreater(th, bh)
-        v.started = 100.0
-        early = w._desc_frame(v, v.started + v.text_delay + 0.5)
-        self.assertIsNotNone(early)
-        self.assertEqual(v.desc_at, 0)  # held still at first
-        self.assertEqual((early[0].width(), early[0].height()), (tall.width(), math.ceil(bh * tall.devicePixelRatio())))
-        self.assertEqual(early[1].y(), v.lay["text"][1])
-        w._desc_frame(v, v.started + v.text_delay + 8.0)
-        self.assertGreater(v.desc_at, 0)  # moved on
-        w._desc_frame(v, v.started + v.text_delay + 40.0)
-        end_at = v.desc_at
-        w._desc_frame(v, v.started + v.text_delay + 80.0)
-        self.assertEqual(v.desc_at, end_at)  # and stops on the last line
-        self.assertLessEqual(end_at, tall.height())
-        w.finish("exit")
-
-    def test_the_description_is_painted_while_it_scrolls(self):
-        w = self.make()
-        w._display_hz = lambda: 60.0
-        w.begin()
-        self.run_for(w, am.SCENE_S + 3.0)
-        a = w.grab().toImage()
-        self.run_for(w, 6.0)
-        self.assertGreater(w._cur.desc_at, 0)
-        b = w.grab().toImage()
-        x, y, bw, bh = w._cur.lay["text"]
-        box = (int(x), int(y), int(bw), int(bh))
-        diff = sum(1 for yy in range(box[1], box[1] + box[3], 2) for xx in range(box[0], box[0] + box[2], 2) if a.pixel(xx, yy) != b.pixel(xx, yy))
-        self.assertGreater(diff, 0)
-        w.finish("exit")
-
-    def test_a_short_description_stands_still_and_reduce_motion_never_scrolls(self):
-        from distill.ui.attract import AttractOptions
-
-        class Short(FakeProvider):
-            def facts(self, gid):
-                f = super().facts(gid)
-                f.overview = "A short one."
-                return f
-
-        w = self.make(Short(art=self.art))
-        v = self._first_game(w)
-        self.assertIsNone(w._desc(v)[1])
-        self.assertIsNone(w._desc_frame(v, 500.0))
-        w.finish("exit")
-        w = self.make(options=AttractOptions(reduce_motion=True))
-        v = self._first_game(w)
-        self.assertTrue(w._desc(v)[0])
-        self.assertIsNone(w._desc(v)[1])
-        w.finish("exit")
 
     def test_the_hud_text_is_drawn_at_fractions_of_a_pixel(self):
         """The clock wanders by fractions of a pixel, so it must be drawn from an image at the exact position, not as text (Qt would snap
@@ -402,8 +318,6 @@ class MainWindow(IsolatedSoundtrackFiles):
         self.assertEqual(cfg["minutes"], 5)
         self.assertTrue(cfg["clock"] and cfg["today"] and cfg["recent"] and cfg["video"])
         self.assertFalse(cfg["resonance"] or cfg["awake"] or cfg["favourites"])
-        self.assertFalse(cfg["progress"])  # the bar along the bottom is off until Settings turns it on
-        self.assertFalse(win._attract_options(cfg).show_progress)
         self.assertEqual(cfg["hidden"], "")
 
     def test_never_starts_by_itself_when_off_or_blocked(self):

@@ -1831,10 +1831,50 @@ def fetch_cover(game: Game, sgdb_key: str = "", retry: bool = False) -> Path | N
             return have if src != rc.REMOVED_SRC else None
         if (got := _server_cover(game)) is not None:
             return got
+    from . import fetchprefs  # noqa: PLC0415
+    if order := fetchprefs.order():
+        return _ordered_cover(game, order, sgdb_key, retry)
     found = rc.fetch_cover(target, sgdb_key="", retry=retry)  # type: ignore[arg-type]
     if found is None and sgdb_key:
         found = rc.fetch_cover(target, sgdb_key=sgdb_key, retry=True)  # type: ignore[arg-type]
     return found if found is not None else _fallback_cover(game, retry)
+
+
+def _ordered_cover(game: Game, order: list[str], sgdb_key: str, retry: bool) -> Path | None:
+    """A cover from the player's sources in the player's order. One already cached, chosen or removed is left alone."""
+    target = shim(game)
+    if rc.cover_source(target) == rc.REMOVED_SRC:  # type: ignore[arg-type]
+        return None
+    if (have := rc.cached_cover(target)) is not None:  # type: ignore[arg-type]
+        return have
+    miss = rc.art_dir() / f"{game.id}.fbmiss"
+    with contextlib.suppress(OSError):
+        if not retry and time.time() - miss.stat().st_mtime < rc.ART_RETRY and miss.read_text(encoding="utf-8").strip() == game.name:
+            return None
+    state = artsources.State()
+    for provider in order:
+        try:
+            if provider == "launchbox":
+                urls = rc.launchbox_covers(target)  # type: ignore[arg-type]
+            elif provider == "steamgriddb":
+                urls = rc.sgdb_posters(target, sgdb_key) if sgdb_key else []  # type: ignore[arg-type]
+            else:
+                urls = [u for _s, u in artsources.cover_urls(art_query(game), state, [provider])]
+        except rc.SgdbBusy:
+            raise
+        except Exception:  # noqa: BLE001 - one source failing leaves the next
+            state.busy = True
+            continue
+        for url in filter(None, urls):
+            if data := rc._image(url):
+                try:  # ("steamgriddb-miss" = settled: a SteamGridDB key must not swap it for one the player ranked lower)
+                    return rc.set_cover(game.id, data, "steamgriddb" if provider == "steamgriddb" else "steamgriddb-miss")
+                except rc.RecompError:
+                    continue
+    if not state.busy:
+        with contextlib.suppress(OSError):
+            miss.write_text(game.name, encoding="utf-8")
+    return None
 
 
 LB_TO_SYSTEM = {lb: name for name, lb in LB_PLATFORM_NAMES.items()}  # the other way: a LaunchBox platform name -> Distill's console name
@@ -2025,47 +2065,6 @@ def _fallback_details(game: Game) -> Details | None:
         return None
     got = Details(facts.summary, facts.developer, facts.publisher, facts.genres, facts.year)
     return None if got.empty() else got
-
-
-def saved_details(game_id: str, store: rc.Store | None) -> Details | None:
-    """What was saved about the game by an earlier look-up (the Games page, the Fetch pictures wizard), however old: for places that only show
-    what is already known and never go to a site (the idle show). None when nothing was saved or what was saved is empty."""
-    if store is None:
-        return None
-    try:
-        hit = store.cache_stale(f"lbg1:{game_id}")
-    except Exception:  # an unreadable cache is just no details
-        return None
-    if not isinstance(hit, dict):
-        return None
-    got = Details(**{k: str(hit.get(k, "")) for k in Details.__slots__})
-    return None if got.empty() else got
-
-
-def local_details(game: Game) -> Details | None:
-    """What the local LaunchBox database says about the game (its linked entry, else the best match by name), read at once with no site involved.
-    None when the database isn't there or doesn't know the game."""
-    if not lbdump.available():
-        return None
-    try:
-        lb_id = game.lb_id or lbdump.best(game.name, LB_PLATFORM_NAMES.get(game.system, "" if game.system == UNKNOWN else game.system))
-        e = lbdump.entry(lb_id) if lb_id else None
-    except Exception:  # an unreadable database is just no details
-        return None
-    if e is None:
-        return None
-    got = Details(e["overview"], e["developer"], e["publisher"], e["genres"], e["released"] or e["year"])
-    return None if got.empty() else got
-
-
-def details_missing(game: Game, store: rc.Store | None, retry: bool = False) -> bool:
-    """Does the game still need its description and facts looked up? Not when they are saved or the local database has them at once; not when
-    the lookup was made this week and found nothing (unless `retry`)."""
-    if saved_details(game.id, store) is not None or local_details(game) is not None:
-        return False
-    if retry or store is None:
-        return True
-    return store.cache_get(f"lbg1:{game.id}", rc.OVERVIEW_TTL) is None
 
 
 def launchbox_details(game: Game, store: rc.Store | None = None, force: bool = False) -> Details:

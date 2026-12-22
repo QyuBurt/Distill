@@ -7,6 +7,7 @@ Everything here is optional: with no index (never downloaded, or switched off) t
 as before. No Qt. The download and the zip are swappable for a local file, so it is all tested without a network.
 """
 from __future__ import annotations
+import json
 
 import contextlib
 import os
@@ -43,6 +44,7 @@ def _norm(text: str) -> str:
 
 # ---- building the index ----------------------------------------------------------------------------------------------------
 _SQL = """
+CREATE TABLE ratings (id TEXT PRIMARY KEY, stars REAL);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE games (id TEXT PRIMARY KEY, name TEXT, norm TEXT, platform TEXT, year TEXT, developer TEXT, publisher TEXT, genres TEXT,
                     overview TEXT, released TEXT);
@@ -71,6 +73,7 @@ def build(xml, dest: Path, progress: Callable[[int], None] | None = None) -> int
         part.unlink()
     db = sqlite3.connect(str(part))
     games = 0
+    notes: dict[str, dict] = {}
     try:
         db.executescript(_SQL)
         root = None
@@ -89,6 +92,8 @@ def build(xml, dest: Path, progress: Callable[[int], None] | None = None) -> int
                                (gid, name, _norm(name), _text(el, "Platform"), year, _text(el, "Developer"), _text(el, "Publisher"),
                                 ", ".join(g.strip() for g in _text(el, "Genres").split(";") if g.strip()), _text(el, "Overview"), released[:10]))
                     games += 1
+                    with contextlib.suppress(ValueError):
+                        db.execute("INSERT OR REPLACE INTO ratings VALUES (?,?)", (gid, float(_text(el, "CommunityRating"))))
                     if progress and games % 5000 == 0:
                         progress(games)
             elif tag == "GameAlternateName":
@@ -99,6 +104,8 @@ def build(xml, dest: Path, progress: Callable[[int], None] | None = None) -> int
                 gid, file = _text(el, "DatabaseID"), _text(el, "FileName")
                 if gid and file:
                     db.execute("INSERT INTO images VALUES (?,?,?,?)", (gid, file, _text(el, "Type"), _text(el, "Region")))
+            elif tag == "Platform" and el.find("Name") is not None:  # (a Game also has a <Platform>, which is only text)
+                notes[_text(el, "Name").casefold()] = {"notes": _text(el, "Notes"), "released": _text(el, "ReleaseDate")[:10]}
             else:
                 continue
             el.clear()  # (the XML is large: nothing is kept once it is in the index)
@@ -118,7 +125,16 @@ def build(xml, dest: Path, progress: Callable[[int], None] | None = None) -> int
     db.close()
     close()  # the old index is let go of before it is replaced (Windows will not replace a file that is open)
     os.replace(part, dest)
+    dest.with_name("lb_platforms.json").write_text(json.dumps(notes), encoding="utf-8")
     return games
+
+
+def platform_notes(name: str) -> dict:
+    """LaunchBox's {notes, released} for a platform ({} until the database has been downloaded or imported again)."""
+    try:
+        return json.loads(DB_FILE.with_name("lb_platforms.json").read_text(encoding="utf-8")).get(name.casefold()) or {}
+    except (OSError, ValueError):
+        return {}
 
 
 def download(dest: Path | None = None, opener: Callable | None = None, progress: Callable[[int, int], None] | None = None) -> Path:
@@ -267,6 +283,16 @@ def search(title: str, platform: str = "", limit: int = 12) -> tuple[list[str], 
             ids.append(r["id"])
             slugs[r["id"]] = re.sub(r"\s+", "-", r["name"].strip())
     return ids[:limit], {i: slugs[i] for i in ids[:limit]}
+
+
+def rating(lb_id: str) -> float:
+    """The community's rating out of 5 (0 when unknown, or the index predates ratings)."""
+    db = _db()
+    try:
+        row = db.execute("SELECT stars FROM ratings WHERE id = ?", (lb_id,)).fetchone() if db else None
+    except sqlite3.Error:
+        return 0.0
+    return float(row[0]) if row else 0.0
 
 
 def _row(lb_id: str) -> sqlite3.Row | None:

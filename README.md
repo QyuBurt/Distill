@@ -7,6 +7,8 @@
 **Your retro and PC game library, in one app.**
 Compress disc images, download games and soundtracks, install PC ports, and clean up your collection.
 
+[Rendering and rollback](RENDERING.md) · [Build instructions](BUILD-WINDOWS.md)
+
 </div>
 
 ---

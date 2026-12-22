@@ -1,5 +1,5 @@
 """The Games page's "Library health..." window: what the check-up found, each problem with a button that acts on it (select the games it
-is about so the tools bar can deal with them, or open Fetch pictures). The check itself is libraryhealth.py."""
+is about so the tools bar can deal with them, or open Fetch media). The check itself is libraryhealth.py."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
@@ -10,7 +10,7 @@ from .frameless import FramelessDialog, hairline
 from .theme import T
 from .widgets import hint, symbolize
 
-BUTTONS = {"select": "Select these games", "fetch": "Fetch pictures...", "rename": "Review names..."}
+BUTTONS = {"select": "Select these games", "fetch": "Fetch media...", "rename": "Review names..."}
 ICONS = {"select": "select-all", "fetch": "download", "rename": "edit"}  # what each button does, as a symbol
 # how much a finding matters, at a glance: files that are gone or stored twice need action; missing pictures and details are polish
 SEVERITY = {"missing": lambda: T.bad, "duplicates": lambda: T.warn, "unplaced": lambda: T.warn}

@@ -14,10 +14,12 @@ from __future__ import annotations
 import webbrowser
 from typing import NamedTuple
 
+from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QPainter
+from PySide6.QtGui import QFont, QIcon, QPainter
 from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
+from .. import fetchprefs
 from .. import apikeys, artsources
 from ..downloads import LOGIN_SITES, LOGINS
 from . import icons, motion, msgbox
@@ -216,6 +218,16 @@ class ApiKeysPanel(QWidget):
             box.toggled.connect(lambda on, sid=src.id: artsources.set_enabled(sid, on))
             self.source_boxes[src.id] = box
             card.add(box)
+        card.add(hint("Which is asked first. Drag to reorder. Applies to covers, backgrounds and screenshots."))
+        order = QListWidget()
+        order.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        for pid in fetchprefs.order() or list(fetchprefs.PROVIDERS):
+            item = QListWidgetItem(QIcon(icons.pixmap("grip", T.fg3, 14)), fetchprefs.PROVIDERS[pid])
+            item.setData(Qt.ItemDataRole.UserRole, pid)
+            order.addItem(item)
+        order.setFixedHeight(len(fetchprefs.PROVIDERS) * 26 + 8)
+        order.model().rowsMoved.connect(lambda *_: fetchprefs.set_order(order.item(i).data(Qt.ItemDataRole.UserRole) for i in range(order.count())))
+        card.add(order)
         return card
 
     # ---- saving and the folder headings ----------------------------------------------------------------------------

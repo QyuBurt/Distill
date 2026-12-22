@@ -209,10 +209,12 @@ def import_zip(zip_path: Path, items: list[SetItem], store: Callable[[SetItem, b
 
 def fetch_art_sets(items: list[SetItem], keep: bool, stop: Callable[[], bool], store: Callable[[SetItem, bytes], bool],
                    on_found: Callable[[SetItem], None], on_phase: Callable[[str], None] = lambda text: None,
-                   wait: Callable[[], None] | None = None, creds: tuple[str, str] | None = None, connect=None) -> None:
+                   wait: Callable[[], None] | None = None, creds: tuple[str, str] | None = None, connect=None,
+                   on_transfer: Callable[[str, str, str], None] = lambda system, kind, text: None) -> None:
     """Take what the sets have for the games. Platform by platform: first the zips already kept here, then (for what is still missing) the zips on
     EmuMovies that are not kept yet, downloaded whole, matched, and deleted again unless `keep`. `on_found(item)` is told of each game given a
-    picture; games it has none for are simply left (the caller looks for them another way). A platform whose set can't be fetched is skipped."""
+    picture; games it has none for are simply left (the caller looks for them another way). `on_transfer(platform, kind, words)` says how a download or
+    match is going, for the window that lists what is happening where ('' when it is over). A platform whose set can't be fetched is skipped."""
     creds = creds or em.credentials()
     by_system: dict[str, list[SetItem]] = {}
     for item in items:
@@ -259,13 +261,18 @@ def fetch_art_sets(items: list[SetItem], keep: bool, stop: Callable[[], bool], s
             dest = cache_path(system, sf.name)
             words = f"{system} {KIND_WORDS.get(sf.kind, sf.kind)}" + (f" ({sf.region})" if sf.region else "")
 
-            def progress(done: int, total: int, words=words) -> None:
+            shown = "cover" if sf.kind == "cover" else "disc"  # (a cartridge set is listed with the discs)
+
+            def progress(done: int, total: int, words=words, shown=shown) -> None:
                 on_phase(f"Downloading {words}: {done >> 20} of {total >> 20} MB" if total else f"Downloading {words}: {done >> 20} MB")
+                on_transfer(system, shown, f"Downloading the set: {done >> 20} of {total >> 20} MB" if total else f"Downloading the set: {done >> 20} MB")
 
             try:
+                on_transfer(system, shown, "Starting the download...")
                 download(sf.path, dest, sf.size, progress, stop, creds, wait)
                 dest.with_name(dest.name + ".ok").write_text("ok", encoding="utf-8")
                 on_phase(f"Matching {words}...")
+                on_transfer(system, shown, "Matching your games against it...")
                 use(dest, sf.kind)
             except Stopped:
                 return
@@ -274,6 +281,7 @@ def fetch_art_sets(items: list[SetItem], keep: bool, stop: Callable[[], bool], s
             except OSError:
                 continue  # (cut short or unreachable: what was downloaded is kept to carry on from next time)
             finally:
+                on_transfer(system, shown, "")
                 if not keep and dest.with_name(dest.name + ".ok").is_file():
                     forget(dest)
             done_zips.add(sf.name)
@@ -307,31 +315,6 @@ def manual_files(session: em.Session, system: str) -> dict[str, tuple[str, int |
             if not is_dir and n.lower().endswith(".pdf"):
                 out.setdefault(n, (f"{base}/{sub}/{n}", size))
     return out
-
-
-def find_manual_file(name: str, system: str, region: str = "", stem: str = "", *, dest: Path, stop: Callable[[], bool] = lambda: False,
-                     progress: Callable[[int, int], None] = lambda done, total: None, creds: tuple[str, str] | None = None, connect=None,
-                     fetch_file: Callable[..., Path] | None = None) -> Path | None:
-    """One game's manual from EmuMovies, saved at `dest`. None when there is no login saved, EmuMovies has no manual for the game, or what came
-    was not a PDF. Raises OSError when EmuMovies can't be reached and Stopped when `stop()` says so (the caller then looks elsewhere)."""
-    creds = creds or em.credentials()
-    if not creds:
-        return None
-    with em.Session(creds, connect) as session:
-        files = manual_files(session, system)
-    hit = em.NameIndex([(n, size) for n, (_p, size) in files.items()], (".pdf",)).choose(name, region, stem)
-    if hit is None:
-        return None
-    got = (fetch_file or download)(files[hit[0]][0], dest, hit[1] or 0, progress, stop, creds)
-    try:
-        with open(got, "rb") as fh:
-            is_pdf = fh.read(5) == b"%PDF-"
-    except OSError:
-        is_pdf = False
-    if not is_pdf:
-        Path(got).unlink(missing_ok=True)
-        return None
-    return Path(got)
 
 
 def fetch_manuals(items: list[SetItem], stop: Callable[[], bool], on_result: Callable[[SetItem, str], None], *,

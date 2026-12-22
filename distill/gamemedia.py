@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import fetchprefs
 from . import artsources
 from . import lbdump
 from . import lbthrottle
@@ -317,20 +318,16 @@ def fetch_backdrop(game_id: str, title: str, lb_platform: str, sgdb_key: str = "
         return None
     mark = lbthrottle.mark()
     local = (lbdump.images(lb_id) if lb_id else None) or local_images(title, lb_platform)
+    ahead = fetchprefs.before_launchbox()
+    if sgdb_key and not local_only and "steamgriddb" in ahead and _sgdb_hero(title, sgdb_key, dest):
+        return dest
     for url in local.get("fanart", [])[:3]:  # the local database lists LaunchBox's fan art: no search, no page, no SteamGridDB round trips
         if _download(url, dest):
             return dest
     if local_only:  # (the caller asks SteamGridDB and the pages itself if this found nothing)
         return None
-    if sgdb_key:
-        try:
-            for hit in rc.sgdb_games(title, sgdb_key)[:2]:
-                heroes = rc._sgdb(f"/heroes/game/{hit['id']}?types=static&nsfw=false&humor=false", sgdb_key)
-                for hero in heroes[:3]:
-                    if hero.get("url") and _download(str(hero["url"]), dest):
-                        return dest
-        except (urllib.error.URLError, OSError, ValueError, rc.SgdbBusy):
-            pass
+    if sgdb_key and "steamgriddb" not in ahead and _sgdb_hero(title, sgdb_key, dest):
+        return dest
     images = launchbox_images(lb_game_id(title, lb_platform))
     for url in images["fanart"][:3]:
         if _download(url, dest):
@@ -380,6 +377,17 @@ def media_kind(system: str) -> str:
     """'disc' for a system whose games come on discs (the PSP's UMD too), 'cart' for cartridges and cards, '' for anything else (PC,
     floppy-based systems, or an unknown system), which get no extra picture. How big each is next to its case: see mediashape.py."""
     return "disc" if system in DISC_SYSTEMS else "cart" if system in CART_SYSTEMS else ""
+
+
+def _sgdb_hero(title: str, sgdb_key: str, dest: Path) -> bool:
+    try:
+        for hit in rc.sgdb_games(title, sgdb_key)[:2]:
+            for hero in rc._sgdb(f"/heroes/game/{hit['id']}?types=static&nsfw=false&humor=false", sgdb_key)[:3]:
+                if hero.get("url") and _download(str(hero["url"]), dest):
+                    return True
+    except (urllib.error.URLError, OSError, ValueError, rc.SgdbBusy):
+        pass
+    return False
 
 
 def cached_media_art(game_id: str, kind: str) -> Path | None:
@@ -633,11 +641,11 @@ def art_candidates(kind: str, title: str, lb_platform: str, sgdb_key: str = "") 
     return [(u, src) for u, src in out if not (u in seen or seen.add(u))][:MAX_CANDIDATES]
 
 
-def _fallback_shots(title: str, lb_platform: str, limit: int, state: artsources.State) -> list[tuple[str, str]]:
+def _fallback_shots(title: str, lb_platform: str, limit: int, state: artsources.State, only: list[str] | None = None) -> list[tuple[str, str]]:
     """(source, address) of in-game pictures from libretro, IGDB and Steam (those switched on), for a game known by its LaunchBox platform name."""
     from . import games as gm  # noqa: PLC0415 - games imports this module
     try:
-        return list(artsources.shot_urls(artsources.Query(title, gm.LB_TO_SYSTEM.get(lb_platform, lb_platform)), state, limit))
+        return list(artsources.shot_urls(artsources.Query(title, gm.LB_TO_SYSTEM.get(lb_platform, lb_platform)), state, limit, only))
     except Exception:  # noqa: BLE001 - a source must never take the page down
         return []
 
@@ -854,7 +862,7 @@ def cached_screenshots(game_id: str) -> list[Path]:
     return sorted(fulls)
 
 
-def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int = 8, retry: bool = False, on_update=None) -> list[Path]:
+def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int | None = None, retry: bool = False, on_update=None) -> list[Path]:
     """The game's LaunchBox screenshots, downloaded (up to `limit`), then any the player added. Only the big picture of each is kept, plus its
     small preview when the page offers one: the previews are fetched first (they are quick) and `on_update(paths)` is called as pictures
     arrive, so the page can show the small ones at once and swap in the big ones. A screenshot saved with only its preview (the app was
@@ -865,6 +873,7 @@ def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int = 8
     def found_here() -> list[Path]:
         return [p for p in cached_screenshots(game_id) if not _is_custom_shot(p)]
 
+    limit = limit or fetchprefs.shots()
     have = found_here()
     miss = _dir() / f"shot_{game_id}.miss"
     if _art_marker(game_id, "shot", "off").is_file():
@@ -874,7 +883,9 @@ def fetch_screenshots(game_id: str, title: str, lb_platform: str, limit: int = 8
     if not have and not retry and _missed(miss):
         return mine()
     mark = lbthrottle.mark()
-    found = launchbox_images(lb_game_id(title, lb_platform))
+    ahead_of_lb = fetchprefs.before_launchbox()
+    first = [u for _s, u in _fallback_shots(title, lb_platform, limit, artsources.State(), ahead_of_lb)] if ahead_of_lb else []
+    found = {"screenshots": first} if first else launchbox_images(lb_game_id(title, lb_platform))
     thumbs: dict[str, str] = found.get("thumbs", {})  # type: ignore[assignment]
     urls = [u for u in found["screenshots"] if u not in thumbs.values()]
     busy = False

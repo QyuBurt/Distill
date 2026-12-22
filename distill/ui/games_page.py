@@ -90,7 +90,7 @@ class GamesMixin:
         self._gm_media_stop: dict[str, threading.Event] = {}  # a game's picture fetching that can be stopped from its page
         self._gm_shots_shown = 0  # screenshot tiles already on the page (only newer ones fade in)
         self._gm_snap = None  # the open game's video snap tile (first in the screenshots row), while it is playing
-        self._gm_job: fetchjob.FetchJob | None = None  # the Fetch pictures wizard's run (it outlives the wizard; the bar along the bottom reads it)
+        self._gm_job: fetchjob.FetchJob | None = None  # the Fetch media wizard's run (it outlives the wizard; the bar along the bottom reads it)
         self._gm_job_found: list[str] = []  # games whose cover it has found, not yet shown by the grid
         self._gm_job_lock = threading.Lock()
         self._gm_progress = artprogress.ArtProgress()  # what the covers and details fetch is doing: the bar along the bottom reads it (run_panel._art_target)
@@ -228,7 +228,7 @@ class GamesMixin:
         fmenu.aboutToShow.connect(lambda: self._gm_fill_filter_menu(fmenu))
         self.gm_filter_btn.setMenu(fmenu)
         self.gm_library_btn = QPushButton("Library")
-        self.gm_library_btn.setToolTip("View options, the LaunchBox database, fetching pictures, library health, DAT tools and save backups.")
+        self.gm_library_btn.setToolTip("View options, the LaunchBox database, fetching media, library health, DAT tools and save backups.")
         lmenu = QMenu(self.gm_library_btn)
         lmenu.aboutToShow.connect(lambda: self._gm_fill_library_menu(lmenu))
         self.gm_library_btn.setMenu(lmenu)
@@ -278,7 +278,10 @@ class GamesMixin:
                                          "Games in your own folders are never touched.")
         self.gm_installed_btn.clicked.connect(lambda: self._gm_uninstall_window())
         symbolize(self.gm_installed_btn, "trash", "Installed games: " + self.gm_installed_btn.toolTip())
-        actions.addWidget(SegmentedStrip().add_all(self.gm_folder_btn, self.gm_installed_btn, self.gm_scan_btn))
+        self.gm_fetch_btn = QPushButton("Fetch media...")
+        self.gm_fetch_btn.clicked.connect(lambda _c=False: self._gm_fetch_pictures())  # (not the click's own True/False: that would be taken for the games chosen)
+        symbolize(self.gm_fetch_btn, "download", "Fetch media: details, covers, discs, videos and more")
+        actions.addWidget(SegmentedStrip().add_all(self.gm_folder_btn, self.gm_installed_btn, self.gm_fetch_btn, self.gm_scan_btn))
         tools.addLayout(actions)
         lay.addWidget(self.gm_tools)
         self.gm_status = hint("", live=True)
@@ -1094,9 +1097,9 @@ class GamesMixin:
         if self._gm_sources_configured() or any(g.source for g in self.gm_store.games()):
             menu.addAction(f"Installed {self._gm_sources_noun()} games...", lambda: self._gm_uninstall_window())
 
-        menu.addSection("Metadata and pictures")
+        menu.addSection("Metadata and media")
         menu.addAction("Update LaunchBox database..." if lbdump.available() else "Download LaunchBox database...", self._gm_lb_database)
-        menu.addAction("Fetch pictures...", lambda: self._gm_fetch_pictures())
+        menu.addAction("Fetch media...", lambda: self._gm_fetch_pictures())
 
         menu.addSection("Maintenance")
         menu.addAction("Library health...", self._gm_library_health)
@@ -1732,7 +1735,7 @@ class GamesMixin:
         self._toast(f"{len(self._gm_selected)} game{'s' if len(self._gm_selected) != 1 else ''} selected. Use the bar below to deal with them.", "info", 6000)
 
     def _gm_fetch_pictures(self, ids: list[str] | None = None) -> None:
-        """The Fetch pictures wizard: choose platforms and what to collect (details, covers, backgrounds, discs, screenshots, EmuMovies
+        """The Fetch media wizard: choose platforms and what to collect (details, covers, backgrounds, discs, screenshots, EmuMovies
         videos), then it runs in the background and the bar along the bottom shows how it is going. The run belongs to this page, so closing
         the wizard leaves it going; opened again while it runs, the wizard shows its progress with Pause and Stop. `ids` are the games chosen."""
         games = {g.id: g for g in self.gm_store.games()}
@@ -1756,16 +1759,16 @@ class GamesMixin:
 
         def details_needs(gid: str, retry: bool) -> bool:
             g = games.get(gid)
-            return g is not None and (lbm.needs_match(g) or (retry and g.lb_match == lbm.NONE) or gm.details_missing(g, self.rc_store, retry))
+            return g is not None and (lbm.needs_match(g) or (retry and g.lb_match == lbm.NONE))
 
         def details_fetch(gid: str, retry: bool) -> bool:
             g = games[gid]
             lbm.ensure_match(g, store, force=retry and g.lb_match == lbm.NONE)  # links it to its LaunchBox entry and fills what is empty
             try:
-                gm.launchbox_details(g, self.rc_store, force=retry and gm.details_missing(g, self.rc_store, True))  # (the description and facts, kept for the idle show and the page)
+                gm.launchbox_details(g, self.rc_store)  # (the description, kept for when the game is opened)
             except Exception:  # noqa: BLE001 - the link is what counts
                 pass
-            return g.lb_match in (lbm.AUTO, lbm.CONFIRMED) or gm.saved_details(gid, self.rc_store) is not None
+            return g.lb_match in (lbm.AUTO, lbm.CONFIRMED)
 
         def video_meta(gid: str) -> tuple[str, str]:
             g = games.get(gid)
@@ -1785,14 +1788,16 @@ class GamesMixin:
 
         hooks = ms.CoverHooks(needs, fetch, details_needs, details_fetch, video_meta, cover_store)
 
-        def start(jobs, sgdb_key: str, retry: bool, quality: str | None, use_sets: bool, keep_sets: bool) -> fetchjob.FetchJob:
-            job = fetchjob.FetchJob(jobs, sgdb_key, retry, hooks, quality=quality, use_sets=use_sets, keep_sets=keep_sets,
-                                    on_done=lambda tally, stopped: self.ui_q.put(("games_job_done", tally.found.get("details", 0), tally.total_found())))
+        def start(jobs, sgdb_key: str, retry: bool, quality: str | None, use_sets: bool, keep_sets: bool,
+                  replace: bool = False) -> fetchjob.FetchJob:
+            job = fetchjob.FetchJob(jobs, sgdb_key, retry, hooks, quality=quality, use_sets=use_sets, keep_sets=keep_sets, replace=replace,
+                                    on_done=lambda tally, stopped: self.ui_q.put(("games_job_done", tally.found.get("details", 0), tally.total_found(),
+                                                                                                  ms.summary(tally, stopped), stopped)))
             self._gm_job = job
             job.start()
             return job
 
-        dlg = FetchWizard(self, everything, selected, hooks, sgdb, self._gm_job, start)
+        dlg = FetchWizard(self, everything, selected, hooks, sgdb, self._gm_job, start, store=store)
         dlg.exec()
         if dlg.started:  # (the wizard closed itself on Start: the page is free, and the bar along the bottom follows the run)
             self._toast("Fetching in the background. The bar along the bottom shows how it is going; click it for Pause and Stop.", "info", 7000)
@@ -1915,7 +1920,7 @@ class GamesMixin:
             menu.addAction(f"Convert with {PAGE_INFO[target.page][0]}...", lambda: self._gm_tool_convert(ids))
         menu.addAction("Fix names and discs...", lambda: self._gm_tool_fix(ids))
         menu.addAction("Find soundtrack...", lambda: self._gm_tool_sound(ids))
-        menu.addAction("Fetch pictures...", lambda: self._gm_fetch_pictures(ids))
+        menu.addAction("Fetch media...", lambda: self._gm_fetch_pictures(ids))
         menu.addAction("Add tag...", lambda: self._gm_bulk_tag(ids))
         menu.addAction("Remove tag...", lambda: self._gm_bulk_tag(ids, remove=True))
         menu.addAction("Verify against a DAT...", lambda: self._gm_verify(ids))
@@ -2406,8 +2411,9 @@ class GamesMixin:
                     self._gm_show_detail(self._gm_current)
             else:
                 self.gm_status.setText(f"Getting info... {done} of {total}")
-        elif name == "games_job_done":  # a Fetch pictures run is over (ev: details linked, items found)
+        elif name == "games_job_done":  # a Fetch media run is over (ev: details linked, items found, the result in words, stopped)
             self._gm_job_flush()
+            self._toast("Fetch media. " + ev[3], "warn" if ev[4] else "ok", 12000)  # (said even when the window is shut: the bar has just gone)
             if ev[1]:
                 self._gm_details.clear()  # (read again, from the matched entries, as games are opened)
                 self._gm_reload()
@@ -3133,11 +3139,10 @@ class GamesMixin:
             return self._gm_find_manual(g, key)
         return chosen is pick and self._gm_choose_manual(g, key)
 
-    def _gm_find_manual(self, g: gm.Game, key: str, different: bool = False) -> bool:
-        """Find the game's manual online: EmuMovies first (its manual is used as it is, when it has one and a login is saved), then the Internet
-        Archive, where the player picks from what is found. `different` (the player already has a manual and wants another) goes straight to the Archive."""
+    def _gm_find_manual(self, g: gm.Game, key: str) -> bool:
+        """Search the Internet Archive for the game's manual, and keep the one the player picks."""
         platform = gm.LB_PLATFORM_NAMES.get(g.system, "" if g.system == gm.UNKNOWN else g.system)
-        dlg = ManualPickerDialog(self, g.name, g.system, platform, g.region, Path(g.path).stem, emumovies_first=not different)
+        dlg = ManualPickerDialog(self, g.name, g.system, platform, g.region)
         if dlg.exec() != QDialog.DialogCode.Accepted or dlg.path is None:
             return False
         ok = mm.set_manual(key, dlg.path)
@@ -3187,7 +3192,7 @@ class GamesMixin:
         if chosen is read:
             self._gm_read_manual(g, key)
         elif chosen is find:
-            self._gm_find_manual(g, key, different=has)
+            self._gm_find_manual(g, key)
         elif chosen is pick:
             self._gm_choose_manual(g, key)
         elif chosen is remove:

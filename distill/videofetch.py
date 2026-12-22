@@ -85,7 +85,7 @@ def fetch(game_id: str, title: str, system: str, region: str = "", stem: str = "
         shutil.rmtree(folder, ignore_errors=True)
 
 
-# ---- a whole platform's set at once (the Fetch pictures wizard) -------------------------------------------------------
+# ---- a whole platform's set at once (the Fetch media wizard) -------------------------------------------------------
 @dataclass(slots=True)
 class VideoItem:
     key: str  # what the game's video is kept under

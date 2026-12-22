@@ -21,7 +21,7 @@ class Issue:
     detail: str  # what it means and what can be done, in a sentence or two
     count: int  # games it is about
     ids: list[str] = field(default_factory=list)  # their ids, to select them
-    action: str = "select"  # 'select' (select these games), 'fetch' (open the Fetch pictures window) or 'rename' (review file names from the DAT)
+    action: str = "select"  # 'select' (select these games), 'fetch' (open the Fetch media window) or 'rename' (review file names from the DAT)
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -78,7 +78,7 @@ def check(games: list[gm.Game], missing_ids: set[str], has_cover: Callable[[gm.G
     nocover = [g for g in games if not has_cover(g)]
     if nocover:
         out.append(Issue("nocover", f"{_plural(len(nocover), 'game has', 'games have')} no cover",
-                         "Covers are fetched as you scroll the library, or all at once in Fetch pictures. These have none yet, or none was found.",
+                         "Covers are fetched as you scroll the library, or all at once in Fetch media. These have none yet, or none was found.",
                          len(nocover), [g.id for g in nocover]))
     nodetails = [g for g in games if not (g.developer or g.publisher or g.year or g.genre)]
     if nodetails:

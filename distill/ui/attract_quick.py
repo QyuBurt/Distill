@@ -171,8 +171,8 @@ class QuickShow(QQuickView):
             if t in (QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.Close):
                 show.finish()
                 return True
-            if t == QEvent.Type.WindowDeactivate and show._now() - show._t0 > 1.5:
-                show.finish()
+            if t == QEvent.Type.WindowDeactivate and show.opt.mouse_exits and show._now() - show._t0 > 1.5:
+                QTimer.singleShot(0, show.finish)
         return False
 
     def reset_layers(self):
@@ -193,7 +193,7 @@ class QuickShow(QQuickView):
         self.releaseResources()
         self.deleteLater()
 
-    def _image(self, key, image, z, opacity=1., x=0., y=0., full=False, scale=1.):
+    def _image(self, key, image, z, opacity=1., x=0., y=0., full=False, scale=1., rect=None):
         self._used.add(key)
         item, previous = self._layers.get(key, (None, None))
         if item is None:
@@ -206,6 +206,9 @@ class QuickShow(QQuickView):
             self._images.current = QImage()
             self._layers[key] = (item, token)
             item.setSize(QSizeF(self.controller.size()) if full else image.deviceIndependentSize())
+        if rect:
+            item.setSize(QSizeF(rect[2], rect[3]))
+            x, y = rect[0], rect[1]
         item.setPosition(QPointF(x, y))
         item.setOpacity(opacity)
         item.setScale(scale)
@@ -222,18 +225,21 @@ class QuickShow(QQuickView):
         if frame is not None:
             # Only used when the optional QML multimedia plugin is missing.
             if self._frame_key != frame.cacheKey():
-                crop = show._crop_for(frame.width(), frame.height(), w, h)
+                crop = show._crop_for(frame.width(), frame.height(), *scene.lay["panel"][2:])
                 self._crop = frame.copy(crop.toRect())
                 self._frame_key = frame.cacheKey()
-            self._image("video", self._crop, base, alpha, full=True)
+            self._image("video", self._crop, base + 3.5, alpha, rect=scene.lay["panel"])
         elif back is not None and not video:
             fade = min(1., max(0., now - max(scene.images_at, scene.started)))
             zoom = 1. if reduce else 1. + .04 * min(1., t / max(scene.seconds, 1.))
-            self._image((scene, "back"), back, base, fade * alpha, full=True, scale=zoom)
+            self._image((scene, "back"), back, base + 3.5, fade * alpha, rect=scene.lay["panel"])
         small = QSize(max(160, w // WASH_SCALE), max(90, h // WASH_SCALE))
         wash = scene.wash.image(small, now - show._t0, reduce)
-        self._image((scene, "wash"), wash, base + 2, (.55 if back or frame or video else 1.) * alpha, full=True)
+        self._image((scene, "wash"), wash, base + 2, alpha, full=True)
         self._image((scene, "shade"), show._shade_image(w, h), base + 3, alpha, full=True)
+        if scene.lay["panel"] and (back is not None or frame is not None or video):
+            for n, (point, patch) in enumerate(show._corners(scene, wash)):
+                self._image((scene, "corner", n), patch, base + 3.8, alpha, point.x(), point.y())
         if words <= 0:
             return
         signature = (id(scene.images), id(scene.lay))
@@ -243,10 +249,10 @@ class QuickShow(QQuickView):
             reveal = am.reveal(max(0., t - scene.text_delay), index, reduce)
             dy = (1. - reveal) * h / 90.
             self._image((scene, n), img, base + 4 + n, words * reveal, pos.x(), pos.y() + dy)
-        frame = show._desc_frame(scene, now)  # a description too long for its box scrolls: its visible part is a layer of its own
-        if frame is not None:
-            reveal = am.reveal(max(0., t - scene.text_delay), 4, reduce)
-            self._image((scene, "desc"), frame[0], base + 4 + len(self._content[scene][1]), words * reveal, frame[1].x(), frame[1].y() + (1. - reveal) * h / 90.)
+        body = show._body(scene, t - scene.text_delay)
+        if body:
+            reveal = am.reveal(max(0., t - scene.text_delay), body[2], reduce)
+            self._image((scene, "body"), body[1], base + 20, words * reveal, body[0].x(), body[0].y())
 
     def hud_text(self, pos, img):
         self._image(("hud", self._hud), img, 200 + self._hud, self.hint_opacity, pos.x(), pos.y())
@@ -285,10 +291,13 @@ class QuickShow(QQuickView):
             self._scene(show._prev, now, 0, 1., max(0., 1. - dt / am.MIN_FADE_S))
         self.root.setProperty("videoOpacity", fade if show._video_ready else 0.)
         self._scene(show._cur, now, 100, fade, 1.)
+        panel = show._cur.lay["panel"]
+        if panel:
+            for name, value in zip(("trailerX", "trailerY", "trailerW", "trailerH"), panel):
+                self.root.setProperty(name, value)
         self._hud, self.hint_opacity = 0, 1.
         show._paint_hud(None, now)
-        if show.opt.show_progress and getattr(self, "_wave", None) is not None:
-            self._image("wave", self._wave, 210, y=self._wave_top)
+        self._image("wave", self._wave, 210, y=self._wave_top)
         for key in self._layers.keys() - self._used:
             item, _ = self._layers.pop(key)
             item.setVisible(False)

@@ -1060,7 +1060,7 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
         if jobs := bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target(), self._fetch_target()):
             self._show_page(jobs[0][1])  # the page doing the work the bar is showing (a conversion first); a click on its own page does nothing
             if jobs[0][0] == FETCH:
-                QTimer.singleShot(0, self._gm_fetch_pictures)  # the Fetch pictures window again, on the run's progress (Pause and Stop are there)
+                QTimer.singleShot(0, self._gm_fetch_pictures)  # the Fetch media window again, on the run's progress (Pause and Stop are there)
 
     def _nav_click(self, key: str) -> None:
         self._show_page(key)  # a run carries on in the background: its bar along the bottom leads back to it
@@ -1475,8 +1475,8 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
             group.addButton(self.ps5_anyps5)
             group.addButton(self.ps5_kyty)
             side_lay.addWidget(card)
-        side.setVisible(side_lay.count() > 0)  # (no empty gap for a tool with no settings of its own)
         lay.addWidget(side)
+        side.setVisible(side_lay.count() > 0)  # (no empty gap for a tool with no settings of its own; after it has its parent: shown before, it flashed up as a window)
         lay.addWidget(workflow)
         perf_slot = QVBoxLayout()  # the Performance card moves in here (see _place_perf)
         perf_slot.setContentsMargins(0, 0, 0, 0)

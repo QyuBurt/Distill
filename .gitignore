@@ -1,8 +1,3 @@
-# ---------------------------------------------------------------------------------------------------------------
-# What belongs on GitHub: the program (distill/), its tests, the PyInstaller recipe (Distill.spec) and its Qt hook
-# (devtools/hooks), the requirements, the icons, the README, build_exe.bat and .github/. Everything else stays local.
-# ---------------------------------------------------------------------------------------------------------------
-
 # Python
 __pycache__/
 *.pyc
@@ -13,10 +8,9 @@ __pycache__/
 .venv*/
 venv/
 
-# Build output (build_exe.bat, PyInstaller)
+# Build output
 build/
 dist/
-selftest.txt
 
 # Editors / OS
 .idea/
@@ -35,9 +29,11 @@ keys/
 # What older versions wrote loose beside the source, in case a checkout has not been migrated yet
 /tools/
 /recomps/
+/changes/
 /icon_cache/
 /game_media/
 /disc_covers/
+/clean_for_sharing.bat/
 /pkg_logs/
 /distill_*
 /ps3_names.json
@@ -49,19 +45,27 @@ keys/
 *.db-wal
 *.db-shm
 
-# Local-only project files: not needed to test or build the program
-/changes/
-/BUILD-WINDOWS.md
-/RENDERING.md
-/CHECKLIST.md
-/Launch-Accelerated.cmd
-/Launch-Original.cmd
-/clean_for_sharing.bat
-/zip_project.bat
-/distill-project-*.zip
+# Dev-tool output
+/devtools/khinsider_probe_report.txt
 
-# devtools/: only what the program or its build uses is kept. hooks/ is the scoped QtQml hook Distill.spec points at,
-# and render_check.py is what `Distill.exe --render-check` imports. Every other script stays on your machine.
-/devtools/*
-!/devtools/hooks/
-!/devtools/render_check.py
+zip_project.bat
+
+distill-project-20261207-1015.zip
+
+devtools/emulator_audit_report.md
+
+devtools/emulator_audit.py
+
+distill-project-20261212-1943.zip
+
+clean_for_sharing.bat
+
+Launch-Accelerated.cmd
+
+Launch-Original.cmd
+
+media/Hardware/
+
+RENDERING.md
+
+devtools/

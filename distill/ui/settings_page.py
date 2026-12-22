@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from .. import fetchprefs
 from .. import knownmerges, magnet, recomps as rc, regionorder, serverorder, videofetch, ytdlp
 from ..constants import (
     PKG_LAYOUTS, PKG_MISSING_HINT,
@@ -473,8 +474,8 @@ class SettingsMixin:
                                            ("attract_recent", "\"Recently added\"", "A game added in the last 30 days.", True),
                                            ("attract_video", "Play videos", "A game's video, when it has one and the computer is plugged in.", True),
                                            ("attract_resonance", "Start over Resonance", "Allow the show to start while Distill Resonance is playing music.", False),
-                                           ("attract_progress", "Show the progress bar", "A wavy line along the bottom that fills as each scene goes by.", False),
-                                           ("attract_awake", "Keep the screen awake", "While the show runs, stop Windows turning the screen off.", False)):
+                                           ("attract_awake", "Keep the screen awake", "While the show runs, stop Windows turning the screen off.", False),
+                                           ("attract_mouse", "Mouse movement ends the show", "Turn off to use it as a screensaver: moving the mouse or working on another screen leaves it running. A key or a click on the show still ends it.", True)):
             box = SwitchToggle()
             box.setChecked(default)
             setattr(self, name, box)
@@ -526,6 +527,14 @@ class SettingsMixin:
         card.add(SettingRow("Languages", "The same order decides which version of a game a poster shows: languages first, then the regions above.",
                             below=self.language_order))
         card.add(_switch_row("Merge regional titles", "Treat regional and alternative titles of a game as one game.", self.known_merges_box))
+        lay.addWidget(card)
+        card = SettingsSection("Screenshots")
+        self.shot_count = QSpinBox()
+        self.shot_count.setRange(1, fetchprefs.MAX_SHOTS)
+        self.shot_count.setValue(fetchprefs.shots())
+        self.shot_count.valueChanged.connect(fetchprefs.set_shots)
+        card.add(SettingRow("Screenshots per game", "How many are fetched. For games that already have some, use Replace in Fetch media.",
+                            controls=(self.shot_count,)))
         lay.addWidget(card)
         card = SettingsSection("Videos")  # the video snap a game's page fetches by itself, like its disc and screenshots
         card.add(SettingRow("Video quality",

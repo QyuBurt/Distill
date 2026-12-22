@@ -4,6 +4,8 @@ cover gets), with the clock, the details and a trailer when there is one. The wi
 Any key, click or pad button leaves; Enter opens the shown game's page and P plays it (`finished` says which, and for what)."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import logging
 import math
 import os
@@ -13,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QDate, QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QWidget
 
@@ -27,7 +29,6 @@ from .theme import T
 WASH_HZ = 24  # the wash is redrawn this many times a second at most (it moves a few pixels a second)
 WASH_SCALE = 6  # the wash is soft, so it is painted this many times smaller and stretched (a fraction of the work at 4K)
 VIDEO_SMOOTH_MAX_PX = 2_600_000  # a trailer is smoothed when scaled to a screen up to about 1440p; bigger than that it is drawn plain (4K smoothing costs a frame)
-DESC_COLOUR = QColor(223, 228, 236, 214)  # the description's text
 HINT_S = 8.0  # "Press any key" is shown for this long
 TEXT_DELAY_S = 0.6  # a new scene's words begin after the old ones have mostly gone
 
@@ -40,7 +41,7 @@ class AttractOptions:
     video: bool = True
     video_sound: bool = False
     keep_awake: bool = False
-    show_progress: bool = False  # the wavy bar along the bottom; off unless Settings turns it on
+    mouse_exits: bool = True  # off: a screensaver that moving the mouse (or using another screen) does not end
 
 
 # ---- pictures: loaded off the main thread, scaled once to the size they are shown at -------------------------------------
@@ -137,10 +138,8 @@ class SceneView:
         self.logo = None
         self.baked: dict = {}  # the cover and screenshots with their shadow, rounded corners and edge drawn once (see AttractWindow._baked)
         self.fit: dict = {}  # the title's fitted font and elided text, per text and width
-        self.desc: tuple | None = None  # (the description as shown, its whole text as one image when it is too tall for its box, that height); AttractWindow._desc
-        self.desc_frame: QImage | None = None  # the part of it in view, as last drawn, and the scroll position (device pixels) it was drawn at
-        self.desc_at = -1
         self.pending: tuple | None = None
+        self.body = self.body_full = self.body_view = None
         self.size = size
         self.dpr = dpr
         self.native_back = native_back
@@ -152,14 +151,22 @@ class SceneView:
         has_cover = bool(facts and facts.cover) and self.kind == "game"
         n_shots = min(len(facts.shots), shots_wanted) if facts and self.kind == "game" else 0
         self.lay = am.layout(w, h, self.kind, has_cover, n_shots)
-        job = {"screen": (int(w * dpr), int(h * dpr)), "native_back": self.native_back,
-               "back": facts.backdrop if facts and self.kind == "game" else None,
-               "cover": facts.cover if has_cover else None,
-               "cover_box": (int(self.lay["cover"][2] * dpr), int(self.lay["cover"][3] * dpr)) if has_cover else None,
+        panel = self.lay["panel"]
+        hardware = None
+        if self.kind == "platform":
+            from .. import games as gm, lbdump
+            lb_name = gm.LB_PLATFORM_NAMES.get(scene.system, "")
+            hardware = at.hardware_image(lb_name, scene.system)
+            info = lbdump.platform_notes(lb_name or scene.system)
+            self.plat = {**(self.plat or {}), "overview": info.get("notes", ""), "released": info.get("released", "")}
+        job = {"screen": (int(panel[2] * dpr), int(panel[3] * dpr)) if panel else (int(w * dpr), int(h * dpr)), "native_back": False,
+               "back": (facts.backdrop or next(iter(facts.shots), None)) if facts and self.kind == "game" else None,
+               "cover": facts.cover if has_cover else hardware,
+               "cover_box": (int(self.lay["cover"][2] * dpr), int(self.lay["cover"][3] * dpr)) if has_cover or hardware else None,
                "shots": facts.shots[:n_shots] if facts and n_shots else [],
                "shot_boxes": [(int(r[2] * dpr), int(r[3] * dpr)) for r in self.lay["shots"]]}
         self._future: Future = pool.submit(_load_images, job)
-        if self.kind == "platform":
+        if self.kind in ("platform", "game"):
             try:
                 from .games_widgets import platform_logo
                 box = QSize(int(self.lay["logo"][2]), int(self.lay["logo"][3]))
@@ -175,6 +182,7 @@ class SceneView:
         self._future.cancel()
         self.images = None
         self.baked.clear()
+        self.body = self.body_full = self.body_view = None
         self._load(pool)
         return True
 
@@ -208,6 +216,7 @@ class _Dark(QWidget):
 
 
 class AttractWindow(QWidget):
+    sound_changed = Signal(bool)
     finished = Signal(str, str, str)  # what to do ('exit' | 'open' | 'play'), the game's id, the platform
 
     def __init__(self, provider, options: AttractOptions | None = None, screen=None, power=winpower.on_battery, pad=winpower.pad_state, clock=time.monotonic):
@@ -676,7 +685,12 @@ class AttractWindow(QWidget):
     # -- input
     def _act(self, action: str) -> None:
         sc = self._show.current()
-        if action == am.NEXT:
+        if action == am.MUTE:
+            self.opt = replace(self.opt, video_sound=not self.opt.video_sound)
+            if self._video:
+                self._video[1].setMuted(not self.opt.video_sound)
+            self.sound_changed.emit(self.opt.video_sound)
+        elif action == am.NEXT:
             self._advance(1)
         elif action == am.PREV:
             self._advance(-1)
@@ -686,8 +700,8 @@ class AttractWindow(QWidget):
             self.finish(action)
 
     def keyPressEvent(self, e) -> None:
-        if e.isAutoRepeat():
-            return
+        if e.isAutoRepeat() or e.key() in (Qt.Key.Key_VolumeUp, Qt.Key.Key_VolumeDown, Qt.Key.Key_VolumeMute, Qt.Key.Key_Print, Qt.Key.Key_Meta, Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt):
+            return  # (volume controls, and the keys of a screenshot shortcut)
         name = "return" if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) else (e.text() or "esc")
         self._act(am.action_for_key(name))
 
@@ -698,13 +712,15 @@ class AttractWindow(QWidget):
         self.finish("exit")
 
     def mouseMoveEvent(self, e) -> None:
+        if not self.opt.mouse_exits:
+            return
         p = e.globalPosition()
         if am.moved_past_jitter(self._anchor, (p.x(), p.y()), self._now() - self._t0):
             self.finish("exit")
 
     def event(self, e) -> bool:
-        if e.type() == QEvent.Type.WindowDeactivate and not self._done and self._now() - self._t0 > 1.5:
-            self.finish("exit")  # the player moved to another window: the show must not hold the screen
+        if e.type() == QEvent.Type.WindowDeactivate and self.opt.mouse_exits and not self._done and self._now() - self._t0 > 1.5:
+            QTimer.singleShot(0, self.finish)  # the player moved to another window: the show must not hold the screen
         return super().event(e)
 
     # -- painting
@@ -735,27 +751,24 @@ class AttractWindow(QWidget):
         full = QRectF(0, 0, w, h)
         img = v.images["back"] if v.images else None
         shown_back = self._frame if (self._cur is v and self._frame is not None) else img
-        if shown_back is not None:
-            fade_in = min(1.0, (now - max(v.images_at, v.started)) / 1.0) if shown_back is img else 1.0
-            p.setOpacity(bg_alpha * fade_in)
-            zoom = 1.0 if reduce or shown_back is not img else 1.0 + 0.04 * min(1.0, t / max(v.seconds, 1.0))
-            target = QRectF(-(zoom - 1) * w / 2, -(zoom - 1) * h / 2, w * zoom, h * zoom)
-            if shown_back is img:
-                p.drawImage(target, shown_back)
-            else:  # a trailer frame: the middle of it that fills the screen (no stretching), not smoothed on a big screen (it is a moving picture)
-                dpr = self.devicePixelRatioF()
-                smooth = w * h * dpr * dpr <= VIDEO_SMOOTH_MAX_PX
-                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
-                p.drawImage(target, shown_back, self._crop_for(shown_back.width(), shown_back.height(), w, h))
-                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        target = QRectF(*v.lay["panel"]) if v.lay["panel"] else full
+        media = (shown_back, target, self._crop_for(shown_back.width(), shown_back.height(), target.width(), target.height())) if shown_back is not None else None
         wash_t = now - self._t0
         small = QSize(max(160, w // WASH_SCALE), max(90, h // WASH_SCALE))
-        p.setOpacity(bg_alpha * (0.55 if shown_back is not None else 1.0))
+        p.setOpacity(bg_alpha)
         p.drawImage(full, v.wash.image(small, wash_t, reduce))
         p.setOpacity(bg_alpha)
-        p.drawImage(full, self._shade_image(w, h))  # the two fixed shades (left edge, bottom), drawn once into a small image
+        p.drawImage(full, self._shade_image(w, h))  # the two fixed shades
+        if media:  # over the wash, so the panel stays crisp
+            p.drawImage(media[1], media[0], media[2])
+            for point, patch in self._corners(v, v.wash.image(small, wash_t, reduce)):
+                p.drawImage(point, patch)
         if text_alpha > 0.0:
             self._paint_content(p, v, max(0.0, t - v.text_delay), text_alpha, now)
+            body = self._body(v, t - v.text_delay)
+            if body:
+                p.setOpacity(text_alpha * am.reveal(max(0.0, t - v.text_delay), body[2], self.opt.reduce_motion))
+                p.drawImage(body[0], body[1])
         p.setOpacity(1.0)
 
     @staticmethod
@@ -791,6 +804,73 @@ class AttractWindow(QWidget):
         q.end()
         self._overlay = (key, img)
         return img
+
+    def _body(self, v: SceneView, t: float):
+        """(point, picture, reveal index) of the description's visible part. One too long for its box drifts up after a pause."""
+        if v.body is None:
+            return None
+        (x, y, w, h), index, words, font, colour = v.body
+        dpr = self.devicePixelRatioF()
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap)
+        def blank(height):
+            im = QImage(round(w * dpr), max(1, round(height * dpr)), QImage.Format.Format_ARGB32_Premultiplied)
+            im.setDevicePixelRatio(dpr)
+            im.fill(Qt.GlobalColor.transparent)
+            return im
+        if v.body_full is None:
+            tall = QFontMetricsF(font).boundingRect(QRectF(0, 0, w, 100000), flags, words).height() + 4
+            v.body_full = blank(tall)
+            q = QPainter(v.body_full)
+            q.setFont(font)
+            q.setPen(colour)
+            q.drawText(QRectF(0, 0, w, tall), flags, words)
+            q.end()
+            v.body_over = max(0.0, tall - h)
+            v.body_speed = self.height() * 0.014  # about 20 px a second at 1440p
+            if v.body_over:
+                v.seconds = max(v.seconds, min(60.0, 8.0 + v.body_over / v.body_speed))
+        over = v.body_over
+        off = 0.0 if self.opt.reduce_motion else min(over, max(0.0, t - 5.0) * v.body_speed)
+        key = round(off * dpr)
+        if v.body_view is None or v.body_view[0] != key:
+            im = blank(h)
+            q = QPainter(im)
+            q.drawImage(QPointF(0, -key / dpr), v.body_full)
+            if over:  # soft edges where there is more to read
+                q.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                g = QLinearGradient(0, 0, 0, h)
+                g.setColorAt(0.0, QColor(0, 0, 0, 0 if off > 0 else 255))
+                g.setColorAt(0.12, QColor(0, 0, 0, 255))
+                g.setColorAt(0.84, QColor(0, 0, 0, 255))
+                g.setColorAt(1.0, QColor(0, 0, 0, 0 if off < over else 255))
+                q.fillRect(QRectF(0, 0, w, h), g)
+            q.end()
+            v.body_view = (key, im)
+        return QPointF(x, y), v.body_view[1], index
+
+    def _corners(self, v: SceneView, wash: QImage) -> list:
+        x, y, pw, ph = v.lay["panel"]
+        dpr, r = self.devicePixelRatioF(), round(self.height() * .022)
+        x1, y0, y1 = math.ceil(x + pw), math.floor(y), math.ceil(y + ph)
+        out = []
+        x0 = math.floor(x)
+        for cx, cy, ox, oy in [(a, b, c, d) for a, c in ((x0, x0), (x1 - r, x1 - 2 * r)) for b, d in ((y0, y0), (y1 - r, y1 - 2 * r))]:
+            im = QImage(round(r * dpr), round(r * dpr), QImage.Format.Format_ARGB32_Premultiplied)
+            im.setDevicePixelRatio(dpr)
+            im.fill(QColor(12, 13, 18))
+            q = QPainter(im)
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
+            q.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            full = QRectF(-cx, -cy, self.width(), self.height())
+            q.drawImage(full, wash)
+            q.drawImage(full, self._shade_image(self.width(), self.height()))
+            q.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+            q.setPen(Qt.PenStyle.NoPen)
+            q.setBrush(Qt.GlobalColor.black)
+            q.drawEllipse(QRectF(ox - cx, oy - cy, 2 * r, 2 * r))
+            q.end()
+            out.append((QPointF(cx, cy), im))
+        return out
 
     def _baked(self, v: SceneView, key, image: QImage, box: QRectF, radius: float, shadow_px, edge_alpha: int):
         """A picture with rounded corners, an edge line and (for the cover) a soft shadow, drawn once into a pixmap. Returns (pixmap, where its
@@ -886,41 +966,38 @@ class AttractWindow(QWidget):
                     p.drawPixmap(QPointF(at_xy.x(), at_xy.y() + at_index(0, None)), pm)
                 else:
                     layers.append((0, at_xy, pm.toImage()))
-        text(lay["eyebrow"], 1, at.eyebrow(v.scene, f).upper(), eyebrow_font, QColor(T.accent_text))
-        # the title: one line, shrunk a little (never below 60%) to fit, else cut with an ellipsis
-        tf, shown_title = self._fit_title(v, f.title, lay["title"][2], lay["title_px"], font)
-        text(lay["title"], 2, shown_title, tf, white)
-        # chips
-        labels = at.chips(f)
-        if labels:
-            cx, cy, _cw, chh = lay["chips"]
-            dy = at_index(3, (cx, cy, self.width() - cx, chh))
-            cf = font(T.text_font, lay["chip_px"], True)
-            cm = QFontMetricsF(cf)
-            x = cx
-            for s in labels:
-                wd = cm.horizontalAdvance(s) + lay["chip_px"] * 1.6
-                r = QRectF(x, cy + dy + (chh - lay["chip_px"] * 1.8) / 2, wd, lay["chip_px"] * 1.8)
-                p.setBrush(QColor(23, 35, 41, 175))
-                p.setPen(QPen(QColor(T.chip_edge), 1))
-                p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-                p.setFont(cf)
-                p.setPen(QColor(T.accent_text))
-                p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), s)
-                x += wd + lay["chip_px"] * 0.6
-                if x > cx + lay["title"][2]:
-                    break
-        # the description, between the title and the screenshots: a short one stands still; one too long for its box is shown from its first
-        # lines and scrolls up slowly (as a layer of its own on the GPU path: see attract_quick.QuickShow._scene)
-        body, tall, _th = self._desc(v)
-        if body and tall is None:
-            text(lay["text"], 4, body, font(T.text_font, lay["body_px"]), soft, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap)
-        elif body and layers is None:
-            frame = self._desc_frame(v, now)
-            if frame is not None:
-                r = am.reveal(t, 4, reduce)
-                p.setOpacity(alpha * r)
-                p.drawImage(QPointF(frame[1].x(), frame[1].y() + (1.0 - r) * px(12)), frame[0])
+        self._paint_logo(p, v, text, at_index, font, white)
+        if v.scene.note:  # "On this day" and the like still say why this game is here
+            text(lay["eyebrow"], 1, v.scene.note.upper(), eyebrow_font, QColor(T.accent_text), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        title_font = font(T.display_font, lay["title_px"], True)
+        wrap = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
+        text(lay["title"], 2, f.title, title_font, white, wrap)
+        # the info panel: the same rounded, edged surface as Distill's chips
+        cx, cy, cw, ch = lay["card"]
+        dy = at_index(3, lay["card"])
+        p.setBrush(QColor(23, 35, 41, 190))
+        p.setPen(QPen(QColor(T.chip_edge), 1))
+        p.drawRoundedRect(QRectF(cx, cy + dy, cw, ch), px(16), px(16))
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1))
+        p.drawLine(QPointF(cx + px(20), cy + dy + ch / 2), QPointF(cx + cw - px(20), cy + dy + ch / 2))
+        p.drawLine(QPointF(cx + cw / 2, cy + dy + px(16)), QPointF(cx + cw / 2, cy + dy + ch - px(16)))
+        if f.rating:
+            stars = ("★" * f.rating, "Your rating")
+        else:
+            stars = (f"★ {f.public_rating:.1f}" if f.public_rating else "", "Public rating")
+        cells = [(f.year, "Released"), stars, (at.hours_text(f.play_seconds) if f.play_seconds else "", "Played"), (f.developer, "Developer")]
+        for n, (value, label) in enumerate(cells):
+            r = QRectF(cx + (n % 2) * cw / 2 + px(16), cy + dy + (n // 2) * ch / 2, cw / 2 - px(32), ch / 2)
+            vf = font(T.display_font, lay["stat_px"] * (0.65 if n == 3 else 0.9), True)
+            p.setFont(vf)
+            p.setPen(white)
+            p.drawText(QRectF(r.x(), r.y() + r.height() * 0.08, r.width(), r.height() * 0.55), int(Qt.AlignmentFlag.AlignCenter), QFontMetricsF(vf).elidedText(value or "-", Qt.TextElideMode.ElideRight, r.width()))
+            p.setFont(font(T.text_font, lay["chip_px"]))
+            p.setPen(QColor(T.fg3))
+            p.drawText(QRectF(r.x(), r.y() + r.height() * 0.6, r.width(), r.height() * 0.32), int(Qt.AlignmentFlag.AlignCenter), label)
+        # overview
+        if f.overview:
+            v.body = (lay["text"], 4, f.overview, font(T.text_font, lay["body_px"]), soft)
         # screenshots
         for i, r in enumerate(lay["shots"]):
             im = v.images["shots"][i] if v.images and i < len(v.images["shots"]) else None
@@ -932,90 +1009,39 @@ class AttractWindow(QWidget):
             else:
                 layers.append((5 + i, at_xy, pm.toImage()))
 
-    def _desc(self, v: SceneView) -> tuple:
-        """(the description as shown, its text as one tall image or None, that text's height). The image is only made for a description taller than
-        its box (and never with Reduce Motion, which shows the first lines only); it is made once per scene."""
-        if v.desc is not None:
-            return v.desc
-        f = v.facts
-        if v.kind != "game" or f is None or not f.overview:
-            v.desc = ("", None, 0.0)
-            return v.desc
-        reduce = self.opt.reduce_motion
-        _x, _y, bw, bh = v.lay["text"]
-        body = at.blurb(f.overview, 220 if reduce else am.DESC_MAX_CHARS)
-        fnt = QFont(T.text_font)
-        fnt.setPixelSize(max(1, round(v.lay["body_px"])))
-        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap)
-        th = QFontMetricsF(fnt).boundingRect(QRectF(0, 0, bw, 100000), flags, body).height()
-        if reduce or th <= bh + 1:
-            v.desc = (body, None, th)
-            return v.desc
-        dpr = self.devicePixelRatioF()
-        img = QImage(math.ceil(bw * dpr), math.ceil((th + 4) * dpr), QImage.Format.Format_ARGB32_Premultiplied)
-        img.setDevicePixelRatio(dpr)
-        img.fill(Qt.GlobalColor.transparent)
-        q = QPainter(img)
-        q.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        q.setFont(fnt)
-        q.setPen(DESC_COLOUR)
-        q.drawText(QRectF(0, 0, bw, th + 4), flags, body)
-        q.end()
-        v.desc = (body, img, th)
-        return v.desc
-
-    def _desc_frame(self, v: SceneView, now: float) -> tuple[QImage, QPointF] | None:
-        """The part of a scrolling description that is in view `now`, as an image the size of its box (its top and bottom edges fade where more text
-        lies beyond), and where the box is. None when the description stands still. The picture is made again only when the text has moved a
-        whole device pixel, so a slow scroll costs a small copy a few dozen times a second, not one per frame."""
-        _body, tall, th = self._desc(v)
-        if tall is None:
-            return None
-        x, y, bw, bh = v.lay["text"]
-        line = v.lay["body_px"] * 1.2
-        off = am.scroll_offset(th, bh, v.seconds - v.text_delay, now - v.started - v.text_delay, line)
-        dpr = tall.devicePixelRatio()
-        off_dev = round(off * dpr)
-        if v.desc_frame is None or v.desc_at != off_dev:
-            w_dev, h_dev = tall.width(), min(math.ceil(bh * dpr), tall.height())
-            img = QImage(w_dev, h_dev, QImage.Format.Format_ARGB32_Premultiplied)
-            img.setDevicePixelRatio(dpr)
-            img.fill(Qt.GlobalColor.transparent)
-            wl, hl = w_dev / dpr, h_dev / dpr
-            q = QPainter(img)
-            q.drawImage(QRectF(0, 0, wl, hl), tall, QRectF(0, off_dev, w_dev, h_dev))
-            over = max(0.0, th - bh)
-            top, bottom = min(1.0, off / line), min(1.0, max(0.0, over - off) / line)  # 0 = nothing hidden on that side
-            edge = min(0.45, line * 0.9 / max(hl, 1.0))
-            fade = QLinearGradient(0, 0, 0, hl)
-            fade.setColorAt(0.0, QColor(0, 0, 0, round(255 * (1.0 - top))))
-            fade.setColorAt(edge, QColor(0, 0, 0, 255))
-            fade.setColorAt(1.0 - edge, QColor(0, 0, 0, 255))
-            fade.setColorAt(1.0, QColor(0, 0, 0, round(255 * (1.0 - bottom))))
-            q.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-            q.fillRect(QRectF(0, 0, wl, hl), fade)
-            q.end()
-            v.desc_frame, v.desc_at = img, off_dev
-        return v.desc_frame, QPointF(x, y)
+    def _paint_logo(self, p, v, text, at_index, font, white) -> None:
+        """The platform's logo, centred in its box; its name where there is no logo."""
+        x, y, lw, lh = box = v.lay["logo"]
+        dy = at_index(0, box)
+        if v.logo is not None and not v.logo.isNull():
+            size = v.logo.deviceIndependentSize()
+            p.drawPixmap(QPointF(x + (lw - size.width()) / 2, y + (lh - size.height()) / 2 + dy), v.logo)
+        else:
+            name = v.scene.system
+            tf, shown = self._fit_title(v, name, lw, v.lay["title_px"] * 0.6, font)
+            text(box, 0, shown, tf, white, Qt.AlignmentFlag.AlignCenter)
 
     def _paint_platform(self, p, v, t, alpha, text, at_index, font, white, soft, eyebrow_font, px) -> None:
         lay, plat = v.lay, v.plat or {}
-        x, y, lw, lh = lay["logo"]
-        dy = at_index(0, lay["logo"])
-        if v.logo is not None:
-            p.drawPixmap(QPointF(x, y + dy), v.logo)
-        else:
-            r = QRectF(x, y + dy, lw, lh)
-            p.setPen(QPen(QColor(255, 255, 255, 140), px(1.5)))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(r, px(10), px(10))
-        text(lay["eyebrow"], 1, "PLATFORM", eyebrow_font, QColor(T.accent_text))
-        tf, shown_title = self._fit_title(v, v.title, lay["title"][2], lay["title_px"], font)
-        text(lay["title"], 2, shown_title, tf, white)
-        line = " · ".join(str(s) for s in (plat.get("year") or "", plat.get("maker") or "", plat.get("blurb") or "") if s)
-        if line:
+        hw = v.images["cover"] if v.images else None
+        if hw is not None:
+            im = type(hw)(hw)
+            im.setDevicePixelRatio(self.devicePixelRatioF())
+            size = im.deviceIndependentSize()
+            bx, by, bw, bh = lay["cover"]
+            dy = at_index(0, (bx, by, bw, bh))
+            p.drawImage(QPointF(bx + (bw - size.width()) / 2, by + (bh - size.height()) / 2 + dy), im)
+        self._paint_logo(p, v, text, at_index, font, white)
+        line = " · ".join(str(s) for s in (plat.get("maker") or "", (not plat.get("overview") and plat.get("blurb")) or "") if s)
+        if plat.get("overview"):
+            v.body = (lay["text"], 3, (line + "\n\n" if line else "") + plat["overview"], font(T.text_font, lay["body_px"]), soft)
+        elif line:
             text(lay["text"], 3, line, font(T.text_font, lay["body_px"]), soft, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap)
-        stats = [(str(plat.get("games", 0)), "GAMES")]
+        released = str(plat.get("year") or "")
+        if plat.get("released"):
+            d = QDate.fromString(plat["released"], "yyyy-MM-dd")
+            released = d.toString("d MMM yyyy") if d.isValid() else released
+        stats = ([(released, "RELEASED")] if released else []) + [(str(plat.get("games", 0)), "GAMES")]
         if plat.get("hours"):
             stats.append((f"{plat['hours']} h", "PLAYED"))
         if plat.get("newest"):
@@ -1083,7 +1109,7 @@ class AttractWindow(QWidget):
                 p.setOpacity(min(1.0, (HINT_S - age) / 2.0))
             else:
                 self._quick.hint_opacity = min(1.0, (HINT_S - age) / 2.0)
-            self._soft_text(p, QRectF(0.5 * w - dx, 0.03 * h + dy, 0.47 * w, 0.05 * h), "Press any key or move the mouse", f, QColor(T.fg3), right=True)
+            self._soft_text(p, QRectF(0.5 * w - dx, 0.03 * h + dy, 0.47 * w, 0.05 * h), "Press any key or move the mouse" if self.opt.mouse_exits else "Press any key or click", f, QColor(T.fg3), right=True)
             if p is not None:
                 p.setOpacity(1.0)
         cur = self._cur
@@ -1099,11 +1125,11 @@ class AttractWindow(QWidget):
             hint = "Enter  Open page     P  Install and play"
         else:
             hint = "Enter  Open page     P  Play"
+        if left:  # only while there is a trailer to hear
+            hint += "     M  " + ("Mute" if self.opt.video_sound else "Unmute")
         self._soft_text(p, QRectF(0.5 * w - dx, 0.93 * h - dy, 0.47 * w, 0.04 * h), hint, f, QColor(T.fg3), right=True)
-        if not self.opt.show_progress:
-            return
         # the scene's progress: the music player's wavy bar, so the two look like one app. It ripples while the show runs; Reduce Motion
-        # holds it as a still, gently waved line. Only drawn when Settings > Idle show > Show the progress bar is on.
+        # holds it as a still, gently waved line.
         reduce = self.opt.reduce_motion
         frac = min(1.0, (now - cur.started) / max(cur.seconds, 0.1))
         strip = p is None

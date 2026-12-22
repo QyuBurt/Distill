@@ -1,4 +1,4 @@
-"""Fetching pictures for many games at once (distill/mediascrape.py): who needs what, the fetching, cancelling, and the words at the end."""
+"""Fetching media for many games at once (distill/mediascrape.py): who needs what, the fetching, cancelling, and the words at the end."""
 from __future__ import annotations
 
 import tempfile

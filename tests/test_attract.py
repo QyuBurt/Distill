@@ -110,63 +110,6 @@ class Facts(Base):
         f = at.facts_for(a, None)
         self.assertEqual((f.overview, f.cover, f.backdrop, f.video, f.album, f.shots), ("", None, None, None, None, []))
 
-    def test_saved_details_are_read_without_a_fetch_whatever_their_age(self):
-        (a,) = self.add("A.chd")
-        store = mock.Mock()
-        store.cache_stale.return_value = {"overview": "Fly fast.", "developers": "Sonic Team", "publishers": "", "genres": "", "released": ""}
-        d = gm.saved_details(a.id, store)
-        self.assertEqual(d.overview, "Fly fast.")
-        store.cache_stale.assert_called_once_with(f"lbg1:{a.id}")
-
-    def test_nothing_saved_or_an_empty_entry_is_no_details(self):
-        store = mock.Mock()
-        store.cache_stale.return_value = None
-        self.assertIsNone(gm.saved_details("x", store))
-        store.cache_stale.return_value = {"overview": "", "developers": ""}
-        self.assertIsNone(gm.saved_details("x", store))
-        store.cache_stale.side_effect = OSError("unreadable")
-        self.assertIsNone(gm.saved_details("x", store))
-        self.assertIsNone(gm.saved_details("x", None))
-
-    def test_the_local_database_gives_details_at_once_and_means_nothing_is_missing(self):
-        (a,) = self.add("A.chd")
-        entry = {"overview": "From the database.", "developer": "Team", "publisher": "Pub", "genres": "RPG", "released": "1997", "year": "1997"}
-        with mock.patch.object(gm.lbdump, "available", return_value=True), mock.patch.object(gm.lbdump, "best", return_value="42"), \
-                mock.patch.object(gm.lbdump, "entry", return_value=entry):
-            d = gm.local_details(a)
-            self.assertEqual((d.overview, d.developers), ("From the database.", "Team"))
-            self.assertFalse(gm.details_missing(a, mock.Mock(cache_stale=mock.Mock(return_value=None))))
-        with mock.patch.object(gm.lbdump, "available", return_value=False):
-            self.assertIsNone(gm.local_details(a))
-
-    def test_details_are_missing_until_saved_or_tried_this_week(self):
-        (a,) = self.add("A.chd")
-        store = mock.Mock()
-        with mock.patch.object(gm.lbdump, "available", return_value=False):
-            store.cache_stale.return_value, store.cache_get.return_value = None, None
-            self.assertTrue(gm.details_missing(a, store))  # never looked up
-            store.cache_get.return_value = {}  # looked up this week, nothing found: not asked again...
-            self.assertFalse(gm.details_missing(a, store))
-            self.assertTrue(gm.details_missing(a, store, retry=True))  # ...unless the player asks to look again
-            store.cache_stale.return_value = {"overview": "Saved."}
-            self.assertFalse(gm.details_missing(a, store, retry=True))
-
-    def test_the_idle_show_provider_reads_saved_details_for_games_never_opened(self):
-        from distill.ui.attract_ctl import Provider
-        calls = []
-
-        def saved(gid, local):
-            calls.append((gid, local))
-            return gm.Details(overview="Saved.") if gid == "a" else None
-
-        p = Provider(self.store, {}, None, {}, saved=saved)
-        self.assertEqual(p.details_of("a").overview, "Saved.")
-        p.details_of("a")
-        self.assertEqual(calls, [("a", True)])  # read once
-        self.assertIsNone(p.details_of("b", local=False))
-        p.details.update({"c": gm.Details(overview="Open page.")})
-        self.assertEqual(p.details_of("c").overview, "Open page.")  # the page's own wins
-
     def test_album_comes_from_the_store(self):
         (a,) = self.add("A.chd")
         store = mock.Mock()

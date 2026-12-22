@@ -1,7 +1,5 @@
-"""The "Find a manual" window. EmuMovies is asked first (when a login is saved in Settings > API Keys): its manual for the game, if it has one, is
-downloaded and used without asking. When EmuMovies has none (or can't be reached, or Stop is pressed) the Internet Archive is searched (see
-manualsearch.py) and the manuals found are listed to pick from. Choosing one downloads it (with a bar and a Stop) to a temporary file and hands
-that back as `path`; the caller keeps it as the game's manual."""
+"""The "Find a manual" window: manuals found online for a game (the Internet Archive; see manualsearch.py), to pick one from. Choosing one
+downloads it (with a bar and a Stop) to a temporary file and hands that back as `path`; the caller keeps it as the game's manual."""
 from __future__ import annotations
 
 import re
@@ -12,7 +10,6 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
-from .. import emumovies, emusets
 from .. import manualsearch as ms
 from . import motion
 from .frameless import FramelessDialog, hairline
@@ -24,19 +21,16 @@ class ManualPickerDialog(FramelessDialog):
     _found = Signal(object, str)  # ([Manual] or None, what went wrong)
     _progress = Signal(int, int)  # (bytes so far, bytes in all or 0)
     _fetched = Signal(object, str)  # (the downloaded file or None, what went wrong)
-    _emu_done = Signal(object, str)  # (EmuMovies' manual, downloaded, or None; why there is none)
 
-    def __init__(self, parent: QWidget, game: str, system: str, platform: str, region: str = "", stem: str = "", emumovies_first: bool = True):
+    def __init__(self, parent: QWidget, game: str, system: str, platform: str, region: str = ""):
         super().__init__(parent, f"Find a manual: {game}", "search", (700, 580), (560, 460))
         self.path: Path | None = None  # the downloaded PDF, once one was chosen
         self._results: list[ms.Manual] = []
         self._alive, self._busy = True, False
         self._cancel = threading.Event()
-        self._game, self._system, self._platform, self._region, self._stem = game, system, platform, region, stem
         ms.sweep_temp()
         outer = self.content
-        self._emu = bool(emumovies_first and emumovies.credentials())  # EmuMovies first, only with a login saved
-        self.status = hint(f"Looking on {'EmuMovies' if self._emu else 'the Internet Archive'} for the manual of {game}...", live=True)
+        self.status = hint(f"Looking on the Internet Archive for the manual of {game}...", live=True)
         self.status.setContentsMargins(22, 14, 22, 0)
         outer.addWidget(self.status)
         self.list = QListWidget()
@@ -86,56 +80,7 @@ class ManualPickerDialog(FramelessDialog):
         self._found.connect(self._on_found)
         self._progress.connect(self._on_progress)
         self._fetched.connect(self._on_fetched)
-        self._emu_done.connect(self._on_emu_done)
         self._sync()
-        if self._emu:
-            self._start_emumovies()
-        else:
-            self._start_search()
-
-    # ---- EmuMovies (first) ----------------------------------------------------------------------------------------
-    def _start_emumovies(self) -> None:
-        self._busy = True
-        self._cancel.clear()
-        self.cancel_btn.setText("Stop")
-        self.cancel_btn.setToolTip("Stop looking on EmuMovies and search the Internet Archive instead")
-        self._sync()
-        safe = re.sub(r"[^\w.-]+", "_", self._game)[:60] or "manual"
-        dest = ms.temp_dir() / f"emumovies_{safe}.pdf"
-
-        def work() -> None:
-            try:
-                got = emusets.find_manual_file(self._game, self._system, self._region, self._stem, dest=dest, stop=self._cancel.is_set,
-                                               progress=lambda done, total: self._send(self._progress, done, total))
-            except emusets.Stopped:
-                self._send(self._emu_done, None, "Skipped EmuMovies.")
-            except OSError:
-                self._send(self._emu_done, None, "EmuMovies could not be reached.")
-            except Exception:  # whatever EmuMovies sent, the Internet Archive is still worth trying
-                self._send(self._emu_done, None, "EmuMovies could not be used.")
-            else:
-                self._send(self._emu_done, got, "" if got is not None else "EmuMovies has no manual for this game.")
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _on_emu_done(self, path, note: str) -> None:
-        if path is not None:  # EmuMovies had it: that is the manual
-            self._busy = False
-            self.path = Path(path)
-            self.accept()
-            return
-        self._busy = False
-        self._cancel.clear()
-        self.cancel_btn.setText("Cancel")
-        self.cancel_btn.setToolTip("")
-        self.run_box.setVisible(False)
-        self.status.setText(f"{note} Looking on the Internet Archive for the manual of {self._game}...")
-        self._sync()
-        self._start_search()
-
-    # ---- the Internet Archive (second) ----------------------------------------------------------------------------
-    def _start_search(self) -> None:
-        game, system, platform, region = self._game, self._system, self._platform, self._region
 
         def work() -> None:
             try:
@@ -215,8 +160,6 @@ class ManualPickerDialog(FramelessDialog):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_progress(self, done: int, total: int) -> None:
-        if not self.run_box.isVisible():  # (EmuMovies' download: the bar appears once it starts)
-            motion.set_visible(self.run_box, True, axis="height")
         mb = done / (1 << 20)
         if total > 0:
             motion.ease_value(self.bar, int(1000 * done / total))
@@ -237,7 +180,7 @@ class ManualPickerDialog(FramelessDialog):
 
     def _cancel_clicked(self) -> None:
         if self._busy:
-            self._cancel.set()  # stops the download (or the look on EmuMovies, after which the Archive is searched); the window stays
+            self._cancel.set()  # stops the download; the window stays so another can be chosen
             self.bar_text.setText("Stopping...")
         else:
             self.reject()

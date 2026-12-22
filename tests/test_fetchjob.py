@@ -1,4 +1,4 @@
-"""The Fetch pictures wizard's engine: what is missing found from ONE read of the media folder (and the same answers as the old per-game
+"""The Fetch media wizard's engine: what is missing found from ONE read of the media folder (and the same answers as the old per-game
 way), the details and video kinds, EmuMovies videos fetched a platform at a time, and a run that can be paused and stopped while the bar
 reads its progress. No Qt, no network."""
 from __future__ import annotations
@@ -183,6 +183,21 @@ class Running(Base):
         self.assertEqual(snap.fraction, 1.0)
         self.assertEqual(snap.found, {"details": 1, "cover": 2, "video": 2})
 
+    def test_a_run_counts_every_platform_and_kind_separately(self):
+        hooks = ms.CoverHooks(lambda g, r: True, lambda g, r: True)
+        jobs = ms.build_jobs([("k1", "Metroid", "SNES", "g1"), ("k2", "Zelda", "SNES", "g2"), ("k3", "Sonic", "Genesis", "g3")], ["cover", "back"], False, hooks)
+        job = fj.FetchJob(jobs, "", False, hooks)
+        done = threading.Event()
+        job.on_done = lambda tally, stopped: done.set()
+        with mock.patch.object(ms, "fetch_one", return_value=False):
+            job.start()
+            self.assertTrue(done.wait(10))
+        rows = job.progress.snapshot().rows
+        self.assertEqual({s: {k: (b.total, b.done) for k, b in kinds.items()} for s, kinds in rows.items()},
+                         {"SNES": {"cover": (2, 2), "back": (2, 2)}, "Genesis": {"cover": (1, 1), "back": (1, 1)}})
+        self.assertEqual(rows["SNES"]["cover"].found, 2)
+        self.assertEqual(rows["SNES"]["back"].missed, 2)
+
     def test_an_emumovies_that_cannot_be_reached_does_not_stop_the_pictures(self):
         hooks = self.hooks([])
         jobs = ms.build_jobs([("k1", "Metroid", "SNES", "g1")], ["cover", "video"], False, hooks)
@@ -328,7 +343,7 @@ class Progress(unittest.TestCase):
         snap = self.p.snapshot()
         self.assertEqual((snap.total, snap.done, len(snap.active)), (5120, 1, 2))
         line = ap.job_line(snap)
-        self.assertTrue(line.startswith("Fetching pictures  |  1 / 5,120  |  Zelda (video), Mario (screenshots)"), line)
+        self.assertTrue(line.startswith("Fetching media  |  1 / 5,120  |  Zelda (video), Mario (screenshots)"), line)
         self.p.finish(b, "video", "missed")
         self.p.finish(c, "shots", "error")
         snap = self.p.snapshot()
@@ -348,6 +363,23 @@ class Progress(unittest.TestCase):
         self.assertIn("Paused", ap.job_line(snap))
         self.p.set_paused(False)
         self.assertAlmostEqual(self.p.snapshot().eta, 90.0)
+
+    def test_each_platform_and_kind_is_counted_with_what_is_being_fetched(self):
+        self.p.start(4, 3, {("SNES", "cover"): 2, ("SNES", "video"): 1, ("Dreamcast", "cover"): 1})
+        t = self.p.begin("Metroid", "cover", "SNES")
+        self.p.set_note("SNES", "video", "Downloading the set: 5 of 90 MB")
+        rows = self.p.snapshot().rows
+        self.assertEqual((rows["SNES"]["cover"].total, rows["SNES"]["cover"].done, rows["SNES"]["cover"].active), (2, 0, ("Metroid",)))
+        self.assertEqual(rows["SNES"]["video"].note, "Downloading the set: 5 of 90 MB")
+        self.assertEqual((rows["Dreamcast"]["cover"].total, rows["Dreamcast"]["cover"].active), (1, ()))  # (listed from the start, waiting)
+        self.p.finish(t, "cover", "found")
+        self.p.finish(self.p.begin("Zelda", "cover", "SNES"), "cover", "missed")
+        self.p.set_note("SNES", "video", "")
+        rows = self.p.snapshot().rows
+        cover = rows["SNES"]["cover"]
+        self.assertEqual((cover.done, cover.found, cover.missed, cover.active), (2, 1, 1, ()))
+        self.assertEqual(rows["SNES"]["video"].note, "")
+        self.assertEqual(self.p.snapshot().done, 2)
 
     def test_the_end_clears_what_is_running_but_keeps_the_counts(self):
         self.p.start(2, 1)

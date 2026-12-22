@@ -159,11 +159,13 @@ class SettingRow(QWidget):
         words = QVBoxLayout()
         words.setSpacing(3)
         self.title = QLabel(title)
-        self.title.setVisible(bool(title))
+        if not title:
+            self.title.hide()  # (never setVisible(True) here: the label has no parent yet, so that would flash it up as a window of its own)
         T.bind_css(self.title, lambda: f"color: {T.fg.name()}; font-weight: 600;")
         self.text = text_label if text_label is not None else hint(text)
         if text_label is None:  # a label of the page's own keeps whatever visibility it has (a status line that hides while empty)
-            self.text.setVisible(bool(text))
+            if not text:
+                self.text.hide()
         words.addWidget(self.title)
         words.addWidget(self.text)
         if under is not None:

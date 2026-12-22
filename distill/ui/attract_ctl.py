@@ -19,16 +19,17 @@ from .. import winpower
 
 INPUT_EVENTS = (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.Wheel, QEvent.Type.TouchBegin)
 DEFAULTS = {"on": False, "minutes": am.IDLE_MINUTES, "favourites": False, "video": True, "clock": True, "today": True, "recent": True,
-            "resonance": False, "awake": False, "progress": False, "hidden": ""}
+            "resonance": False, "awake": False, "mouse": True, "hidden": ""}
 
 
 class IdleWatcher(QObject):
     """Counts the seconds since the player last touched Distill (a key, a click, the mouse, the wheel or a pad) and says `due` when the show may start."""
     due = Signal()
 
-    def __init__(self, parent, config):
+    def __init__(self, parent, config, mouse_counts=lambda: True):
         super().__init__(parent)
         self._config = config  # () -> (enabled, minutes, Blocks)
+        self._mouse_counts = mouse_counts
         self._last = time.monotonic()
         self._paused = False
         self._pad_prev = (0, 0)
@@ -43,7 +44,7 @@ class IdleWatcher(QObject):
             self._pad_timer.start()
 
     def eventFilter(self, obj, ev) -> bool:
-        if ev.type() in INPUT_EVENTS:
+        if ev.type() in INPUT_EVENTS and (ev.type() != QEvent.Type.MouseMove or self._mouse_counts()):
             self._last = time.monotonic()
         return False
 
@@ -88,35 +89,18 @@ class IdleWatcher(QObject):
 class Provider:
     """Feeds the window: which scenes (a round at a time), a game's facts, a platform's numbers. Remembers what it showed."""
 
-    def __init__(self, store, details: dict, media_store, cfg: dict, rng: random.Random | None = None, group_of: dict | None = None, saved=None):
+    def __init__(self, store, details: dict, media_store, cfg: dict, rng: random.Random | None = None, group_of: dict | None = None):
         self.store, self.details, self.media_store, self.cfg = store, details, media_store, cfg
-        self._saved = saved  # a game id -> the details saved for it earlier (or None): the page only holds those of games opened this session
-        self._read: dict[tuple, object] = {}
         self.group_of = group_of if group_of is not None else {}  # a version's id -> the id its pictures are kept under
         self.rng = rng or random.Random()
         self.shown_map = at.load_shown(store)
         self._cands: list[am.Cand] = []
 
     def _all(self) -> list[am.Cand]:
-        released = lambda gid: d.released if (d := self.details_of(gid, local=False)) is not None else ""  # noqa: E731
+        released = lambda gid: d.released if (d := self.details.get(gid)) is not None else ""  # noqa: E731
         self._cands = at.candidates(self.store.games(), self.shown_map, released_of=released, key_of=lambda gid: self.group_of.get(gid, gid),
                                     has_cover=gm.cover_checker())
         return self._cands
-
-    def details_of(self, game_id: str, local: bool = True):
-        """The game's details: those the page holds, else those saved by an earlier look-up, else (with `local`) the local LaunchBox database's;
-        read once each, never fetched from a site here."""
-        if (d := self.details.get(game_id)) is not None:
-            return d
-        if self._saved is None:
-            return None
-        key = (game_id, local)
-        if key not in self._read:
-            try:
-                self._read[key] = self._saved(game_id, local)
-            except Exception:
-                self._read[key] = None
-        return self._read[key]
 
     def build_loop(self, last_system: str = "") -> list[am.Scene]:
         c, now = self.cfg, time.time()
@@ -127,7 +111,7 @@ class Provider:
 
     def facts(self, game_id: str):
         g = self.store.get(game_id)
-        return None if g is None else at.facts_for(g, self.details_of(game_id), self.media_store, key=self.group_of.get(game_id, game_id))
+        return None if g is None else at.facts_for(g, self.details.get(game_id), self.media_store, key=self.group_of.get(game_id, game_id))
 
     def facts_split(self, game_id: str):
         """(the game's words, a function that fills in its files) or None: the words are read here (a database), the function can run on a worker."""
@@ -135,7 +119,7 @@ class Provider:
         if g is None:
             return None
         key = self.group_of.get(game_id, game_id)
-        f = at.facts_words(g, self.details_of(game_id), self.media_store)
+        f = at.facts_words(g, self.details.get(game_id), self.media_store)
 
         def finish(facts=f) -> None:
             at.facts_files(facts, g, key)
@@ -158,7 +142,8 @@ class AttractMixin:
     def _attract_setup(self) -> None:
         self._attract_win = None
         self._attract_provider: Provider | None = None
-        self._attract_watch = IdleWatcher(self, self._attract_idle_config)
+        self._attract_watch = IdleWatcher(self, self._attract_idle_config,
+                                          lambda: (b := getattr(self, "attract_mouse", None)) is None or b.isChecked())
         self._attract_watch.due.connect(lambda: self._attract_start(manual=False))
         QApplication.instance().installEventFilter(self._attract_watch)
         QApplication.instance().aboutToQuit.connect(self._attract_stop)
@@ -182,7 +167,7 @@ class AttractMixin:
             c["minutes"] = s.value()
         if (s := w("attract_scope")) is not None:
             c["favourites"] = s.currentIndex() == 1
-        for key in ("video", "clock", "today", "recent", "resonance", "awake", "progress"):
+        for key in ("video", "clock", "today", "recent", "resonance", "awake", "mouse"):
             if (b := w(f"attract_{key}")) is not None:
                 c[key] = b.isChecked()
         if (e := w("attract_hidden")) is not None:
@@ -218,14 +203,7 @@ class AttractMixin:
         from .attract import AttractOptions
         fmt = QLocale.system().timeFormat(QLocale.FormatType.ShortFormat).upper()
         return AttractOptions(reduce_motion=bool(getattr(self, "reduce_motion", None) and self.reduce_motion.isChecked()), show_clock=cfg["clock"],
-                              clock24="AP" not in fmt, video=cfg["video"], video_sound=False, keep_awake=cfg["awake"], show_progress=cfg["progress"])
-
-    def _attract_saved_details(self, gid: str, local: bool = True):
-        """A game's description and facts without a fetch: what an earlier look-up saved, else what the local LaunchBox database knows."""
-        d = gm.saved_details(gid, getattr(self, "rc_store", None))
-        if d is None and local and (g := self.gm_store.get(gid)) is not None:
-            d = gm.local_details(g)
-        return d
+                              clock24="AP" not in fmt, video=cfg["video"], video_sound=self.gm_store.setting("attract_sound") == "1", keep_awake=cfg["awake"], mouse_exits=cfg["mouse"])
 
     def _attract_start(self, manual: bool = False) -> None:
         if getattr(self, "_attract_win", None) is not None:
@@ -236,10 +214,10 @@ class AttractMixin:
             return
         from .attract import AttractWindow
         self._attract_provider = Provider(self.gm_store, getattr(self, "_gm_details", {}), getattr(self, "media_store", None), cfg,
-                                           group_of=getattr(self, "_gm_group_of", None),
-                                           saved=self._attract_saved_details)
+                                           group_of=getattr(self, "_gm_group_of", None))
         win = AttractWindow(self._attract_provider, self._attract_options(cfg), screen=self.screen())
         win.finished.connect(self._attract_done)
+        win.sound_changed.connect(lambda on: self.gm_store.set_setting("attract_sound", "1" if on else "0"))  # remembered
         self._attract_win = win
         self._attract_watch.pause()
         self.setUpdatesEnabled(False)  # the window under the show is hidden from view, not from Qt: its animations would go on painting at full rate

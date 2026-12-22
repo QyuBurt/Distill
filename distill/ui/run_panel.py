@@ -206,9 +206,9 @@ class RunMixin:
         return ("games", "Getting covers and details") if prog is not None and prog.running() else None
 
     def _fetch_target(self) -> tuple[str, str] | None:
-        """(page, what it is doing) while a Fetch pictures wizard run is going, else None."""
+        """(page, what it is doing) while a Fetch media wizard run is going, else None."""
         job = getattr(self, "_gm_job", None)
-        return ("games", "Fetching pictures") if job is not None and job.progress.running() else None
+        return ("games", "Fetching media") if job is not None and job.progress.running() else None
 
     def _import_target(self) -> tuple[str, str] | None:
         """(page, what it is doing) while a YouTube Music library import runs in the background, else None."""
@@ -237,7 +237,7 @@ class RunMixin:
         bar = getattr(self, "run_bar", None)
         if bar is None or not hasattr(self, "_panel_mode"):
             return
-        jobs = bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target(), self._fetch_target())  # a conversion first, then the download, the Fetch pictures run, the covers, the import
+        jobs = bar_jobs(self._tool_target(), self._dl_target(), self._art_target(), self._import_target(), self._fetch_target())  # a conversion first, then the download, the Fetch media run, the covers, the import
         away = bool(jobs)
         if away:
             view, key, _label = jobs[0]
@@ -268,7 +268,7 @@ class RunMixin:
             prog = self._yti_prog
             more = f"  (+{len(away_jobs) - 1} more)" if len(away_jobs) > 1 else ""
             return PAGE_INFO[key][0] if key in PAGE_INFO else key, prog.detail() + more, round(prog.fraction * 1000)
-        if view == FETCH:  # a Fetch pictures run: how many items are done, which are being fetched, how long it will take
+        if view == FETCH:  # a Fetch media run: how many items are done, which are being fetched, how long it will take
             snap = self._gm_job.progress.snapshot()
             more = f"  (+{len(away_jobs) - 1} more)" if len(away_jobs) > 1 else ""
             return PAGE_INFO[key][0] if key in PAGE_INFO else key, artprogress.job_line(snap, self._art_note()) + more, round(snap.fraction * 1000)
@@ -396,7 +396,7 @@ class RunMixin:
         prog, job = getattr(self, "_gm_progress", None), getattr(self, "_gm_job", None)
         fetching = job is not None and job.progress.running()
         if fetching:
-            self._gm_job_flush()  # covers a Fetch pictures run has found show up in the grid as they arrive
+            self._gm_job_flush()  # covers a Fetch media run has found show up in the grid as they arrive
         running, now = (prog is not None and prog.running()) or fetching, time.monotonic()
         if running != getattr(self, "_art_was_running", False):
             self._art_was_running = running

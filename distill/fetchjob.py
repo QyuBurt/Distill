@@ -1,4 +1,4 @@
-"""A run of the Fetch pictures wizard, kept apart from the window so it outlives it. Nothing here imports Qt.
+"""A run of the Fetch media wizard, kept apart from the window so it outlives it. Nothing here imports Qt.
 
 The wizard chooses; this does. `scan` works out what the chosen games lack (off the UI thread: with thousands of games it is the part
 that used to freeze the window), and `FetchJob` runs the fetching on its own threads, with a Pause / Resume / Stop that the workers honour
@@ -52,10 +52,10 @@ class ScanResult:
     cancelled: bool = False
 
 
-def scan(entries: list[tuple], retry: bool, hooks: ms.CoverHooks | None, cancelled: Callable[[], bool] = lambda: False) -> ScanResult:
+def scan(entries: list[tuple], retry: bool, hooks: ms.CoverHooks | None, cancelled: Callable[[], bool] = lambda: False, replace: bool = False) -> ScanResult:
     """What every game in `entries` lacks, of every kind, in one pass (ticking and unticking kinds and platforms afterwards is just
     ms.select over the answer). Meant for a worker thread."""
-    jobs = ms.build_jobs(entries, ms.ALL_KINDS, retry, hooks, cancelled=cancelled)
+    jobs = ms.build_jobs(entries, ms.ALL_KINDS, retry, hooks, cancelled=cancelled, replace=replace)
     return ScanResult(jobs, ms.count_by_system(jobs), cancelled())
 
 
@@ -63,9 +63,9 @@ class FetchJob:
     """The run itself. `start()` returns at once; `on_done(tally, stopped)` is called from the job's thread when it is over."""
 
     def __init__(self, jobs: list[ms.Job], sgdb_key: str, retry: bool, hooks: ms.CoverHooks | None, *, quality: str | None = None,
-                 use_sets: bool = False, keep_sets: bool = False, on_done: Callable[[ms.Tally, bool], None] | None = None):
+                 use_sets: bool = False, keep_sets: bool = False, replace: bool = False, on_done: Callable[[ms.Tally, bool], None] | None = None):
         self.jobs, self.sgdb_key, self.retry, self.hooks, self.quality, self.on_done = list(jobs), sgdb_key, retry, hooks, quality, on_done
-        self.use_sets, self.keep_sets = use_sets, keep_sets
+        self.use_sets, self.keep_sets, self.replace = use_sets, keep_sets, replace
         self.progress = artprogress.JobProgress()
         self.control = Control()
         self.tally: ms.Tally | None = None
@@ -79,7 +79,11 @@ class FetchJob:
     def start(self) -> None:
         if self._thread is not None:
             return
-        self.progress.start(sum(len(j.wants) for j in self.jobs), len(self.jobs))
+        plan: dict[tuple[str, str], int] = {}
+        for job in self.jobs:
+            for kind in job.wants:
+                plan[(job.system, kind)] = plan.get((job.system, kind), 0) + 1
+        self.progress.start(sum(plan.values()), len(self.jobs), plan)
         self._thread = threading.Thread(target=self._run, daemon=True, name="fetch-pictures")
         self._thread.start()
 
@@ -88,7 +92,7 @@ class FetchJob:
         try:
             tally = ms.scrape(self.jobs, self.sgdb_key, self.retry, lambda p: None, self.control.cancelled, covers=self.hooks,
                               tracker=self.progress, wait=self.control.wait, quality=self.quality,
-                              use_sets=self.use_sets, keep_sets=self.keep_sets)
+                              use_sets=self.use_sets, keep_sets=self.keep_sets, replace=self.replace)
         except Exception:  # noqa: BLE001 - a run that fails ends, and says so, instead of leaving the bar up for ever
             tally.errors += 1
         self.stopped = self.control.cancelled()
