@@ -750,7 +750,7 @@ class AttractWindow(QWidget):
         reduce = self.opt.reduce_motion
         full = QRectF(0, 0, w, h)
         img = v.images["back"] if v.images else None
-        shown_back = self._frame if (self._cur is v and self._frame is not None) else img
+        shown_back = self._frame if (self._cur is v and self._frame is not None and v.lay["panel"]) else img  # platform pages have no video panel
         target = QRectF(*v.lay["panel"]) if v.lay["panel"] else full
         media = (shown_back, target, self._crop_for(shown_back.width(), shown_back.height(), target.width(), target.height())) if shown_back is not None else None
         wash_t = now - self._t0

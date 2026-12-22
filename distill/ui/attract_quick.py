@@ -221,7 +221,7 @@ class QuickShow(QQuickView):
         w, h = show.width(), show.height()
         back = scene.images and scene.images["back"]
         video = base == 100 and show._video_ready
-        frame = show._frame if base == 100 else None
+        frame = show._frame if base == 100 and scene.lay["panel"] else None
         if frame is not None:
             # Only used when the optional QML multimedia plugin is missing.
             if self._frame_key != frame.cacheKey():

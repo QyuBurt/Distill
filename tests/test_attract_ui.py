@@ -108,6 +108,20 @@ class Window(unittest.TestCase):
         self.assertEqual(w.provider.shown_ids[:2], ["a", "b"])
         w.finish("exit")
 
+    def test_a_platform_page_ignores_a_leftover_trailer_frame(self):
+        from PySide6.QtGui import QImage
+        w = self.make()
+        w.begin()
+        for _ in range(6):
+            if w._show.current().kind == "platform":
+                break
+            self.run_for(w, w._cur.seconds + 0.5)
+        self.assertEqual(w._show.current().kind, "platform")
+        w._frame = QImage(64, 48, QImage.Format.Format_RGB32)  # the last picture of the previous game's trailer
+        with mock.patch.object(w, "_corners", side_effect=AssertionError("a platform page has no video panel")):
+            self.assertFalse(w.grab().isNull())
+        w.finish("exit")
+
     def test_enter_opens_and_p_plays_the_shown_game(self):
         from PySide6.QtCore import Qt
         w = self.make()
