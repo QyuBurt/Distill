@@ -99,7 +99,7 @@ class Window(unittest.TestCase):
         for _ in range(30):
             self.app.processEvents()
         for _ in range(3):
-            self.run_for(w, am.SCENE_S + 0.5)
+            self.run_for(w, w._cur.seconds + 0.5)  # a long description keeps its page up longer
             pix = w.grab()
             self.assertFalse(pix.isNull())
             seen.append(w._show.current().kind)

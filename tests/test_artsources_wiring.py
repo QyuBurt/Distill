@@ -127,7 +127,7 @@ class MediaCase(unittest.TestCase):
         self.pairs = [("libretro", "https://x/snap.png"), ("igdb", "https://x/s1.jpg")]
         self.systems = []
 
-        def shot_urls(q, state=None, limit=8):
+        def shot_urls(q, state=None, limit=8, only=None):
             self.systems.append(q.system)
             if state is not None:
                 state.busy = self.busy

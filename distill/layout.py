@@ -630,3 +630,6 @@ def _locked(data: Path):
     finally:
         with contextlib.suppress(OSError):
             lock.rmdir()
+
+# the player's own pictures of each console, shown by attract mode
+HARDWARE_DIR = APP_DIR / "media" / "Hardware"

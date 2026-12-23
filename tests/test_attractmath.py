@@ -373,7 +373,7 @@ class Layout(unittest.TestCase):
     SIZES = ((1280, 720), (1366, 768), (1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160), (1080, 1920))
 
     def rects(self, lay):
-        out = [lay[k] for k in ("cover", "eyebrow", "title", "chips", "text", "logo") if lay.get(k)]
+        out = [lay[k] for k in ("cover", "panel", "card", "eyebrow", "title", "text", "logo") if lay.get(k)]
         return out + list(lay["shots"]) + list(lay["stats"])
 
     def test_everything_is_on_the_screen(self):
@@ -386,24 +386,25 @@ class Layout(unittest.TestCase):
     def test_text_rows_do_not_overlap(self):
         for w, h in self.SIZES:
             lay = am.layout(w, h, "game", True, 3)
-            rows = [lay[k] for k in ("eyebrow", "title", "chips", "text")] + [lay["shots"][0]]
+            rows = [lay[k] for k in ("logo", "eyebrow", "title", "text", "card")]
             for a, b in zip(rows, rows[1:]):
                 self.assertLessEqual(a[1] + a[3], b[1] + 0.01)
 
     def test_the_text_sits_beside_the_cover(self):
         lay = am.layout(1920, 1080, "game", True, 0)
         cx, _cy, cw, _ch = lay["cover"]
-        self.assertGreater(lay["x"], cx + cw)
+        self.assertLess(lay["x"] + lay["width"], cx)  # words on the left, the cover over the panel's edge
+        self.assertLess(cx, lay["panel"][0])
 
     def test_it_scales_with_the_screen(self):
         a, b = am.layout(1920, 1080, "game", True, 3), am.layout(3840, 2160, "game", True, 3)
         self.assertAlmostEqual(b["title_px"] / a["title_px"], 2.0, places=1)
         self.assertAlmostEqual(b["cover"][2] / a["cover"][2], 2.0, places=1)
 
-    def test_three_shots_at_most(self):
-        self.assertEqual(len(am.layout(1920, 1080, "game", True, 8)["shots"]), 3)
+    def test_no_screenshot_strip(self):
+        self.assertEqual(am.layout(1920, 1080, "game", True, 8)["shots"], [])
 
-    def test_platform_scene_has_three_stats_and_a_logo(self):
+    def test_platform_scene_has_four_stats_and_a_logo(self):
         lay = am.layout(1920, 1080, "platform")
-        self.assertEqual(len(lay["stats"]), 3)
+        self.assertEqual(len(lay["stats"]), 4)
         self.assertIsNotNone(lay["logo"])

@@ -25,6 +25,7 @@ keys/
 
 # Everything the app writes when run from a source checkout lives in this one folder (see distill/layout.py)
 /data/
+/media/
 
 # What older versions wrote loose beside the source, in case a checkout has not been migrated yet
 /tools/
@@ -46,7 +47,7 @@ keys/
 *.db-shm
 
 # Dev-tool output
-/devtools/khinsider_probe_report.txt
+/devtools/
 
 zip_project.bat
 
@@ -56,16 +57,10 @@ devtools/emulator_audit_report.md
 
 devtools/emulator_audit.py
 
-distill-project-20261212-1943.zip
-
 clean_for_sharing.bat
 
 Launch-Accelerated.cmd
 
 Launch-Original.cmd
 
-media/Hardware/
-
 RENDERING.md
-
-devtools/

@@ -218,7 +218,7 @@ class PlatformCard(QFrame):
             box.setContentsMargins(8, 6, 8, 6)
             box.setSpacing(0)
             box.addWidget(self._label(f"{n:,}", lambda: T.title, "font-weight: 700;"))
-            box.addWidget(self._label(label, lambda: T.fg3, "font-size: 8pt;"))
+            box.addWidget(self._label(label, lambda: T.fg3, "font-size: 9pt;"))
             tiles.addWidget(tile, 1)
         col.addLayout(tiles)
 

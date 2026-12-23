@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .layout import HARDWARE_DIR
 from . import attractmath as am
 from . import constants
 from . import gamemedia as media
@@ -35,7 +36,7 @@ def _load_info() -> dict[str, dict]:
 
 def hardware_image(*names: str):
     """The picture in media/Hardware (beside the app) named for this platform, or None."""
-    folder = constants.APP_DIR / "media" / "Hardware"
+    folder = HARDWARE_DIR
     key = lambda s: "".join(c for c in s.casefold() if c.isalnum())
     try:
         folder.mkdir(parents=True, exist_ok=True)
