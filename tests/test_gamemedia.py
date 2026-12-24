@@ -281,7 +281,7 @@ class RetroAchievementsTests(MediaCase):
             self.assertIsNone(mm.ra_progress("Switch", "Anything", "me", "key"))  # no console on RetroAchievements
 
     def test_what_can_go_wrong_is_said_in_words(self):
-        with self.assertRaisesRegex(mm.MediaError, "API Keys"):
+        with self.assertRaisesRegex(mm.MediaError, "API keys"):
             mm.ra_progress("SNES", "X", "", "")
 
         def refused(*a, **k):

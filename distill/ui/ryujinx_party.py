@@ -62,7 +62,7 @@ class PartyDialog(FramelessDialog):
     built = Signal(int, object, str)  # token, Manifest or None, error: from the worker thread to this one
 
     def __init__(self, parent, host: bool, games: list[Choice], data: Path | None, build: str) -> None:
-        super().__init__(parent, "Host a party" if host else "Join a party", "gamepad", (700, 680), (560, 500))
+        super().__init__(parent, "Host party" if host else "Join party", "gamepad", (700, 680), (560, 500))
         self.host, self.games, self.data, self.build = host, games, data, build
         self.choice: Choice | None = None
         self.passphrase = lp.new_passphrase() if host else ""
@@ -289,11 +289,11 @@ class PartyMixin:
                            "the same game, update, DLC and mods, sets Ryubing to the same private room, and starts the game. You then make or join the room "
                            "in the game's local play menu."))
         row = QHBoxLayout()
-        host = accent_button("Host a party...")
+        host = accent_button("Host party...")
         host.clicked.connect(lambda: self._party_open(True))
-        join = QPushButton("Join a party...")
+        join = QPushButton("Join party...")
         join.clicked.connect(lambda: self._party_open(False))
-        self.emd_party_restore = QPushButton("Put my Ryubing settings back")
+        self.emd_party_restore = QPushButton("Restore Ryubing settings")
         self.emd_party_restore.clicked.connect(lambda: self._party_restore("Your Ryubing settings are back as they were."))
         for b in (host, join, self.emd_party_restore):
             b.setMinimumHeight(38)  # one height: the accent button is 38 and the plain ones were shorter, so the row looked uneven

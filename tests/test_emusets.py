@@ -91,12 +91,13 @@ class Names(unittest.TestCase):
         self.assertEqual(es.parse_set_name(BOXES), ("cover", ""))
         self.assertEqual(es.parse_set_name(DISCS_EU), ("disc", "Europe"))
         self.assertEqual(es.parse_set_name("Nintendo 64 (Cartridges)(EM 1.0).zip"), ("cart", ""))
-        self.assertIsNone(es.parse_set_name("Sega Dreamcast (Logos)(EM 2.1).zip"))  # (a kind that is not used here)
+        self.assertEqual(es.parse_set_name("Sega Dreamcast (Logos)(EM 2.1).zip"), ("logo", ""))
+        self.assertIsNone(es.parse_set_name("Sega Dreamcast (Boxes-3D)(EM 2.1).zip"))  # (a kind that is not used here)
         self.assertIsNone(es.parse_set_name("AeroWings (Europe) (En,Fr,De).pdf"))
 
     def test_a_platform_lists_its_boxes_and_discs_and_leaves_the_rest(self):
         found = es.art_sets(FakeSession(CREDS), "Dreamcast")
-        self.assertEqual([(f.kind, f.region) for f in found], [("cover", ""), ("disc", "Europe")])  # (every region first)
+        self.assertEqual([(f.kind, f.region) for f in found], [("cover", ""), ("logo", ""), ("disc", "Europe")])  # (every region first)
         self.assertEqual(es.art_sets(FakeSession(CREDS), "Atari 2600"), [])
 
 

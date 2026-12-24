@@ -35,7 +35,7 @@ FILTERS = ("All emulators", "Installed", "Updates available", "Not installed", "
 TILES = (("installed", "installed", 1), ("updates", "updates", 2), ("library", "match your library", 4))  # key, caption, filter it applies
 TILE_TIPS = {"installed": "The emulators you have installed or linked. Press to show only those.",
              "updates": "Installed emulators with a newer version available. Press to show only those.",
-             "library": "Emulators that can play games in your library. This fills in when you run the Library Report (Organise Library > Library Report). Press to show only those."}
+             "library": "Emulators that can play games in your library. This fills in when you run the Library report (Organise Library > Library report). Press to show only those."}
 
 
 
@@ -139,7 +139,7 @@ class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
         head.addWidget(self.em_tiles_row)
         self.em_root_btn = QPushButton("Browse...")
         self.em_root_btn.clicked.connect(self._em_choose_root)
-        symbolize(self.em_root_btn, "folder-open", "Choose the Emulators folder")
+        symbolize(self.em_root_btn, "folder-open", "Choose Emulators folder")
         self.em_scan_btn = QPushButton("Find installed")
         self.em_scan_btn.setToolTip("Look in the Emulators folder and the usual places for emulators you already have, and link them. Nothing is changed.")
         self.em_scan_btn.clicked.connect(lambda: self._em_scan(quiet=False))
@@ -268,8 +268,8 @@ class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
         self.emd_locate = symbolize(QPushButton("I already have it..."), "folder-open", "I already have it...", width=44)
         self.emd_locate.setToolTip("Point Distill at a copy you already installed, so it can launch and update it.")
         menu = QMenu(self.emd_locate)
-        menu.addAction("Choose its folder...", self._em_locate_folder)
-        menu.addAction("Choose its program file...", self._em_locate_file)
+        menu.addAction("Choose folder...", self._em_locate_folder)
+        menu.addAction("Choose program file...", self._em_locate_file)
         self.emd_locate.setMenu(menu)
         self.emd_remove = QPushButton("Uninstall")
         self.emd_remove.clicked.connect(self._em_remove)
@@ -278,8 +278,8 @@ class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
         self.emd_unfork.clicked.connect(self._em_remove_fork)
         self.emd_logo_btn = QPushButton("Edit")  # the logo is found automatically; this is for putting a better one in its place
         logo_menu = QMenu(self.emd_logo_btn)
-        logo_menu.addAction("Choose a picture...", self._em_choose_logo)
-        self.emd_logo_reset = logo_menu.addAction("Look for the automatic logo again", self._em_reset_logo)
+        logo_menu.addAction("Choose picture...", self._em_choose_logo)
+        self.emd_logo_reset = logo_menu.addAction("Revert logo", self._em_reset_logo)
         self.emd_logo_btn.setMenu(logo_menu)
         self.emd_logo_btn.setMinimumHeight(40)
         danger = (f"QPushButton:hover {{ background: {T.btn_danger[0].name()}; border-color: {T.btn_danger[1].name()}; color: {T.bad.name()}; }}")
@@ -836,7 +836,7 @@ class EmulatorMixin(CoresMixin, LdnMixin, PartyMixin):
             links.append(("Website", e.website))
         if e.repo and e.source == "github":
             links += [("GitHub", f"https://github.com/{e.repo}"), ("All releases", f"https://github.com/{e.repo}/releases"),
-                      ("Report an issue", f"https://github.com/{e.repo}/issues")]
+                      ("Report issue", f"https://github.com/{e.repo}/issues")]
         accent = T.accent_text.name()
         self.emd_links.setText("".join(f'<p style="margin: 0 0 8px 0;"><a href="{html.escape(u, quote=True)}" style="color: {accent}; '
                                        f'text-decoration: none;">{t}&nbsp;&nbsp;↗</a></p>' for t, u in links))

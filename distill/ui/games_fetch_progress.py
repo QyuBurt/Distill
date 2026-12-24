@@ -18,10 +18,10 @@ from .games_widgets import ElideLabel
 from .theme import T
 from .widgets import hint
 
-ORDER = ("details", "cover", "back", "disc", "shots", "video", "manual")
-LABELS = {"details": "Game details", "cover": "Covers", "back": "Backgrounds", "disc": "Discs and cartridges", "shots": "Screenshots", "video": "Videos",
+ORDER = ("details", "cover", "back", "disc", "logo", "shots", "video", "manual")
+LABELS = {"details": "Game details", "cover": "Covers", "back": "Backgrounds", "disc": "Discs and cartridges", "logo": "Logos", "shots": "Screenshots", "video": "Videos",
           "manual": "Manuals"}
-ICONS = {"details": "info", "cover": "image", "back": "layout", "disc": "disc", "shots": "grid", "video": "play", "manual": "book"}
+ICONS = {"details": "info", "cover": "image", "back": "layout", "disc": "disc", "logo": "image", "shots": "grid", "video": "play", "manual": "book"}
 
 
 def _bar(width: int, height: int) -> QProgressBar:

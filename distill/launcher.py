@@ -128,7 +128,7 @@ def prepare_recomp(ident: str, *, rc_store: rc.Store | None = None, detach: bool
     rc_store = rc_store or rc.Store()
     inst = rc_store.installed(ident)
     if inst is None:
-        raise LaunchError("That project isn't installed any more. Install it on the PC Recomps page, then export your library to Sunshine again.")
+        raise LaunchError("That project isn't installed any more. Install it on the PC recomps page, then export your library to Sunshine again.")
     name = next((r.game or r.name for r in rc.load_catalog() if r.id == ident), ident)
     try:
         proc = rc.launch(inst, detach=detach)

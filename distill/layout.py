@@ -633,3 +633,6 @@ def _locked(data: Path):
 
 # the player's own pictures of each console, shown by attract mode
 HARDWARE_DIR = APP_DIR / "media" / "Hardware"
+
+# attract mode as the player arranged it in the editor
+ATTRACT_LAYOUT_FILE = CONFIG_DIR / "attract_layout.json"

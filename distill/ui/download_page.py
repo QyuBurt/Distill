@@ -97,7 +97,7 @@ class DownloadMixin:
         self.dl_torrent_btn.clicked.connect(self._dl_open_torrents)
         self.dl_search_btn = symbolize(QPushButton("Search torrents"), "search", "Search for a torrent by name and add it to the list", width=44)
         self.dl_search_btn.clicked.connect(self._dl_search_torrents)
-        self.dl_clear_btn = symbolize(QPushButton("Clear the links"), "eraser", "Empty the Links box", width=44)
+        self.dl_clear_btn = symbolize(QPushButton("Clear links"), "eraser", "Empty Links box", width=44)
         self.dl_clear_btn.clicked.connect(self.dl_url_text.clear)
         self.dl_status = hint("", live=True)
         top = QHBoxLayout()  # one slim row: the box, and the one thing to press beside it
@@ -125,7 +125,7 @@ class DownloadMixin:
         self.dl_post.setToolTip("What to do with .zip, .7z and .rar files once every download has finished. "
                                 "7z and rar need 7-Zip installed.")
         self.dl_post.currentIndexChanged.connect(lambda *_: self._dl_save_soon())
-        self.dl_organize = ToggleCheckBox("Then open Sort by System")
+        self.dl_organize = ToggleCheckBox("Then open Sort by system")
         self.dl_organize.setToolTip("When everything finished without errors, open the Organise page on the "
                                     "download folder so you can scan and sort it.")
         self.dl_organize.toggled.connect(lambda *_: self._dl_save_soon())
@@ -150,12 +150,12 @@ class DownloadMixin:
                                       "starts. Finished files are skipped and partial ones resume.")
         self.dl_autoresume.toggled.connect(lambda *_: self._dl_save_soon())
         # (the "Watch clipboard for links" option lives in Settings > Downloads, with the other download options)
-        dest = Expander("Save & Finish", expanded=True)
+        dest = Expander("Save & finish", expanded=True)
         dest.setProperty("settings_id", "Save Location")  # the fold state saved under its old name carries over
         dest.add(self.dl_dest)
         dest.add(hairline())
         self.dl_after = AfterFold("After downloads")  # chosen once and left: folded to a line that says what it will do
-        for item in (labelled("When finished", self.dl_post), self.dl_organize, labelled("Run a command when finished", self.dl_command),
+        for item in (labelled("When finished", self.dl_post), self.dl_organize, labelled("Run command when finished", self.dl_command),
                      labelled("Computer, when finished", self.dl_power), self.dl_autoresume):
             self.dl_after.body_lay.addWidget(item)
         dest.add(self.dl_after)
@@ -196,11 +196,11 @@ class DownloadMixin:
         self.dl_filter.setAcceptDrops(False)
         self.dl_filter.setMaximumWidth(260)
         self.dl_filter.textChanged.connect(lambda *_: self._dl_filter_timer.start())
-        select = symbolize(QPushButton("Select all"), "select-all", "Select every file in the list", width=44)
+        select = symbolize(QPushButton("Select all"), "select-all", "Select all files", width=44)
         select.clicked.connect(lambda: self._dl_select(True))
         clear = symbolize(QPushButton("Select none"), "select-none", "Untick every file", width=44)
         clear.clicked.connect(lambda: self._dl_select(False))
-        remove = symbolize(QPushButton("Remove selected"), "trash", "Remove the selected files from the list", width=44, danger=True)
+        remove = symbolize(QPushButton("Remove selected"), "trash", "Remove selected files from list", width=44, danger=True)
         remove.clicked.connect(lambda: self._dl_delete(sorted(self.dl_checked)))
         # the toolbar acts on the list: find files, tick them, drop them (the one destructive button sits apart, at the end)
         bar.addWidget(self.dl_filter)
@@ -271,7 +271,7 @@ class DownloadMixin:
     def _torrent_ready(self, network: bool) -> bool:
         """libtorrent installed and, for anything that touches the swarm, the privacy settings chosen."""
         if import_libtorrent() is None:
-            self._info("Torrent Support", NEEDS_LIBTORRENT)
+            self._info("Torrent support", NEEDS_LIBTORRENT)
             return False
         cfg = load_torrent_settings()
         if network and cfg["require_vpn"] and not cfg["adapter"]:
@@ -453,7 +453,7 @@ class DownloadMixin:
         if self._org_sources and "bysystem" in self.pages:
             self._org_sources[0].setText(folder)
             self._show_page("bysystem")
-            self._toast("The download folder is ready in Sort by System. Press Scan to see what's there.", "ok", 8000)
+            self._toast("The download folder is ready in Sort by system. Press Scan to see what's there.", "ok", 8000)
 
     def _dl_prio(self) -> set[int]:
         return self.__dict__.setdefault("dl_priority", set())
@@ -810,7 +810,7 @@ class DownloadMixin:
         choices.append(("Cancel", "reject"))
         if live:
             detail += "\n\nDownloads in progress are stopped first."
-        picked, _tick = msgbox.ask(self, "question", "Delete Downloads", f"Remove {what} from the list?", choices, default=0,
+        picked, _tick = msgbox.ask(self, "question", "Delete downloads", f"Remove {what} from the list?", choices, default=0,
                                    escape=len(choices) - 1, informative=detail)
         if picked < 0 or picked == len(choices) - 1:
             return
@@ -876,7 +876,7 @@ class DownloadMixin:
         self.dl_status.setText(f"Deleted {count} file(s) from disk." + (f" {len(problems)} couldn't be deleted." if problems else ""))
         if problems:
             lines = [f"  - {p}" for p in problems[:12]] + ([f"  ...and {len(problems) - 12} more"] if len(problems) > 12 else [])
-            self._warn("Some Files Couldn't Be Deleted", "They are no longer in the list, but are still on disk:\n\n"
+            self._warn("Some files couldn't be deleted", "They are no longer in the list, but are still on disk:\n\n"
                        + "\n".join(lines))
 
     def _start_download(self, only: list[int] | None = None) -> None:
@@ -897,7 +897,7 @@ class DownloadMixin:
         threads = min(DL_MAX_PARALLEL, max(1, self.dl_threads.value()))
         is_torrent = [self.dl_files[i].url.startswith("torrent:") for i in picks]
         if any(is_torrent) and not all(is_torrent):
-            self._error("Mixed Selection", "Torrent files and web files can't be downloaded in the same run. "
+            self._error("Mixed selection", "Torrent files and web files can't be downloaded in the same run. "
                                            "Deselect one kind and start again.")
             return
         jobs = [(i, self.dl_files[i]) for i in picks]
@@ -1068,7 +1068,7 @@ class DownloadMixin:
                 + "\n\nPartial downloads are kept, so a retry resumes where each one stopped.\n\n"
                   "Retry the failed files now?")
         retry, cancel = QMessageBox.StandardButton.Retry, QMessageBox.StandardButton.Cancel
-        if msgbox.warning(self, "Downloads Finished with Errors", text, retry | cancel, retry) == retry:
+        if msgbox.warning(self, "Downloads finished with errors", text, retry | cancel, retry) == retry:
             self._start_download(only=[i for i, _name, _why in sm.failures])
         else:
             self._dl_run_after_actions(sm)

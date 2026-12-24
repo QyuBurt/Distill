@@ -210,7 +210,7 @@ def parse_listing(data: dict, source_url: str):
 def list_entries(url: str, exe: Path | None = None, run: Callable = subprocess.run):
     exe = exe or find_exe()
     if not exe:
-        raise YtdlpError("Video sites need yt-dlp. It is downloaded in Settings > Tools > Download Tools.")
+        raise YtdlpError("Video sites need yt-dlp. It is downloaded in Settings > Tools > Download tools.")
     try:
         done = run([str(exe), "--flat-playlist", "-J", "--no-warnings", "--", strip_prefix(url)], capture_output=True,
                    text=True, encoding="utf-8", errors="replace", timeout=180, stdin=subprocess.DEVNULL,

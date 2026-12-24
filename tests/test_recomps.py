@@ -551,7 +551,7 @@ class ForgeTests(Isolated):
         gh = recomp(repo="owner/name")
         self.assertEqual(rc.source_name(gh), "GitHub")
         self.assertEqual(rc.repo_links(gh), [("GitHub", "https://github.com/owner/name"), ("All releases", "https://github.com/owner/name/releases"),
-                                            ("Report an issue", "https://github.com/owner/name/issues")])
+                                            ("Report issue", "https://github.com/owner/name/issues")])
         forge = recomp(repo="MagicBeanDev/Longshot", host="https://git.magicbean.dev")
         self.assertEqual((rc.source_name(forge), rc.forge_kind(forge.host)), ("git.magicbean.dev", "gitea"))
         self.assertEqual(rc.repo_links(forge)[1], ("All releases", "https://git.magicbean.dev/MagicBeanDev/Longshot/releases"))

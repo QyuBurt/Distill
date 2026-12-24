@@ -168,7 +168,7 @@ def _ftp(url: str, dest_dir: Path, progress: Progress, stop: Callable[[], bool])
 def _with_ytdlp(url: str, dest_dir: Path, progress: Progress, stop: Callable[[], bool], exe: Path | None, ffmpeg: bool | None) -> Path:
     exe = exe or ytdlp.find_exe()
     if not exe:
-        raise TrailerError("YouTube trailers need yt-dlp. It is downloaded in Settings > Tools > Download Tools.")
+        raise TrailerError("YouTube trailers need yt-dlp. It is downloaded in Settings > Tools > Download tools.")
     cmd = command(exe, url, dest_dir, ytdlp.ffmpeg_found() if ffmpeg is None else ffmpeg)
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",

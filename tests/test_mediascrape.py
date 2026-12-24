@@ -74,7 +74,7 @@ class BuildJobsTests(Base):
     def test_one_job_for_each_game_with_what_it_lacks(self):
         jobs = ms.build_jobs(self.ENTRIES, ms.KINDS)
         self.assertEqual([j.key for j in jobs], ["a", "b"])  # versions of a game share their pictures: one job
-        self.assertEqual(jobs[0].wants, ["back", "disc", "shots"])
+        self.assertEqual(jobs[0].wants, ["back", "disc", "logo", "shots"])
 
     def test_only_the_kinds_asked_for(self):
         jobs = ms.build_jobs(self.ENTRIES, ["disc", "back"])

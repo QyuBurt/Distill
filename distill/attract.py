@@ -121,6 +121,9 @@ class Facts:
     backdrop: Path | None = None
     shots: list[Path] = field(default_factory=list)
     video: Path | None = None
+    logo: Path | None = None
+    media: Path | None = None  # the game's own disc or cartridge
+    media_kind: str = ""  # 'disc' | 'cart' | ''
     album: object | None = None  # the chosen soundtrack album, if any
 
 
@@ -165,6 +168,9 @@ def facts_files(f: Facts, game, key: str, shots: int = 3) -> Facts:
     f.backdrop = media.cached_backdrop(key)
     f.shots = [p for p in media.cached_screenshots(key) if p.is_file()][:shots]
     f.video = media.cached_video(key)
+    f.logo = media.cached_logo(key)
+    f.media_kind = media.media_kind(game.system)
+    f.media = media.cached_media_art(key, f.media_kind) if f.media_kind else None
     return f
 
 

@@ -105,7 +105,8 @@ def build(xml, dest: Path, progress: Callable[[int], None] | None = None) -> int
                 if gid and file:
                     db.execute("INSERT INTO images VALUES (?,?,?,?)", (gid, file, _text(el, "Type"), _text(el, "Region")))
             elif tag == "Platform" and el.find("Name") is not None:  # (a Game also has a <Platform>, which is only text)
-                notes[_text(el, "Name").casefold()] = {"notes": _text(el, "Notes"), "released": _text(el, "ReleaseDate")[:10]}
+                notes[_text(el, "Name").casefold()] = {"notes": _text(el, "Notes"), "released": _text(el, "ReleaseDate")[:10],
+                                                     **{key: _text(el, tag) for key, tag in _PLATFORM_FIELDS.items()}}
             else:
                 continue
             el.clear()  # (the XML is large: nothing is kept once it is in the index)
@@ -129,10 +130,22 @@ def build(xml, dest: Path, progress: Callable[[int], None] | None = None) -> int
     return games
 
 
+_PLATFORM_FIELDS = {"developer": "Developer", "manufacturer": "Manufacturer", "cpu": "Cpu", "memory": "Memory", "graphics": "Graphics",
+                    "sound": "Sound", "display": "Display", "media": "Media", "players": "MaxControllers"}
+
+
 def platform_notes(name: str) -> dict:
     """LaunchBox's {notes, released} for a platform ({} until the database has been downloaded or imported again)."""
     try:
-        return json.loads(DB_FILE.with_name("lb_platforms.json").read_text(encoding="utf-8")).get(name.casefold()) or {}
+        found = json.loads(DB_FILE.with_name("lb_platforms.json").read_text(encoding="utf-8"))
+        key = lambda s: "".join(c for c in s.casefold() if c.isalnum())
+        index = {}
+        for lb_name, info in found.items():  # also without the maker in front: "PlayStation Vita" is "Sony Playstation Vita"
+            first, _, rest = lb_name.partition(" ")
+            if rest and first in ("sony", "sega", "nintendo", "microsoft", "nec", "snk", "commodore"):
+                index.setdefault(key(rest), info)
+        index.update({key(k): v for k, v in found.items()})
+        return index.get(key(name)) or {}
     except (OSError, ValueError):
         return {}
 
@@ -320,7 +333,7 @@ def images(lb_id: str) -> dict[str, list[str]] | None:
     from . import gamemedia as mm  # (late: gamemedia imports this module)
     out: dict[str, list[str]] = {"screenshots": [], "fanart": []}
     order = ("front", "front+fan", "other", "other+fan", "back", "back+fan")
-    media: dict[str, dict[str, list[str]]] = {k: {o: [] for o in order} for k in ("disc", "cart")}
+    media: dict[str, dict[str, list[str]]] = {k: {o: [] for o in order} for k in ("disc", "cart", "logo")}
     try:
         rows = db.execute("SELECT file, type, region FROM images WHERE id = ?", (str(lb_id),)).fetchall()
     except sqlite3.Error:

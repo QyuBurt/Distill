@@ -112,7 +112,7 @@ class GameCard(QFrame):
         self.show_file = QPushButton("Show game file")
         self.show_file.setMinimumHeight(34)
         self.show_file.clicked.connect(self.showRequested)
-        symbolize(self.show_file, "folder-open", "Show the game's file in its folder", width=36)
+        symbolize(self.show_file, "folder-open", "Show game file in folder", width=36)
         self.confirm = QPushButton("Mark as correct")  # (icon only, like its neighbours: the words are its tooltip)
         self.confirm.setMinimumHeight(34)
         self.confirm.clicked.connect(self.confirmRequested)

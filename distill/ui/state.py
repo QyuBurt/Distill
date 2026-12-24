@@ -41,12 +41,12 @@ DOWNLOAD_TOOLS = ("ytdlp", "ffmpeg")
 
 # The Settings window lists every tool once, in two groups: tool key -> label.
 TOOL_GROUPS: dict[str, dict[str, str]] = {
-    "Disc Image Tools": {"chdman": "CHDMan", "dolphin": "DolphinTool", "maxcso": "maxcso", "xdvdfs": "xdvdfs"},
-    "PlayStation Tools": {"shadplus": "ShadPS4Plus PKG_Extractor", "anyps5": "pkg-to-anyps5",
+    "Disc image tools": {"chdman": "CHDMan", "dolphin": "DolphinTool", "maxcso": "maxcso", "xdvdfs": "xdvdfs"},
+    "PlayStation tools": {"shadplus": "ShadPS4Plus PKG_Extractor", "anyps5": "pkg-to-anyps5",
                           "relinker": "AnyPS5 relinker", "zarchive": "ZArchive (.zar)", "ps3qdd": "PS3Dec (PS3QDD)"},
-    "Switch Tools": {"nscb": "nscb_rust (NSZ / XCZ / merge)", "hactoolnet": "hactoolnet (decrypts NSP / XCI)",
+    "Switch tools": {"nscb": "nscb_rust (NSZ / XCZ / merge)", "hactoolnet": "hactoolnet (decrypts NSP / XCI)",
                      "nup": "nup (.nup packer)"},
-    "Download Tools": {"ytdlp": "yt-dlp", "ffmpeg": "ffmpeg"},
+    "Download tools": {"ytdlp": "yt-dlp", "ffmpeg": "ffmpeg"},
 }
 
 

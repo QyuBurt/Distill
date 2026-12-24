@@ -71,7 +71,7 @@ class SourceDialog(FramelessDialog):
         foot.setContentsMargins(20, 12, 20, 14)
         foot.setSpacing(8)
         if any(c.recommended for c in choices):
-            reset = QPushButton("Use the recommended one")
+            reset = QPushButton("Use recommended")
             reset.setAutoDefault(False)
             reset.clicked.connect(self._reset)
             foot.addWidget(reset)

@@ -55,15 +55,15 @@ class TitleDialog(FramelessDialog):
         lay.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignHCenter)
 
         buttons = QHBoxLayout()
-        self.detect_btn = symbolize(QPushButton("Detect Icon"), "wand", "Detect Icon", width=44)
+        self.detect_btn = symbolize(QPushButton("Detect icon"), "wand", "Detect icon", width=44)
         self.detect_btn.setToolTip("Look for a picture named like this title (in the artwork folder, then beside the source).")
         self.detect_btn.clicked.connect(self._detect)
-        self.upload_btn = symbolize(QPushButton("Upload Icon..."), "upload", "Upload Icon...", width=44)
+        self.upload_btn = symbolize(QPushButton("Upload icon..."), "upload", "Upload icon...", width=44)
         self.upload_btn.clicked.connect(self._upload)
         buttons.addWidget(self.detect_btn)
         buttons.addWidget(self.upload_btn)
         lay.addLayout(buttons)
-        self.online_btn = QPushButton("Find Icon Online")
+        self.online_btn = QPushButton("Find icon online")
         self.online_btn.setToolTip("Looks for a square icon for the name typed here (else the game's own name): switchiconshowdown.com first, "
                                    "then SteamGridDB. Gives up after 10 seconds.")
         self.online_btn.clicked.connect(self._find_online)
@@ -160,7 +160,7 @@ class TitleDialog(FramelessDialog):
             self._show_icon("")
 
     def _upload(self) -> None:
-        path, _f = QFileDialog.getOpenFileName(self, "Choose an Icon", self._icon or str(self.entry.files[0].parent), IMAGE_FILTER)
+        path, _f = QFileDialog.getOpenFileName(self, "Choose icon", self._icon or str(self.entry.files[0].parent), IMAGE_FILTER)
         if path:
             self._icon = path
             self._show_icon(path)
@@ -224,7 +224,7 @@ class TitleDialog(FramelessDialog):
     def _finish_search(self, note: str) -> None:
         self._poll.stop()
         self._search = None
-        self.online_btn.setText("Find Icon Online")
+        self.online_btn.setText("Find icon online")
         self.icon_note.setText(note)
 
     def accept(self) -> None:

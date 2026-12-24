@@ -82,9 +82,9 @@ if TYPE_CHECKING:
 
 # the Start button's text for each conversion page: "Start" and what the page does, in the same words as its title
 START_LABELS = {
-    "chd": "Start CHD Compression", "cso": "Start CSO Compression", "ps3": "Start PS3 Conversion",
-    "pkg": "Start PS4 PKG Extraction", "pkg5": "Start PS5 PKG Extraction", "rvz": "Start RVZ Compression",
-    "xbox": "Start Xbox Repack", "zar": "Start ZAR Compression",
+    "chd": "Start CHD compression", "cso": "Start CSO compression", "ps3": "Start PS3 conversion",
+    "pkg": "Start PS4 PKG extraction", "pkg5": "Start PS5 PKG extraction", "rvz": "Start RVZ compression",
+    "xbox": "Start Xbox repack", "zar": "Start ZAR compression",
 }
 # ...and what it says while that page's run is going (the button is greyed out then, so it reads as a status)
 BUSY_LABELS = {
@@ -498,17 +498,17 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
 
     def closeEvent(self, event) -> None:
         if self.org_busy and not self._ask(
-                "Confirm Exit", "Games are still being moved into folders.\n\nExit anyway? (Use Undo Last Run "
+                "Confirm exit", "Games are still being moved into folders.\n\nExit anyway? (Use Undo Last Run "
                                 "next time to reverse a half-finished run.)"):
             event.ignore()
             return
         if self.is_processing and not self._ask(
-                "Confirm Exit", "A batch is currently running!\n\nClosing now will instantly abort it. "
+                "Confirm exit", "A batch is currently running!\n\nClosing now will instantly abort it. "
                                 "Active conversions are stopped and partial files deleted. Are you sure?"):
             event.ignore()
             return
         if self.dl_runner is not None and not self._ask(
-                "Confirm Exit", "A download is currently running!\n\nClosing now will stop it. "
+                "Confirm exit", "A download is currently running!\n\nClosing now will stop it. "
                                 "Partly downloaded files are kept and resume next time. Are you sure?"):
             event.ignore()
             return
@@ -668,7 +668,7 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
         bar.setFixedHeight(self.FOOTER_H)
         bl.setContentsMargins(16 - AuraButton.GLOW, 2, 16, 2)  # the glow needs room
         bl.setSpacing(10)
-        self.start_btn = AuraButton("Start Batch Conversion")  # drifting gradient and glow while a batch runs
+        self.start_btn = AuraButton("Start batch conversion")  # drifting gradient and glow while a batch runs
         self.start_btn.clicked.connect(self._start_processing)
         self.pause_btn = PressButton("Pause")
         self.pause_btn.set_symbols({"Pause": "pause", "Resume": "play"})  # symbols: their words are in the tooltips (Ctrl+P / Ctrl+.)
@@ -1188,7 +1188,7 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
         has_torbox = bool(torbox_key())
         click = "  Click to see what is on your account." if has_torbox else ""
         states.append((provider.name, "ok", "default downloader: key saved" + (click if provider.key == "torbox" else ""))
-                      if provider else ("Debrid", "bad", "no downloader: add a TorBox or other debrid key under Settings > API Keys > Downloads"))
+                      if provider else ("Debrid", "bad", "no downloader: add a TorBox or other debrid key under Settings > API keys > Downloads"))
         if has_torbox and provider is not None and provider.key != "torbox":  # TorBox has a key but isn't first in line
             states.append(("TorBox", "ok", "key saved." + click))
         self.markers.set_states(states)
@@ -1311,10 +1311,10 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
         elif self.org_busy:
             text = getattr(self, "_org_label", "Working...")
         else:
-            text = ("Save Selected Soundtracks" if page == "sound" else "Start Download" if mode == "dl"
+            text = ("Save selected soundtracks" if page == "sound" else "Start download" if mode == "dl"
                     else self._sw_start_label() if mode == "switch"
                     else self._org_start_text(page) if mode == "org"
-                    else START_LABELS.get(mode, "Start Batch"))
+                    else START_LABELS.get(mode, "Start batch"))
         if self.start_btn.text() != text:
             self.start_btn.setText(text)
         target = self._dl_target() if dl else self._tool_target()
@@ -1406,16 +1406,16 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
         if mode != "zar":  # folders are packed as they are
             opts.add(tv.extract)
         tv.verify.setText({
-            "chd": "Verify each CHD right after conversion (runs in parallel)",
-            "rvz": "Verify each RVZ right after conversion",
+            "chd": "Verify each CHD after conversion (runs in parallel)",
+            "rvz": "Verify each RVZ after conversion",
             "cso": "Verify each CSO after conversion (decompressed and compared with the source file)",
             "pkg": "Check each extraction (title files present) - always on",
             "pkg5": "Check each extraction (app0/ or source/ written) - always on",
             "zar": "Verify each .zar after packing (unpacked again and every file compared with the folder; slow)",
             "ps3": "Check each result (PARAM.SFO readable, files complete) - always on",
-            "xbox": "Verify each XISO right after conversion (content checksum compared with the source ISO)",
+            "xbox": "Verify each XISO after conversion (content checksum compared with the source ISO)",
         }[mode])
-        tv.delete.setText("Delete the original folders after they are packed successfully" if mode == "zar"
+        tv.delete.setText("Delete original folders after successful packing" if mode == "zar"
                           else "Delete original files after successful conversion/verification")
         opts.add(tv.verify)
         opts.add(tv.delete)
@@ -1435,26 +1435,31 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
             card.add(v)
 
         if mode == "chd":
-            card = Expander("CHD Settings", expanded=True)
+            card = Expander("CHD settings", expanded=True)
+            card.setProperty("settings_id", "CHD Settings")  # keeps the saved fold state from the old title
             form(card, "Compression", self.chd_compression)
             side_lay.addWidget(card)
         if mode == "cso":
-            card = Expander("CSO Settings", expanded=True)
+            card = Expander("CSO settings", expanded=True)
+            card.setProperty("settings_id", "CSO Settings")  # keeps the saved fold state from the old title
             form(card, "Compression", self.cso_speed)
             side_lay.addWidget(card)
         if mode == "rvz":
-            card = Expander("RVZ Settings", expanded=True)
+            card = Expander("RVZ settings", expanded=True)
+            card.setProperty("settings_id", "RVZ Settings")  # keeps the saved fold state from the old title
             card.add(self.rvz_scrub)
             form(card, "Compression level", self.rvz_level)
             card.add(hint(f"zstd 1-{RVZ_MAX_LEVEL}: step right for smaller files, left for faster conversion."))
             side_lay.addWidget(card)
         if mode == "ps3":
-            card = Expander("PS3 Settings", expanded=True)
+            card = Expander("PS3 settings", expanded=True)
+            card.setProperty("settings_id", "PS3 Settings")  # keeps the saved fold state from the old title
             form(card, "Output", self.ps3_output)
             card.add(hint("A .dkey beside the ISO wins, else one with the same name in the Keys folder. Results are named 'Game Name - Title ID'.", tip="Keys: a .dkey beside the ISO wins, else one with the same name in the Keys folder (PS3QDD's own Keys folder is used automatically).  Results are named 'Game Name - Title ID' from PARAM.SFO.  A loose folder needs room for the decrypted ISO as well while it is unpacked (a temp folder from Performance is used if set)."))
             side_lay.addWidget(card)
         if mode == "pkg":
-            card = Expander("PS4 PKG Settings", expanded=True)
+            card = Expander("PS4 PKG settings", expanded=True)
+            card.setProperty("settings_id", "PS4 PKG Settings")  # keeps the saved fold state from the old title
             form(card, "Folder layout", self.pkg_layout)
             card.add(hint('One folder per PKG, named after the file. shadPS4 layout: game, -UPDATE folder, and addcont for DLC.', tip='One folder per PKG: named after each file.  |  shadPS4 layout: a game in CUSAxxxxx, its update in CUSAxxxxx-UPDATE, DLC in addcont/CUSAxxxxx/<label>.'))
             self.pkg_merge.setToolTip("A game and the updates for it in the source folder (same title ID) become one patched game folder: each update is laid over the game in version order and the game's param.sfo takes the newest version. The update .pkg files are used up (deleted with the game if you selected that); an update with no game in the folder is extracted on its own.")
@@ -1463,7 +1468,8 @@ class DistillWindow(AttractMixin, DropMixin, RunMixin, OrganizeMixin, PatchViewM
             card.add(self.pkg_zar)
             side_lay.addWidget(card)
         if mode == "pkg5":
-            card = Expander("PS5 PKG Settings", expanded=True)
+            card = Expander("PS5 PKG settings", expanded=True)
+            card.setProperty("settings_id", "PS5 PKG Settings")  # keeps the saved fold state from the old title
             lbl = QLabel("What is this extraction for?")
             lbl.setObjectName("cardTitle")
             card.add(lbl)

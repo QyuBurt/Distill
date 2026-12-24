@@ -121,7 +121,7 @@ def read_picture(path: str) -> bytes:
 
 def pick_picture(parent, say) -> bytes | None:
     """Ask for a picture file and read it. `say` is shown the reason when it can't be used; None when cancelled or unusable."""
-    path, _ = QFileDialog.getOpenFileName(parent, "Choose a cover", "", "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;All files (*)")
+    path, _ = QFileDialog.getOpenFileName(parent, "Choose cover", "", "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;All files (*)")
     if not path:
         return None
     try:
@@ -434,7 +434,7 @@ class AddRecompDialog(FramelessDialog):
         self._cover_off = False  # the cover that is kept on disk is to be taken off
         self._cover_on_disk = False  # there is a cover for this project on disk
         self._touched: set[str] = set(["name", "game", "system", "description", "website"] if existing else [])  # fields the person has typed in
-        self.setWindowTitle(f"Edit {existing.name}" if existing else "Add a recomp")
+        self.setWindowTitle(f"Edit {existing.name}" if existing else "Add recomp")
         outer = self.content
 
         # the body scrolls, so opening Additional details never makes the window taller than the screen
@@ -467,9 +467,9 @@ class AddRecompDialog(FramelessDialog):
         tools = QHBoxLayout()
         tools.setSpacing(8)
         tools.addStretch(1)
-        self.search_btn = _icon_button("search", "Search SteamGridDB for a cover")
-        self.upload_btn = _icon_button("upload", "Upload a cover from this computer")
-        self.delete_btn = _icon_button("trash", "Remove the cover", danger=True)
+        self.search_btn = _icon_button("search", "Search SteamGridDB for cover")
+        self.upload_btn = _icon_button("upload", "Upload cover from this computer")
+        self.delete_btn = _icon_button("trash", "Remove cover", danger=True)
         self.search_btn.clicked.connect(self._search_cover)
         self.upload_btn.clicked.connect(self._upload_cover)
         self.delete_btn.clicked.connect(self._remove_cover)
@@ -690,7 +690,7 @@ class AddRecompDialog(FramelessDialog):
     def _search_cover(self) -> None:
         key = self.store.sgdb_key()
         if not key:
-            self._say("Searching SteamGridDB needs a free API key. Add yours under Settings > API Keys > Games & artwork, then try again.", "warn")
+            self._say("Searching SteamGridDB needs a free API key. Add yours under Settings > API keys > Games & artwork, then try again.", "warn")
             return
         dlg = CoverSearchDialog(self, key, self.game.text().strip() or self.name.text().strip())
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:

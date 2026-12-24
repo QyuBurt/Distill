@@ -1238,7 +1238,7 @@ def inspect_fork(parent: Emulator, repo: str, store: rc.Store, catalog: Iterable
         facts = json.loads(rc._get(f"https://api.github.com/repos/{repo}", store.token(), "application/vnd.github+json"))
     except urllib.error.HTTPError as exc:
         rep.error = ("That repository doesn't exist, or it is private." if exc.code == 404 else
-                     "GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API Keys > Updates." if exc.code in (403, 429) else f"GitHub answered {exc.code}.")
+                     "GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API keys > Updates." if exc.code in (403, 429) else f"GitHub answered {exc.code}.")
         return rep
     except (urllib.error.URLError, OSError, ValueError):
         rep.error = "Couldn't reach GitHub."
@@ -1411,7 +1411,7 @@ def fetch_logo_best(em: Emulator, sgdb_key: str = "", fetch: Callable[[str], byt
             _set_logo_source(em, "explicit")
         return path
     if not sgdb_key:
-        _note(em, "no SteamGridDB key is set (Settings > API Keys > Games & artwork), so the owner's picture is used")
+        _note(em, "no SteamGridDB key is set (Settings > API keys > Games & artwork), so the owner's picture is used")
         path = fetch_logo(em, fetch)
         if path is not None and not logo_source(em):
             _set_logo_source(em, "avatar")

@@ -113,7 +113,7 @@ class ConvertHubMixin:
                 cards.append(card)
                 self.cv_cards[key] = card
             lay.addWidget(self._cv_grid(cards))
-        lay.addLayout(section_header("Organise your library"))
+        lay.addLayout(section_header("Organise library"))
         cards = []
         for key in organise_keys():
             card = ConverterCard(key, PAGE_INFO[key][0], PAGE_INFO[key][1])

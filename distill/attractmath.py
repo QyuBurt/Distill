@@ -441,6 +441,47 @@ def _stack(rows: list[tuple[str, float]], gap: float, centre: float) -> dict[str
     return out
 
 
+def player_figures(s: float, players: int) -> tuple:
+    """The "Max players" figures at body size `s`: (figures, label_x). Each figure is (head, shoulders), two (x, y, w, h) boxes measured
+    from the left edge and the middle of the line. Shoulders is the whole ellipse; only its top half is drawn. Up to four players, a
+    figure each; beyond that one figure, and label_x is where "× N" starts."""
+    head, wide, tall, neck, gap = .56 * s, 1.0 * s, .62 * s, .08 * s, .30 * s
+    top = -(head + neck + tall) / 2
+    figures = [((x + (wide - head) / 2, top, head, head), (x, top + head + neck, wide, 2 * tall))
+               for x in (n * (wide + gap) for n in range(players if players <= 4 else 1))]
+    return figures, (wide + .45 * s if players > 4 else None)
+
+
+MEDIA_DEGREES_PER_SECOND = 14.0  # the disc's turn, as on the game's page
+
+
+MEDIA_OUT_AT_S, MEDIA_OUT_S = 1.8, 0.9  # the case is fully in at 1.8 s; then its disc or cartridge slides out
+
+
+def media_slide(rect: tuple, cover: tuple, kind: str, out: float) -> tuple:
+    """`rect` (from media_rect) when `out` (0..1) of the way from hidden behind the case to its place: a cartridge rises out of
+    the top, a disc or UMD moves out of the right-hand side."""
+    x, y, w, h = rect
+    cx, cy, cw, _ch = cover
+    out = min(max(out, 0.0), 1.0)
+    if kind == "cart":
+        return x, cy + (y - cy) * out, w, h
+    hidden = cx + max(0.0, cw - w)
+    return hidden + (x - hidden) * out, y, w, h
+
+
+def media_rect(cover: tuple, kind: str, shape: str, scale: float, aspect: float, corner: float) -> tuple:
+    """Where a game's disc or cartridge goes behind its cover (x, y, w, h). A disc or UMD is centred on the cover's right edge; a cartridge
+    pokes half way up out of the top. `scale` is mediashape's, `aspect` the picture's height over its width."""
+    x, y, cw, ch = cover
+    if kind == "cart":
+        w = cw * scale
+        return x + (cw - w) / 2, y - w * aspect / 2, w, w * aspect
+    w = min(ch * scale, ch - 2 * corner)
+    h = w * aspect if shape == "umd" else w
+    return x + cw - w / 2, y + (ch - h) / 2, w, h
+
+
 def layout(w: float, h: float, kind: str = "game", has_cover: bool = True, n_shots: int = 0) -> dict:
     """Big Box "Colorful" arrangement. Games: words and a stats card on the left, media panel on the right, cover over the seam.
     Platforms: hardware on the left, words on the right. Sizes follow the screen's height."""
@@ -452,15 +493,25 @@ def layout(w: float, h: float, kind: str = "game", has_cover: bool = True, n_sho
         ys = {"eyebrow": (.24, .035), "title": (.28, .15), "text": (.23, .44)}
         out["stats"] = [(x + (i % 2) * width / 2, (.70 + .10 * (i // 2)) * h, width / 2, .09 * h) for i in range(4)]
     else:
-        x, width = .05 * w, .27 * w
+        x, width = .05 * w, .25 * w
         out["panel"] = (.37 * w, .023 * h, .617 * w, .90 * h)
         if has_cover:
             cw = min(.197 * w, .36 * h)
-            out["cover"] = (.37 * w - cw * .13, .26 * h, cw, .48 * h)
-        ys = {"eyebrow": (.21, .03), "title": (.25, .15), "text": (.42, .25)}
+            out["cover"] = (.3475 * w - cw * .13, .26 * h, cw, .48 * h)
+        ys = {"eyebrow": (.095, .025), "title": (.12, .15), "text": (.29, .40)}
         out["card"] = (x, .71 * h, width, .19 * h)
     lw = min(width, .32 * h)
     out.update(x=x, width=width, logo=(x + (width - lw) / 2, .12 * h, lw, .08 * h))  # centred over the words, the same on both kinds
     for name, (top, tall) in ys.items():
         out[name] = (x, top * h, width, tall * h)
+    if kind != "platform":  # the platform's logo sits in the panel's top right corner, level with the clock
+        out["logo"] = (.987 * w - .095 * w - .012 * w, .039 * h, .095 * w, .032 * h)
+    if kind == "platform":  # logo, description, three facts, the specs; hardware and four figures to the right
+        x, width = .05 * w, .42 * w
+        right, rw = .525 * w, .425 * w
+        out.update(x=x, width=width, logo=(x + (width - .32 * h) / 2 if width > .32 * h else x, .095 * h, min(width, .32 * h), .065 * h),
+                   eyebrow=(x, .165 * h, width, .012 * h), title=(x, .165 * h, width, .012 * h), text=(x, .185 * h, width, .40 * h),
+                   facts=[(x + i * width / 3, .605 * h, width / 3, .08 * h) for i in range(3)], specs=(x, .69 * h, width, .175 * h),
+                   cover=(right, .13 * h, rw, .53 * h),
+                   stats=[(right + (i % 2) * rw / 2, (.70 + .10 * (i // 2)) * h, rw / 2, .085 * h) for i in range(4)])
     return out

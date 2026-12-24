@@ -30,7 +30,7 @@ class Hub(unittest.TestCase):
             self.assertTrue(title and items)
 
     def test_the_hub_leads_the_tools_group_and_is_described(self):
-        self.assertEqual(dict(NAV_GROUPS)["TOOLS"][0], ("convert", "All Tools"))  # the hub leads its group of converters
+        self.assertEqual(dict(NAV_GROUPS)["TOOLS"][0], ("convert", "All tools"))  # the hub leads its group of converters
         self.assertTrue(PAGE_INFO["convert"][0] and PAGE_INFO["convert"][1])
         self.assertTrue(PAGE_DETAIL["convert"] and PAGE_CHIP["convert"])
 

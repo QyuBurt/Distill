@@ -53,7 +53,7 @@ def after_summary(unpack: str, organise: bool, command: str, power: str, resume:
     if unpack and not unpack.startswith("Nothing"):
         parts.append(unpack[0].lower() + unpack[1:])
     if organise:
-        parts.append("open Sort by System")
+        parts.append("open Sort by system")
     if command.strip():
         parts.append("run a command")
     armed = bool(power) and power != "Nothing"

@@ -6,7 +6,7 @@ from typing import Callable
 from . import gamemedia as mm
 from . import recomps as rc
 
-KINDS = ("cover", "back", "disc", "shots")
+KINDS = ("cover", "back", "disc", "logo", "shots")
 
 
 def allowed(key: str, system: str, kind: str, gid: str) -> bool:

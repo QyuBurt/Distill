@@ -212,7 +212,7 @@ class SoundtrackMixin(DiscordMixin):
             "Off:  <Save to>/Soundtracks/<Album>/01 - Title.flac\n\n"
             "RomM:  <Games directory>/<platform>/<Game>/soundtrack/01 - Title.flac\n"
             "The game is found by the name you searched for (right-click an album > Match to game... to pick it).")
-        self.st_folder_btn = icon_button("folder", "Choose the games directory...", label="Games directory")
+        self.st_folder_btn = icon_button("folder", "Choose games directory...", label="Games directory")
         self.st_folder_btn.clicked.connect(self._st_pick_folder)
         self.st_mode_hint = hint("")  # where tracks go right now (_st_mode_changed words it)
         self.st_quality = StageSwitch()  # two choices: drawn as a segmented pill
@@ -327,7 +327,7 @@ class SoundtrackMixin(DiscordMixin):
         body_row.addWidget(self.q_panel)
         outer.addWidget(self.st_bar)  # the search bar stays put above everything: every tab, an artist's page, an open album
         outer.addLayout(body_row, 1)
-        self.q_toggle = IconButton("list", "Show the queue (Ctrl+Shift+Q)", 34, 18)
+        self.q_toggle = IconButton("list", "Show queue (Ctrl+Shift+Q)", 34, 18)
         self.q_toggle.clicked.connect(lambda: self._queue_toggle())
         holder = QWidget()  # room around the button, so the tab strip's edge does not clip it
         hl = QHBoxLayout(holder)
@@ -371,7 +371,7 @@ class SoundtrackMixin(DiscordMixin):
         self.st_retry_btn = QPushButton("Retry failed")
         self.st_retry_btn.setVisible(False)
         self.st_retry_btn.clicked.connect(self._st_retry_failed)
-        symbolize(self.st_retry_btn, "refresh", "Retry the tracks that failed")
+        symbolize(self.st_retry_btn, "refresh", "Retry failed tracks")
         self.st_select_btn = QPushButton("Select all")  # "Deselect all" once anything is selected
         self.st_select_btn.setToolTip("Select every track of the open album (or of every album found, when none is open)")
         self.st_select_btn.clicked.connect(self._st_toggle_select_all)
@@ -714,7 +714,7 @@ class SoundtrackMixin(DiscordMixin):
             b.setFixedSize(46, 36)
         clear = QPushButton("Clear queue")
         clear.clicked.connect(self._queue_clear)
-        symbolize(clear, "trash", "Clear the queue")
+        symbolize(clear, "trash", "Clear queue")
         for b in (self.q_shuffle, self.q_repeat, clear):
             bar.addWidget(b)
         T.bind(self.q_repeat, self._queue_style_buttons)  # (and again whenever the queue is redrawn)
@@ -1129,14 +1129,14 @@ class SoundtrackMixin(DiscordMixin):
         return name.strip() if ok else ""
 
     def _pl_create(self) -> None:
-        if name := self._pl_ask_name("New Playlist", "Name:"):
+        if name := self._pl_ask_name("New playlist", "Name:"):
             pid = self.media_store.create_playlist(name)
             self._pl_reload_picker()
             self.pl_pick.setCurrentIndex(max(self.pl_pick.findData(pid), 0))
 
     def _pl_rename(self) -> None:
         cur = self._pl_current()
-        if cur != FAVOURITES and (name := self._pl_ask_name("Rename Playlist", "Name:", self.media_store.playlist_name(cur))):
+        if cur != FAVOURITES and (name := self._pl_ask_name("Rename playlist", "Name:", self.media_store.playlist_name(cur))):
             self.media_store.rename_playlist(cur, name)
             self._pl_reload_picker()
 
@@ -1145,7 +1145,7 @@ class SoundtrackMixin(DiscordMixin):
         if cur == FAVOURITES:
             return
         name = self.media_store.playlist_name(cur)
-        if msgbox.question(self, "Delete Playlist", f"Delete the playlist '{name}'? The albums stay as they are.") \
+        if msgbox.question(self, "Delete playlist", f"Delete the playlist '{name}'? The albums stay as they are.") \
                 == QMessageBox.StandardButton.Yes:
             self.media_store.delete_playlist(cur)
             self._pl_reload_picker()
@@ -1161,7 +1161,7 @@ class SoundtrackMixin(DiscordMixin):
         sub.addAction("New playlist...").triggered.connect(lambda: self._pl_add_new(r, indexes))
 
     def _pl_add_new(self, r: SoundRow, indexes: list[int]) -> None:
-        if name := self._pl_ask_name("New Playlist", "Name:", r.album.title):
+        if name := self._pl_ask_name("New playlist", "Name:", r.album.title):
             self._pl_add(r, indexes, self.media_store.create_playlist(name))
 
     def _pl_add(self, r: SoundRow, indexes: list[int], pid: int) -> None:
@@ -1399,7 +1399,7 @@ class SoundtrackMixin(DiscordMixin):
         section = SettingsSection("Your library", "music")
         back = icon_button("save", "Back up library...", label="Back up library")
         back.clicked.connect(self._media_backup)
-        restore = icon_button("folder-open", "Restore from a backup...", label="Restore from backup")
+        restore = icon_button("folder-open", "Restore from backup", label="Restore from backup")
         restore.clicked.connect(self._media_restore)
         self.yti_btn = icon_button("download", "Import from YouTube Music...")  # becomes a Stop button while an import runs
         self.yti_btn.clicked.connect(self._yti_start)
@@ -1438,7 +1438,7 @@ class SoundtrackMixin(DiscordMixin):
         self._yti_prog = ytimport.ImportProgress()
         self._yti_prog.update(0, len(plan.albums) + len(plan.artists), "")
         self._runbar_sync()  # the bar along the bottom comes up, on whatever page is showing
-        set_symbol(self.yti_btn, "stop", "Stop the import", danger=True)
+        set_symbol(self.yti_btn, "stop", "Stop import", danger=True)
         self.yti_status.setText(f"Found {plural(plan.songs, 'song')}: {plural(len(plan.albums), 'album')} and "
                                 f"{plural(len(plan.artists), 'artist')}. Starting...")
         threading.Thread(target=self._yti_worker, args=(self._yti_token, plan, self._yti_stop), daemon=True).start()
@@ -1494,7 +1494,7 @@ class SoundtrackMixin(DiscordMixin):
         self._home_following_refresh()
 
     def _media_backup(self) -> None:
-        path, _filter = QFileDialog.getSaveFileName(self, "Back up the library", str(Path.home() / "distill-media-backup.json"),
+        path, _filter = QFileDialog.getSaveFileName(self, "Back up library", str(Path.home() / "distill-media-backup.json"),
                                                     "Backup (*.json)")
         if not path:
             return
@@ -1506,7 +1506,7 @@ class SoundtrackMixin(DiscordMixin):
         self._toast(f"Backed up to {path}", "ok", 8000)
 
     def _media_restore(self) -> None:
-        path, _filter = QFileDialog.getOpenFileName(self, "Restore from a backup", str(Path.home()), "Backup (*.json)")
+        path, _filter = QFileDialog.getOpenFileName(self, "Restore from backup", str(Path.home()), "Backup (*.json)")
         if not path:
             return
         try:
@@ -2217,7 +2217,7 @@ class SoundtrackMixin(DiscordMixin):
             dest = self._st_games_dir
         elif other_folder:
             start = self._clean(self.st_dest.text()) or str(self._st_default_dir())
-            folder = QFileDialog.getExistingDirectory(self, "Save Soundtracks to", start)
+            folder = QFileDialog.getExistingDirectory(self, "Save soundtracks to", start)
             if not folder:
                 return
             dest = Path(folder)
@@ -2234,13 +2234,13 @@ class SoundtrackMixin(DiscordMixin):
         if len(items) == 1 and plan.ambiguous:
             game, hits = next(iter(plan.ambiguous.items()))
             labels = [str(e.folder.relative_to(dest)) for e in hits]
-            label, ok = msgbox.get_item(self, "Which Game?", f"'{game}' matches more than one game:", labels, 0, False)
+            label, ok = msgbox.get_item(self, "Which game?", f"'{game}' matches more than one game:", labels, 0, False)
             if not ok:
                 return
             plan = st.plan_save(items, mode, dest, scan, {**picks, game: hits[labels.index(label)]})
         if not plan.files and mode == st.SAVE_ROMM and len(items) == 1:
             why = plan.skipped[0][1] if plan.skipped else "no match"
-            ask = msgbox.question(self, "Game Not Found", f"'{items[0][0]}': {why}.\n\nSave it to your Downloads folder instead?")
+            ask = msgbox.question(self, "Game not found", f"'{items[0][0]}': {why}.\n\nSave it to your Downloads folder instead?")
             if ask != QMessageBox.StandardButton.Yes:
                 return
             mode, dest = st.SAVE_STANDARD, self._st_default_dir()
@@ -2290,7 +2290,7 @@ class SoundtrackMixin(DiscordMixin):
         self._st_mode_changed(save=False)
         skipped = (f" Skipped {len(notes)}: " + "; ".join(f"{g} ({why})" for g, why in notes[:3])) if notes else ""
         if not rows:
-            self.st_status.setText("Those tracks are already saved there (see Files & Torrents)." + skipped)
+            self.st_status.setText("Those tracks are already saved there (see Files & torrents)." + skipped)
             for r, _ in entries:
                 r.finalized = True
             return
@@ -2485,9 +2485,9 @@ class SoundtrackMixin(DiscordMixin):
         if self._st_mode() == st.SAVE_ROMM:
             menu.addAction("Match to game...").triggered.connect(lambda: self._st_match_game(r))
             if r.match_folder:
-                menu.addAction("Clear the matched game").triggered.connect(lambda: self._st_clear_match(r))
+                menu.addAction("Clear matched game").triggered.connect(lambda: self._st_clear_match(r))
         menu.addSeparator()
-        menu.addAction("Remove from the list").triggered.connect(lambda: self._st_remove_games([r]))
+        menu.addAction("Remove from list").triggered.connect(lambda: self._st_remove_games([r]))
         menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
         menu.deleteLater()
 
@@ -2517,7 +2517,7 @@ class SoundtrackMixin(DiscordMixin):
             rel = str(e.folder.relative_to(self._st_games_dir)) + ("" if e.is_dir else "  (loose file)")
             labels[rel] = e
         current = next((i for i, e in enumerate(labels.values()) if e.folder == r.match_folder), 0)
-        label, ok = msgbox.get_item(self, "Match to Game", f"Which game is '{r.album.title}' the soundtrack of?",
+        label, ok = msgbox.get_item(self, "Match to game", f"Which game is '{r.album.title}' the soundtrack of?",
                                     list(labels), current, False)
         if ok and label in labels:
             r.match_folder = labels[label].folder

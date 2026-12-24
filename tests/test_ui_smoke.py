@@ -14,6 +14,7 @@ except ImportError:  # pragma: no cover
 
 if sys.platform != "win32":  # Windows' offscreen plugin has no fonts and can crash; the normal one works without showing windows
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ["DISTILL_NO_LOGO_FETCH"] = "1"  # window tests never go to the network
 from distill import soundtracks as st
 from tests.helpers import IsolatedSoundtrackFiles
 from tests.helpers import enter
@@ -1051,7 +1052,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
             win = self.make_window()
             self.addCleanup(win.close)
             self.assertEqual([win.settings_list.item(i).text() for i in range(win.settings_list.count())],
-                             ["Tools", "Downloads", "API Keys", "General", "Games", "Sidebar"])
+                             ["Tools", "Downloads", "API keys", "General", "Games", "Sidebar"])
             self.assertEqual(set(win.api_keys.edits), {"sgdb", "github", "ra_user", "ra"})
             for name, edit in win.api_keys.edits.items():  # a user name isn't a secret; every key is hidden
                 want = QLineEdit.EchoMode.Normal if name == "ra_user" else QLineEdit.EchoMode.Password
@@ -1139,11 +1140,11 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         titles = lambda: {s.findChild(QLabel, "cardTitle").text(): s._filter_state[0] for s in downloads.findChildren(SettingsSection)}  # noqa: E731
         win.settings_search.setText("proxy")
         found = titles()
-        self.assertTrue(found["Speed Limit"])  # its Proxy row matched
+        self.assertTrue(found["Speed limit"])  # its Proxy row matched
         self.assertFalse(found["Schedule"])
-        self.assertFalse(found["Torrent Privacy"])
+        self.assertFalse(found["Torrent privacy"])
         win.settings_search.setText("torrent privacy")  # a title alone is enough
-        self.assertTrue(titles()["Torrent Privacy"])
+        self.assertTrue(titles()["Torrent privacy"])
         win.settings_search.setText("")
         self.assertTrue(all(titles().values()))
 
@@ -1189,8 +1190,8 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
     def test_the_report_page_says_run_report_until_a_scan_has_found_something(self):
         win = self.make_window()
         self.addCleanup(win.close)
-        self.assertEqual(win._org_start_text("report"), "Run Report")  # not "Rename Selected Files", its first step's words
-        self.assertEqual(win._org_start_text("fix"), "Rename Selected Files")  # the other pages keep their first step's words
+        self.assertEqual(win._org_start_text("report"), "Run report")  # not "Rename selected files", its first step's words
+        self.assertEqual(win._org_start_text("fix"), "Rename selected files")  # the other pages keep their first step's words
         st = win.org["report"]
         st.findings = [object()]
         self.assertEqual(win._org_start_text("report"), st.tool.apply_label)  # once there is something, what Start will do to it
@@ -1641,7 +1642,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win = self.make_window()
         self.addCleanup(win.close)
         win._show_page("sound")
-        self.assertEqual(win.start_btn.text(), "Save Selected Soundtracks")
+        self.assertEqual(win.start_btn.text(), "Save selected soundtracks")
         self.assertFalse(hasattr(win, "st_download_btn"))
 
     def test_sound_page_has_no_start_pause_stop_bar_but_the_downloads_page_keeps_it(self):
@@ -2239,7 +2240,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.addCleanup(win.close)
         win._show_page("sound")
         self.assertEqual(win._current_mode(), "dl")
-        self.assertEqual(win.start_btn.text(), "Start Download")
+        self.assertEqual(win.start_btn.text(), "Start download")
 
     def test_organise_pages_are_grouped_into_steps(self):
         from distill.organize import Finding
@@ -2284,7 +2285,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         win = self.make_window()
         self.addCleanup(win.close)
         win._show_page("chd")
-        self.assertEqual(win.start_btn.text(), "Start CHD Compression")
+        self.assertEqual(win.start_btn.text(), "Start CHD compression")
         win.is_processing = True
         win._begin_run_label("chd")
         self.assertEqual(win.start_btn.text(), "Compressing...")
@@ -2292,7 +2293,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertEqual(win.start_btn.text(), "Compressing...")
         win.is_processing = False
         win._update_start_text()
-        self.assertEqual(win.start_btn.text(), "Start Download")
+        self.assertEqual(win.start_btn.text(), "Start download")
         win.is_processing = True
         win._begin_run_label("dl")
         self.assertEqual(win.start_btn.text(), "Downloading...")
@@ -2323,11 +2324,11 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertFalse(win.run_bar.isHidden())  # the one progress bar: up on the running page too, not only on other pages
         win._show_page("fix")
         self.assertFalse(win.run_bar.isHidden())
-        self.assertEqual(win.run_bar.title, "CHD Compression")
+        self.assertEqual(win.run_bar.title, "CHD compression")
         self.assertIn("Compressing", win.run_bar.detail)
         win.pb_total.setValue(420)
         self.assertEqual(win.run_bar.value, 420)  # follows the overall progress bar
-        self.assertIn("CHD Compression", win.start_btn.toolTip())
+        self.assertIn("CHD compression", win.start_btn.toolTip())
         win._run_bar_clicked()
         self.assertEqual(win.current_page, "chd")
         self.assertFalse(win.run_bar.isHidden())  # still up while the job runs, and clicking it there changes nothing
@@ -2452,7 +2453,7 @@ class WindowSmokeTests(IsolatedSoundtrackFiles):
         self.assertTrue(fold.body.isHidden())
         win.dl_organize.setChecked(True)
         win.dl_power.setCurrentIndex(1)
-        self.assertIn("open Sort by System", fold.summary.text())
+        self.assertIn("open Sort by system", fold.summary.text())
         self.assertIn("then sleep the computer", fold.summary.text())
         fold.head.setChecked(True)  # the controls inside are the same widgets, and are reachable
         self.assertFalse(fold.body.isHidden())

@@ -39,7 +39,7 @@ class Service(NamedTuple):
 
 GAMES = (
     Service("sgdb", "SteamGridDB",
-            "Free, from steamgriddb.com > Preferences > API. Gives PC Recomps posters in one portrait size, Games covers and "
+            "Free, from steamgriddb.com > Preferences > API. Gives PC recomps posters in one portrait size, Games covers and "
             "backgrounds, and emulators their community icons.",
             "https://www.steamgriddb.com/profile/preferences/api",
             (("sgdb", "API key", "SteamGridDB API key (optional)", True),), "Enter a key first."),
@@ -149,7 +149,7 @@ class ApiKeysPanel(QWidget):
         if problem := apikeys.problem():
             lay.addWidget(hint(f"Saved keys couldn't be read: {problem}. Enter them again to replace them."))
 
-        self.games = KeyFolder("Games & artwork", "For the Games, PC Recomps and Emulators pages. Skip these and everything still works, "
+        self.games = KeyFolder("Games & artwork", "For the Games, PC recomps and Emulators pages. Skip these and everything still works, "
                                                   "with plainer pictures.")
         for service in GAMES:
             self.games.add(self._card(service))
@@ -157,7 +157,7 @@ class ApiKeysPanel(QWidget):
         lay.addWidget(self.games)
 
         self.downloads = KeyFolder(
-            "Downloads & file hosts", "Sign-ins for the Files & Torrents page: file hosts that need an account, debrid services and "
+            "Downloads & file hosts", "Sign-ins for the Files & torrents page: file hosts that need an account, debrid services and "
                                       "torrent search.",
             tip="With a TorBox API key, torrents are looked up in TorBox's cache first: cached files download straight from TorBox "
                 "over HTTPS, and only what isn't cached falls back to torrenting.")

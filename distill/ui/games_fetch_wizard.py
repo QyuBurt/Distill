@@ -41,22 +41,23 @@ STEP_NOTES = {
     REVIEW: "This is what will be fetched. It runs in the background: the bar along the bottom of the window shows how it is going, and you can keep using Distill.",
     PROGRESS: "Closing this window does not stop the fetching. The bar along the bottom of the window shows where it is; open Fetch media again to pause or stop it.",
 }
-KIND_ICONS = {ms.DETAILS: "info", "cover": "image", "back": "layout", "disc": "disc", "shots": "grid", ms.VIDEO: "play", ms.MANUAL: "book"}
+KIND_ICONS = {ms.DETAILS: "info", "cover": "image", "back": "layout", "disc": "disc", "logo": "image", "shots": "grid", ms.VIDEO: "play", ms.MANUAL: "book"}
 # (kind, the words, what it is) in the order a run does them
 CHOICES = (
     (ms.DETAILS, "Game details", "Description, developer, publisher, year and genre from LaunchBox, and the link to the game's LaunchBox entry that its pictures come from. Anything you typed is kept."),
     ("cover", "Covers", "Box art from LaunchBox, SteamGridDB (when you have added its key) and the other places you switched on."),
     ("back", "Backgrounds", "The wide picture at the top of a game's page."),
+    ("logo", "Logos", "The game's clear logo, shown in place of its name in attract mode."),
     ("disc", "Discs and cartridges", "The game's own disc or cartridge, whichever its platform has."),
     ("shots", "Screenshots", "From LaunchBox, or from the other places you switched on."),
     (ms.VIDEO, "Videos from EmuMovies", "Each platform's video snaps, taken from EmuMovies' set for it. Needs your EmuMovies login (Settings > API keys)."),
     (ms.MANUAL, "Manuals from EmuMovies", "Each game's manual as a PDF, from EmuMovies' manuals for its platform. Around 10 MB each, so for a big library this is a lot of data."),
 )
-SETS_NOTE = ("Boxes, discs and cartridges come from EmuMovies' set for each platform: one big download per platform (hundreds of MB), matched against your "
+SETS_NOTE = ("Boxes, logos, discs and cartridges come from EmuMovies' set for each platform: one big download per platform (hundreds of MB), matched against your "
              "games, instead of a look-up for every game. Anything the set lacks is looked for the usual way.")
 KEEP_NOTE = ("Keep each downloaded set on this computer (it can be several GB in all), so games you add later are matched without downloading again. "
              "Off: only the pictures your games match are kept, and the set is deleted.")
-SHORT = {ms.DETAILS: "Details", "cover": "Covers", "back": "Backgrounds", "disc": "Discs", "shots": "Shots", ms.VIDEO: "Videos", ms.MANUAL: "Manuals"}
+SHORT = {ms.DETAILS: "Details", "cover": "Covers", "back": "Backgrounds", "disc": "Discs", "logo": "Logos", "shots": "Shots", ms.VIDEO: "Videos", ms.MANUAL: "Manuals"}
 POLL_MS = 250
 
 
@@ -580,7 +581,7 @@ class FetchWizard(FramelessDialog):
         return [k for k, box in self.boxes.items() if box.isChecked() and box.isEnabled()]
 
     def _use_sets(self) -> bool:
-        return not self.replace.isChecked() and self.has_login and self.sets_card.isChecked() and any(k in self._chosen_kinds() for k in ("cover", "disc"))
+        return not self.replace.isChecked() and self.has_login and self.sets_card.isChecked() and any(k in self._chosen_kinds() for k in ("cover", "disc", "logo"))
 
     def _only(self) -> set[str] | None:
         return self._selected_keys if self.only_selected is not None and self.only_selected.isChecked() else None
@@ -595,7 +596,7 @@ class FetchWizard(FramelessDialog):
                 box.setEnabled(not self.only_selected.isChecked())
         systems, scanning = self._chosen_systems(), self._scan is None
         self.boxes[ms.VIDEO].set_extra_visible(self.boxes[ms.VIDEO].isChecked() and self.boxes[ms.VIDEO].isEnabled())
-        sets_on = self.has_login and any(self.boxes[k].isChecked() for k in ("cover", "disc"))
+        sets_on = self.has_login and any(self.boxes[k].isChecked() for k in ("cover", "disc", "logo"))
         self.sets_card.setVisible(sets_on)
         self.keep_card.setVisible(sets_on and self.sets_card.isChecked())
         if scanning:

@@ -489,7 +489,7 @@ class NowPlaying(QWidget):
                                   self.skipBack)
         self._play = self._button("pause", "Pause", self.togglePlay)
         self._forward = self._button("skip-forward", "Next track", self.skipForward)
-        self._stop = self._button("stop", "Stop and close the player", self.stopped)
+        self._stop = self._button("stop", "Stop and close player", self.stopped)
         self._time = QLabel("0:00 / 0:00")
         self._time.setObjectName("hint")
         for b in (self._back, self._play, self._forward):
@@ -502,13 +502,13 @@ class NowPlaying(QWidget):
         modes = QHBoxLayout()  # like, shuffle, repeat ... queue
         modes.setSpacing(2)
         self._liked, self._shuffle_on, self._repeat, self._autoplay_on = False, False, REPEAT_OFF, True
-        self._like = self._button("heart", "Add to your favourites", self.likeToggled)
+        self._like = self._button("heart", "Add to favourites", self.likeToggled)
         self._shuffle = self._button("shuffle", "Shuffle", None)
         self._shuffle.clicked.connect(lambda _c=False: self.shuffleToggled.emit(not self._shuffle_on))
         self._repeat_btn = self._button("repeat", "Repeat", self.repeatCycled)
         self._autoplay = self._button("infinity", "Autoplay", None)
         self._autoplay.clicked.connect(lambda _c=False: self.autoplayToggled.emit(not self._autoplay_on))
-        self._queue = self._button("list", "Open the queue", self.queueOpened)
+        self._queue = self._button("list", "Open queue", self.queueOpened)
         for b in (self._like, self._shuffle, self._repeat_btn, self._autoplay):
             modes.addWidget(b)
         modes.addStretch(1)
@@ -581,7 +581,7 @@ class NowPlaying(QWidget):
         paint(self._repeat_btn, "repeat-one" if self._repeat == REPEAT_ONE else "repeat", self._repeat != REPEAT_OFF, T.accent_text)
         paint(self._autoplay, "infinity", self._autoplay_on, T.accent_text)
         self._queue.setIcon(self._icon("list"))
-        for button, words in ((self._like, "Remove from your favourites" if self._liked else "Add to your favourites"),
+        for button, words in ((self._like, "Remove from your favourites" if self._liked else "Add to favourites"),
                               (self._shuffle, "Shuffle: on" if self._shuffle_on else "Shuffle: off"),
                               (self._repeat_btn, {REPEAT_OFF: "Repeat: off", REPEAT_ONE: "Repeat: one"}.get(self._repeat, "Repeat: all")),
                               (self._autoplay, "Autoplay: on (related songs play when the queue ends)" if self._autoplay_on

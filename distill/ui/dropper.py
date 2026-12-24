@@ -63,7 +63,7 @@ class DropMixin:
         row.setSpacing(10)
         label = hint("", live=True)
         row.addWidget(label, 1)
-        clear = symbolize(QPushButton("Use the whole folder"), "close", "Use the whole folder", width=44)
+        clear = symbolize(QPushButton("Use whole folder"), "close", "Use whole folder", width=44)
         clear.setFlat(True)
         clear.clicked.connect(lambda *_: self._drop_clear(mode))
         row.addWidget(clear)

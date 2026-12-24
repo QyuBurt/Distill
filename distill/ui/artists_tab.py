@@ -193,7 +193,7 @@ class ArtistsMixin:
         asked = {k for k, _ in jobs}
         for key in RESULT_ROWS:
             self._ar_strips[key].set_message("Searching..." if key in asked or (key in ("r_small", "r_lists") and "r_albums" in asked)
-                                             else "Needs yt-dlp (Settings > Tools > Download Tools).")
+                                             else "Needs yt-dlp (Settings > Tools > Download tools).")
         self._ar_pending = len(jobs)
         self.st_search_btn.setEnabled(False)
         self.ar_status.setText(f"Searching for {text}...")

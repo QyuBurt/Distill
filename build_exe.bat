@@ -21,7 +21,8 @@ echo.
 echo === Tests ===
 rem The window tests (test_ui_smoke, test_motion) can crash or fail on some Windows setups (pixel/timing checks) and would block every build.
 set DISTILL_SKIP_UI_TESTS=1
-python -m unittest discover -s tests -t . || (echo Tests failed - not building & exit /b 1)
+rem A downloaded copy has no tests folder, so there is nothing to run there.
+if exist tests python -m unittest discover -s tests -t . || (echo Tests failed - not building & exit /b 1)
 
 echo.
 echo === Building ===

@@ -243,7 +243,7 @@ class HactoolnetTests(TempDirTest):
             mgr._run()
         text = [e[1] for e in events if e[0] == "hactoolnet_status"][-1]
         self.assertIn("rate-limiting", text)
-        self.assertIn("API Keys", text)
+        self.assertIn("API keys", text)
 
     def test_an_offline_run_never_asks_the_network_and_ends_ready(self):
         # start-up uses this: it reports what is on disk and leaves the check for a newer release until the tool is first needed

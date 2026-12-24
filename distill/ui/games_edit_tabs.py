@@ -288,9 +288,10 @@ class MediaTab(QWidget):
 
         self.rows: dict[str, _Row] = {}
         tips = {"back": "The wide picture behind the top of the game's page.",
+                "logo": "The game's clear logo, shown in place of its name in attract mode.",
                 "disc": "The game's own disc, shown behind its cover on the game's page.",
                 "cart": "The game's own cartridge, shown behind its cover on the game's page."}
-        for stem, title in (("back", "Background"), ("disc", "Disc"), ("cart", "Cartridge")):
+        for stem, title in (("back", "Background"), ("logo", "Logo"), ("disc", "Disc"), ("cart", "Cartridge")):
             row = _Row(title, tips[stem])
             row.preview.clicked.connect(lambda s=stem: self.zoom_art(s))
             row.find_btn.clicked.connect(lambda _c=False, s=stem: self.find_art(s))
@@ -360,8 +361,8 @@ class MediaTab(QWidget):
     def _build_manual(self) -> QFrame:
         row = _Row("Manual", "A PDF manual, read as a book with turning pages from the game's page.")
         row.find_btn.setToolTip("Find a manual online (the Internet Archive)")
-        row.file_btn.setToolTip("Choose a PDF manual from this computer")
-        row.none_btn.setToolTip("Remove the manual")
+        row.file_btn.setToolTip("Choose PDF manual from this computer")
+        row.none_btn.setToolTip("Remove manual")
         row.auto_btn.setVisible(False)
         row.find_btn.clicked.connect(self.find_manual)
         row.file_btn.clicked.connect(self.choose_manual)
@@ -370,9 +371,9 @@ class MediaTab(QWidget):
 
     def _build_video(self) -> QFrame:
         row = _Row("Video snap", "This game's own video snap or trailer, played in Attract mode when the computer is plugged in. Each game keeps its own, or none.")
-        row.find_btn.setToolTip("Look for video snaps (EmuMovies, when a login is saved in Settings > API Keys) and trailers (YouTube, Steam) and pick one for this game")
-        row.file_btn.setToolTip("Choose a video file from this computer")
-        row.none_btn.setToolTip("Remove the video")
+        row.find_btn.setToolTip("Look for video snaps (EmuMovies, when a login is saved in Settings > API keys) and trailers (YouTube, Steam) and pick one for this game")
+        row.file_btn.setToolTip("Choose video file from this computer")
+        row.none_btn.setToolTip("Remove video")
         row.auto_btn.setVisible(False)
         row.find_btn.clicked.connect(self.find_video)
         row.file_btn.clicked.connect(self.choose_video)
@@ -397,7 +398,7 @@ class MediaTab(QWidget):
         self.refresh_cover()
         kind = self.kind()
         for stem, row in self.rows.items():
-            shown = stem == "back" or stem == kind  # (a platform with discs shows the disc row, one with cartridges the cartridge row)
+            shown = stem in ("back", "logo") or stem == kind  # (a platform with discs shows the disc row, one with cartridges the cartridge row)
             row.setVisible(shown)
             if shown:
                 self._refresh_art(stem, row)
@@ -628,7 +629,7 @@ class MediaTab(QWidget):
 
     # ---- the manual -------------------------------------------------------------------------------------------------------
     def choose_manual(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Choose the manual", "", "PDF files (*.pdf);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Choose manual", "", "PDF files (*.pdf);;All files (*)")
         if not path:
             return
         try:
@@ -657,7 +658,7 @@ class MediaTab(QWidget):
     # ---- the video ----------------------------------------------------------------------------------------------------------
     def choose_video(self) -> None:
         exts = " ".join(f"*{e}" for e in mm.VIDEO_SUFFIXES)
-        path, _ = QFileDialog.getOpenFileName(self, "Choose a video", "", f"Videos ({exts});;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Choose video", "", f"Videos ({exts});;All files (*)")
         if not path:
             return
         if Path(path).suffix.lower() not in mm.VIDEO_SUFFIXES or not Path(path).is_file():
@@ -700,7 +701,7 @@ class MediaTab(QWidget):
         if not urls:
             self._video_busy = False
             self.say("No video snap or trailer was found for this game. You can add a video file instead."
-                     + ("" if emumovies.credentials() else " Video snaps need an EmuMovies login in Settings > API Keys."))
+                     + ("" if emumovies.credentials() else " Video snaps need an EmuMovies login in Settings > API keys."))
             self._refresh_video()
         elif len(urls) == 1 and "emumovies.com" not in trailer.host(urls[0]):
             self._fetch_video(urls[0], run)
@@ -771,6 +772,8 @@ class MediaTab(QWidget):
         todo: list[tuple[str, str, Callable[[Callable[[str], None]], object]]] = []
         if self._wanted("back"):
             todo.append(("back", "the background", lambda say: mm.fetch_backdrop(key, name, platform, sgdb, retry=True)))
+        if self._wanted("logo"):
+            todo.append(("logo", "the logo", lambda say: mm.fetch_logo(key, name, platform, sgdb, retry=True)))
         if kind and self._wanted(kind):
             todo.append((kind, f"the {'disc' if kind == 'disc' else 'cartridge'} picture", lambda say: mm.fetch_media_art(key, kind, name, platform, retry=True)))
         if self._wanted_shots():

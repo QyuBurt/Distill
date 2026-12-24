@@ -1173,7 +1173,7 @@ class PathRow(QWidget):
     for older callers; the label now sits above the box.)"""
 
     def __init__(self, label: str, folder: bool = True, label_width: int = 112, placeholder: str = "",
-                 file_filter: str = "", file_title: str = "Select Executable"):
+                 file_filter: str = "", file_title: str = "Select executable"):
         super().__init__()
         self.folder = folder
         self.file_filter, self.file_title = file_filter, file_title  # for a file row that isn't a program (a .dat, a list)
@@ -1236,7 +1236,7 @@ class PathRow(QWidget):
 
     def _browse(self) -> None:
         if self.folder:
-            picked = QFileDialog.getExistingDirectory(self.window(), "Select Directory", self._start_dir())
+            picked = QFileDialog.getExistingDirectory(self.window(), "Select directory", self._start_dir())
         else:
             flt = self.file_filter or ("Programs (*.exe);;All files (*)" if sys.platform == "win32" else "All files (*)")
             picked, _ = QFileDialog.getOpenFileName(self.window(), self.file_title, self._start_dir(), flt)
@@ -1266,12 +1266,12 @@ class ToolRow(QWidget):
         self.version = QLabel("")  # what it is running: "mame0270  ·  MAME", "Your own copy", "Not downloaded yet"
         self.version.setObjectName("hint")
         self.version.setVisible(False)
-        self.keys_btn = symbolize(QPushButton("Add GitHub key..."), "settings", "Add a GitHub key: opens Settings > API Keys > Updates", width=38)
+        self.keys_btn = symbolize(QPushButton("Add GitHub key..."), "settings", "Add a GitHub key: opens Settings > API keys > Updates", width=38)
         self.keys_btn.setVisible(False)
         self.keys_btn.clicked.connect(self.keysRequested)
         self.update_btn = symbolize(QPushButton("Update now"), "refresh", "Look for a newer version now, and install it if there is one.", width=38)
         self.update_btn.setVisible(False)
-        self.edit_btn = symbolize(QPushButton("Use a different copy"), "edit", "Type or paste the path of a different copy", width=38)
+        self.edit_btn = symbolize(QPushButton("Use different copy"), "edit", "Type or paste the path of a different copy", width=38)
         self.edit_btn.setCheckable(True)
         self.edit_btn.toggled.connect(self.path.setVisible)
         top = QHBoxLayout()

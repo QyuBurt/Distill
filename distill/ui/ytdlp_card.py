@@ -1,5 +1,5 @@
 """Settings > Downloads: the quality yt-dlp downloads video and audio sites at. (yt-dlp and ffmpeg themselves are
-downloaded and updated automatically: Settings > Tools > Download Tools.)"""
+downloaded and updated automatically: Settings > Tools > Download tools.)"""
 from __future__ import annotations
 
 from PySide6.QtWidgets import QComboBox, QWidget
@@ -10,9 +10,9 @@ from .settings_rows import SettingRow, SettingsSection
 
 class YtdlpCard(SettingsSection):
     def __init__(self, parent: QWidget | None = None):
-        super().__init__("Video and Audio Sites (yt-dlp)", "terminal",
+        super().__init__("Video and audio sites (yt-dlp)", "terminal",
                          note_tip="yt-dlp and ffmpeg (needed to merge video and audio, and for MP3) are downloaded and kept up to date "
-                                  "for you under Settings > Tools > Download Tools. The dots at the bottom right of Files & Torrents show their state.")
+                                  "for you under Settings > Tools > Download tools. The dots at the bottom right of Files & torrents show their state.")
         self.preset = QComboBox()
         self.preset.addItems(list(ytdlp.PRESETS))
         self.preset.setCurrentText(ytdlp.SETTINGS.preset)

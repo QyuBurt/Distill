@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import time
 from pathlib import Path
@@ -49,6 +50,7 @@ from .theme import T
 from . import games_widgets as gw
 from .logo_editor import LogoEditorDialog
 from .. import platformlogos as pl
+from .. import logofetch
 from .widgets import accent_button, Card, detail_shell, ModalStack, SegmentedStrip, hint, symbolize
 from .games_health_dialog import LibraryHealthDialog
 from .games_merge_dialog import MergedGamesDialog
@@ -108,6 +110,8 @@ class GamesMixin:
         self._gm_health: dict[str, gm.PlatformHealth] = {}  # platform -> whether its games would start (worked out when the page is shown; see `_gm_refresh_health`)
         self._gm_notes_gid = ""  # the game the notes box is showing (a save that is still pending goes to this one even after the page has moved on)
         self._gm_mine_dirty = False  # a rating or status was changed on the page: the grid's order and filters may be out of date
+        self._gm_logo_busy = False  # platform logos are being downloaded
+        self._gm_logo_tried: set[str] = set()  # platforms looked up by themselves this session: not asked for again
         self._gm_group = True  # versions of one game share a poster (Library menu; remembered between runs)
         self._gm_groups: dict[str, list[gm.Game]] = {}  # shown game id -> all its versions (only where there is more than one)
         self._gm_group_of: dict[str, str] = {}  # any version's id -> the id shown for it
@@ -227,7 +231,7 @@ class GamesMixin:
         fmenu = QMenu(self.gm_filter_btn)
         fmenu.aboutToShow.connect(lambda: self._gm_fill_filter_menu(fmenu))
         self.gm_filter_btn.setMenu(fmenu)
-        self.gm_library_btn = QPushButton("Library")
+        self.gm_library_btn = QPushButton("Tools")
         self.gm_library_btn.setToolTip("View options, the LaunchBox database, fetching media, library health, DAT tools and save backups.")
         lmenu = QMenu(self.gm_library_btn)
         lmenu.aboutToShow.connect(lambda: self._gm_fill_library_menu(lmenu))
@@ -750,6 +754,7 @@ class GamesMixin:
             self._gm_platform, self._gm_collection, self._gm_smart = "", 0, 0
             rail.setCurrentItem(None)
         rail.blockSignals(False)
+        self._gm_auto_logos()
         self._gm_fill()
 
     def _gm_rail_pressed(self, _item: QListWidgetItem) -> None:
@@ -804,13 +809,19 @@ class GamesMixin:
             menu.addAction("Platform setup...", lambda: self._gm_platform_setup(key))
             if key:
                 logo = menu.addMenu("Platform logo")
-                logo.addAction("Choose a logo...", lambda: self._gm_choose_logo(key, ""))
+                get = logo.addAction("Download logo", lambda: self._gm_fetch_logos([key], "one"))
+                get.setEnabled(not self._gm_logo_busy)
+                logo.addAction("Choose logo...", lambda: self._gm_choose_logo(key, ""))
                 logo.addAction("Choose one for the dark theme only...", lambda: self._gm_choose_logo(key, "on-dark"))
                 logo.addAction("Choose one for the light theme only...", lambda: self._gm_choose_logo(key, "on-light"))
-                if pl.has_custom(key):
+                mine = pl.has_custom(key)
+                if mine or gw.platform_logo(key, T.dark) is not None:
                     logo.addSeparator()
-                    logo.addAction("Edit my logo...", lambda: self._gm_edit_logo_again(key))
+                    logo.addAction("Edit this logo...", lambda: self._gm_edit_logo_again(key))
+                if mine:
                     logo.addAction("Remove my logo", lambda: self._gm_remove_logo(key))
+                if logofetch.downloaded(key):
+                    logo.addAction("Remove downloaded logo", lambda: self._gm_remove_download(key))
         menu.exec(self.gm_rail.viewport().mapToGlobal(pos))
 
     def _gm_choose_logo(self, system: str, theme: str) -> None:
@@ -827,9 +838,16 @@ class GamesMixin:
         self._gm_edit_logo(system, theme, gw.cut_out_background(original), original)  # (a plain background is already gone when the editor opens)
 
     def _gm_edit_logo_again(self, system: str) -> None:
-        """Right-click a platform > Platform logo > Edit my logo: the one on show on this theme, in the editor again."""
+        """Right-click a platform > Platform logo > Edit this logo: the one on show on this theme, in the editor. A downloaded or
+        bundled logo becomes the user's own when it is used, for this theme only."""
         theme = gw.custom_logo_theme(system, T.dark)
-        pictures = gw.stored_logo_pictures(system, theme) if theme is not None else None
+        if theme is not None:
+            pictures = gw.stored_logo_pictures(system, theme)
+        else:
+            theme = "on-dark" if T.dark else "on-light"
+            path = pl.find_logo(system, T.dark, gw.logo_names(system))
+            image, error = gw.load_logo_picture(str(path)) if path else (None, "none")
+            pictures = None if error else (image, image)
         if pictures is None:
             msgbox.warning(self, "Platform logo", "That logo could not be opened.")
             return
@@ -850,6 +868,64 @@ class GamesMixin:
     def _gm_remove_logo(self, system: str) -> None:
         gw.remove_platform_logo(system)
         self._gm_logos_changed()
+
+    def _gm_remove_download(self, system: str) -> None:
+        logofetch.remove(system)
+        self._gm_logo_tried.add(system)  # taken away on purpose: not fetched again behind the user's back
+        gw.clear_logo_cache()
+        self._gm_logos_changed()
+
+    def _gm_auto_logos(self) -> None:
+        """A platform that has turned up with no logo at all gets one looked up, quietly."""
+        if self._gm_logo_busy or os.environ.get("DISTILL_NO_LOGO_FETCH"):
+            return
+        new = [s for s, _n in self.gm_store.systems() if s not in self._gm_logo_tried and gw.platform_logo(s, T.dark) is None]
+        if new:
+            self._gm_fetch_logos(new, "auto")
+
+    def _gm_fetch_logos(self, systems: list[str], how: str) -> None:
+        """Download logos in the background. `how`: 'auto' (says nothing unless it finds one), 'one' (asked for on a platform) or
+        'all' (Tools > Update platform logos)."""
+        if self._gm_logo_busy or not systems:
+            return
+        self._gm_logo_busy = True
+        self._gm_logo_tried.update(systems)
+        wanted, q = [(s, gw.logo_names(s)) for s in systems], self.ui_q
+        if how != "auto":
+            self._toast("Looking for platform logos...", "info", 3000)
+
+        def work() -> None:
+            got, error = [], ""
+            try:
+                paths = logofetch.load_index(refresh=how == "all")
+                for system, names in wanted:
+                    if logofetch.fetch(system, names, paths):
+                        got.append(system)
+            except Exception as exc:  # no network, GitHub's hourly limit, an unwritable folder
+                error = str(exc)
+            q.put(("games_logos", how, got, len(wanted), error))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _gm_logos_fetched(self, how: str, got: list[str], asked: int, error: str) -> None:
+        self._gm_logo_busy = False
+        if got:
+            gw.clear_logo_cache()
+            self._gm_logos_changed()
+        if error and how != "auto":
+            self._toast(f"Couldn't download logos: {error}", "warn", 8000)
+        elif how == "one":
+            system_has_own = bool(got) and pl.has_custom(got[0])
+            if not got:
+                self._toast("The logo set has nothing for that platform. Use Choose a logo instead.", "warn", 6000)
+            elif system_has_own:
+                self._toast("Downloaded. Your own logo still shows: choose Remove my logo to use the new one.", "info", 8000)
+            else:
+                self._toast("Logo downloaded.", "ok", 4000)
+        elif how == "all":
+            self._toast(f"Platform logos updated: {len(got)} of {asked}. The others keep what they had.", "ok", 8000)
+        if how == "auto" and not error:
+            self._gm_auto_logos()  # platforms added while this was running
 
     def _gm_logos_changed(self) -> None:
         """A platform's logo was added or taken away: draw the sidebar (and the open card's corner) again."""
@@ -1078,10 +1154,10 @@ class GamesMixin:
         clear.triggered.connect(lambda _c=False: self._gm_set_filter("", None))
 
     def _gm_fill_library_menu(self, menu: QMenu) -> None:
-        """Library: how the page looks and the things you do to the library, grouped by purpose."""
+        """Tools: how the page looks and the things you do to the library, grouped by purpose."""
         menu.clear()
         menu.addSection("View")
-        group = menu.addAction("Group versions of a game")
+        group = menu.addAction("Group game versions")
         group.setCheckable(True)
         group.setChecked(self._gm_group)
         group.triggered.connect(lambda _c=False: self._gm_set_group(not self._gm_group))
@@ -1100,6 +1176,8 @@ class GamesMixin:
         menu.addSection("Metadata and media")
         menu.addAction("Update LaunchBox database..." if lbdump.available() else "Download LaunchBox database...", self._gm_lb_database)
         menu.addAction("Fetch media...", lambda: self._gm_fetch_pictures())
+        update = menu.addAction("Update platform logos", lambda: self._gm_fetch_logos([s for s, _n in self.gm_store.systems()], "all"))
+        update.setEnabled(not self._gm_logo_busy and bool(self.gm_store.systems()))
 
         menu.addSection("Maintenance")
         menu.addAction("Library health...", self._gm_library_health)
@@ -1826,7 +1904,7 @@ class GamesMixin:
         games = self._gm_tool_games(ids)
         if not games:
             return
-        path, _filter = QFileDialog.getOpenFileName(self, "Choose a DAT file", "", "DAT files (*.dat *.xml);;All files (*)")
+        path, _filter = QFileDialog.getOpenFileName(self, "Choose DAT file", "", "DAT files (*.dat *.xml);;All files (*)")
         if not path:
             return
         from .. import datverify  # noqa: PLC0415
@@ -1860,7 +1938,7 @@ class GamesMixin:
             if ids:
                 lines.append(f"{title}:\n" + "\n".join(f"  {names.get(i, i)}" for i in ids[:12]) + (f"\n  ...and {len(ids) - 12} more" if len(ids) > 12 else ""))
         if result.skipped:
-            lines.append(f"{len(result.skipped)} playlist or cue sheet file(s) were skipped: their tracks are checked by Library Report.")
+            lines.append(f"{len(result.skipped)} playlist or cue sheet file(s) were skipped: their tracks are checked by Library report.")
         msgbox.information(self, "DAT check", f"{dat_name}\n{result.summary()}" + ("\n\n" + "\n\n".join(lines) if lines else ""))
 
     def _gm_context(self, pos) -> None:
@@ -1923,7 +2001,7 @@ class GamesMixin:
         menu.addAction("Fetch media...", lambda: self._gm_fetch_pictures(ids))
         menu.addAction("Add tag...", lambda: self._gm_bulk_tag(ids))
         menu.addAction("Remove tag...", lambda: self._gm_bulk_tag(ids, remove=True))
-        menu.addAction("Verify against a DAT...", lambda: self._gm_verify(ids))
+        menu.addAction("Verify against DAT...", lambda: self._gm_verify(ids))
 
     def _gm_bulk_tag(self, ids: list[str], remove: bool = False) -> None:
         """Put a tag on every selected game, or take one off."""
@@ -2245,7 +2323,7 @@ class GamesMixin:
     def _gm_choose_folder(self) -> None:
         """Add a games folder (the empty page's button) and scan."""
         roots = self.gm_store.library_roots()
-        folder = QFileDialog.getExistingDirectory(self, "Choose the folder that holds your games", roots[-1] if roots else "")
+        folder = QFileDialog.getExistingDirectory(self, "Choose games folder", roots[-1] if roots else "")
         if not folder:
             return
         self.gm_store.add_library_root(folder)
@@ -2421,6 +2499,8 @@ class GamesMixin:
                 self.gm_list.viewport().update()
                 if self._gm_current and (cur := self._gm_game()) is not None:
                     self._gm_load_media(cur)
+        elif name == "games_logos":
+            self._gm_logos_fetched(*ev[1:])
         elif name == "games_bulk_done":
             self._gm_bulk_busy = False
         elif name == "games_bulk_matched":
@@ -2968,7 +3048,7 @@ class GamesMixin:
         """The heart button: a filled pink heart for a favourite, an outline for any other game."""
         fav = getattr(self, "_gm_is_fav", False)
         self.gmd_fav.setIcon(icons.icon("heart-filled", FAV_COLOUR, 20) if fav else icons.icon("heart", T.fg, 20))
-        self.gmd_fav.setToolTip("Favourite: click to remove it from your favourites" if fav else "Add this game to your favourites")
+        self.gmd_fav.setToolTip("Favourite: click to remove it from your favourites" if fav else "Add to favourites")
 
     def _gm_refresh_buttons(self) -> None:
         g = self._gm_game() if self._gm_current else None
@@ -3133,7 +3213,7 @@ class GamesMixin:
         """The game has no manual yet: offer to find one online or choose a PDF, and say whether one was added."""
         menu = QMenu(self)
         online = menu.addAction("Find online...")
-        pick = menu.addAction("Choose a file...")
+        pick = menu.addAction("Choose file...")
         chosen = menu.exec(self.gmd_manual.mapToGlobal(self.gmd_manual.rect().bottomLeft()))
         if chosen is online:
             return self._gm_find_manual(g, key)
@@ -3183,8 +3263,8 @@ class GamesMixin:
         has = mm.cached_manual(key) is not None
         menu = QMenu(self)
         read = menu.addAction("Read manual") if has else None
-        find = menu.addAction("Find a different one online..." if has else "Find online...")
-        pick = menu.addAction("Choose a different PDF..." if has else "Choose a PDF...")
+        find = menu.addAction("Find different manual online..." if has else "Find online...")
+        pick = menu.addAction("Choose different PDF..." if has else "Choose PDF...")
         remove = menu.addAction("Remove manual") if has else None
         chosen = menu.exec(self.gmd_manual.mapToGlobal(pos))
         if chosen is None:
@@ -3224,6 +3304,7 @@ class GamesMixin:
         platform = gm.LB_PLATFORM_NAMES.get(g.system, "" if g.system == gm.UNKNOWN else g.system)
         self._gm_pending = set()  # (the disc or cartridge adds itself below if it has to be fetched)
         self._gm_show_media_art(g, key, platform)
+        self._gm_fetch_logo(g, key, platform)
         saved = mm.cached_backdrop(key)
         self._gm_set_backdrop(QPixmap(str(saved)) if saved else self._gm_blur_of(g))
         shots = mm.cached_screenshots(key)
@@ -3299,6 +3380,22 @@ class GamesMixin:
                 pass
             finally:
                 q.put(("games_media", key, "video_done", ""))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _gm_fetch_logo(self, g: gm.Game, key: str, platform: str) -> None:
+        if mm.art_state(key, "logo") != "none" or (key, "logo") in self._gm_art_busy:
+            return
+        self._gm_art_busy.add((key, "logo"))
+        q, title, sgdb = self.ui_q, g.name, self.rc_store.sgdb_key()
+
+        def work() -> None:
+            try:
+                mm.fetch_logo(key, title, platform, sgdb)
+            except Exception:  # not fetched: attract mode shows the name
+                pass
+            finally:
+                q.put(("games_media", key, "art_done", "logo"))
 
         threading.Thread(target=work, daemon=True).start()
 

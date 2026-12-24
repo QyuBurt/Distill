@@ -10,3 +10,18 @@
 *.ico binary
 *.ttf binary
 *.zip binary
+
+# Left out of "Download ZIP" and release source archives: only developers need these.
+# (devtools/hooks stays, because the build uses it.)
+/.github export-ignore
+/tests export-ignore
+/changes export-ignore
+/devtools/*.py export-ignore
+/devtools/*.md export-ignore
+/devtools/*.txt export-ignore
+/RENDERING.md export-ignore
+/requirements-dev.txt export-ignore
+/zip_project.bat export-ignore
+/clean_for_sharing.bat export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore

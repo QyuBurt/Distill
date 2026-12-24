@@ -149,7 +149,7 @@ class ArtProgress:
 # ---- the Fetch media wizard's job ------------------------------------------------------------------------------------
 # One unit of work here is a picture (or the details, or the video) for a game, not a whole game: a wizard run says "340 / 5,120" about
 # what the player ticked, so the bar moves smoothly even when each game wants five things.
-KIND_WORDS = {"details": "details", "cover": "cover", "back": "background", "disc": "disc", "cart": "cartridge", "shots": "screenshots", "video": "video", "manual": "manual"}
+KIND_WORDS = {"details": "details", "cover": "cover", "back": "background", "disc": "disc", "cart": "cartridge", "logo": "logo", "shots": "screenshots", "video": "video", "manual": "manual"}
 
 
 @dataclass
@@ -332,8 +332,8 @@ def job_line(snap: JobSnapshot, note: str = "") -> str:
 
 def found_words(found: dict) -> str:
     """'120 covers, 80 videos' (what has been found so far, in the order a run fetches it)."""
-    order = ("details", "cover", "back", "disc", "cart", "shots", "video", "manual")
-    plural = {"details": "games with details", "cover": "covers", "back": "backgrounds", "disc": "discs", "cart": "cartridges", "shots": "games with screenshots", "video": "videos", "manual": "manuals"}
+    order = ("details", "cover", "back", "disc", "cart", "logo", "shots", "video", "manual")
+    plural = {"details": "games with details", "cover": "covers", "back": "backgrounds", "disc": "discs", "cart": "cartridges", "logo": "logos", "shots": "games with screenshots", "video": "videos", "manual": "manuals"}
     return ", ".join(f"{found[k]:,} {plural.get(k, k)}" for k in order if found.get(k))
 
 

@@ -105,9 +105,9 @@ class EditGameDialog(FramelessDialog):
         tools = QHBoxLayout()
         tools.setSpacing(8)
         tools.addStretch(1)
-        self.search_btn = _icon_button("search", "Find a cover: the LaunchBox Games Database or SteamGridDB")
-        self.upload_btn = _icon_button("upload", "Upload a cover from this computer")
-        self.delete_btn = _icon_button("trash", "Remove the cover", danger=True)
+        self.search_btn = _icon_button("search", "Find cover: LaunchBox Games Database or SteamGridDB")
+        self.upload_btn = _icon_button("upload", "Upload cover from this computer")
+        self.delete_btn = _icon_button("trash", "Remove cover", danger=True)
         self.search_btn.clicked.connect(self._cover_menu)
         self.upload_btn.clicked.connect(self._upload_cover)
         self.delete_btn.clicked.connect(self._remove_cover)
@@ -345,7 +345,7 @@ class EditGameDialog(FramelessDialog):
 
     def _search_sgdb(self) -> None:
         if not self.sgdb_key:
-            self._say("Searching SteamGridDB needs a free API key. Add yours under Settings > API Keys > Games & artwork, then try again.", "warn")
+            self._say("Searching SteamGridDB needs a free API key. Add yours under Settings > API keys > Games & artwork, then try again.", "warn")
             return
         dlg = CoverSearchDialog(self, self.sgdb_key, self.name.text().strip() or self.game.title)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:
@@ -565,9 +565,9 @@ class PlatformSetupDialog(FramelessDialog):
         self.bios_text = QLabel()
         self.bios_text.setWordWrap(True)
         self.bios_text.setTextFormat(Qt.TextFormat.RichText)
-        self.bios_open = QPushButton("Open the BIOS folder")
+        self.bios_open = QPushButton("Open BIOS folder")
         self.bios_open.setAutoDefault(False)
-        symbolize(self.bios_open, "folder-open", "Open the BIOS folder")
+        symbolize(self.bios_open, "folder-open", "Open BIOS folder")
         self.bios_open.clicked.connect(self._open_bios)
         bios.addWidget(self.bios_text)
         bios.addWidget(self.bios_open, 0, Qt.AlignmentFlag.AlignLeft)
@@ -785,14 +785,14 @@ class LibrariesDialog(FramelessDialog):
         foot = QHBoxLayout()
         foot.setContentsMargins(20, 12, 20, 14)
         foot.setSpacing(10)
-        self.scan_open = ToggleCheckBox("Scan when I open Games", leading=True)
+        self.scan_open = ToggleCheckBox("Scan when opening Games", leading=True)
         self.scan_open.setToolTip("Look through these folders for new and removed games each time you open the Games page.")
         self.scan_open.setChecked(store.setting("scan_on_open") == "1")
         self.scan_open.toggled.connect(lambda on: store.set_setting("scan_on_open", "1" if on else "0"))
         add = accent_button("Add folder...")
         add.setAutoDefault(False)
         add.clicked.connect(self._add)
-        symbolize(add, "plus", "Add a folder of games")
+        symbolize(add, "plus", "Add games folder")
         add_source = QPushButton("Add source...")  # games that are not on this computer yet: web links, a RomM server
         add_source.setAutoDefault(False)
         add_source.clicked.connect(self._add_source)
@@ -903,10 +903,10 @@ class LibrariesDialog(FramelessDialog):
         holder.setMinimumWidth(64)
         top.addWidget(holder, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        show = _icon_button("folder-open", "Open this folder", size=(34, 32))
+        show = _icon_button("folder-open", "Open folder", size=(34, 32))
         show.setEnabled(found)
         show.clicked.connect(lambda _c=False, r=root: QDesktopServices.openUrl(QUrl.fromLocalFile(r)))
-        drop = _icon_button("trash", "Take this folder off the list", danger=True, size=(34, 32))
+        drop = _icon_button("trash", "Remove from list (no files are deleted)", danger=True, size=(34, 32))
         drop.clicked.connect(lambda _c=False, r=root: self._remove(r))
         for button in (show, drop):
             top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -975,7 +975,7 @@ class LibrariesDialog(FramelessDialog):
 
     def _pick_dat_folder(self) -> None:
         start = self.store.setting("dat_folder") or str(Path.home())
-        chosen = QFileDialog.getExistingDirectory(self, "Choose the folder with your DAT files", start)
+        chosen = QFileDialog.getExistingDirectory(self, "Choose DAT folder", start)
         if chosen:
             self._set_dat_folder(chosen)
 
@@ -1071,11 +1071,11 @@ class LibrariesDialog(FramelessDialog):
         refresh = _icon_button("refresh", "Read it again now: new games are added and removed ones taken off the list", size=(34, 32))
         refresh.setEnabled(self._sync is not None and not busy and src.configured(source))
         refresh.clicked.connect(lambda _c=False, s=source: self._read(s))
-        move = _icon_button("folder-open", "Change the folder its games are installed into", size=(34, 32))
+        move = _icon_button("folder-open", "Change install folder", size=(34, 32))
         move.clicked.connect(lambda _c=False, s=source: self._change_source_folder(s))
-        edit = _icon_button("edit", "Change its name, address or token", size=(34, 32))
+        edit = _icon_button("edit", "Change name, address or token", size=(34, 32))
         edit.clicked.connect(lambda _c=False, s=source: self._edit_source(s))
-        drop = _icon_button("trash", "Take this source off the list", danger=True, size=(34, 32))
+        drop = _icon_button("trash", "Remove from list (no files are deleted)", danger=True, size=(34, 32))
         drop.clicked.connect(lambda _c=False, s=source: self._remove_source(s, count))
         for button in (refresh, move, edit, drop):
             top.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -1197,7 +1197,7 @@ class LibrariesDialog(FramelessDialog):
 
     def _remove_source(self, source: src.Source, count: int) -> None:
         folder = src.folder(source, rc.root())
-        answer = msgbox.question(self, "Take source off the list", f"Take {source.name} off the list?\n\n{count} game{'s' if count != 1 else ''} from it will leave your "
+        answer = msgbox.question(self, "Remove source from list", f"Remove {source.name} from the list?\n\n{count} game{'s' if count != 1 else ''} from it will leave your "
                                  f"library. Games already installed stay on this computer, in {folder}. Adding the source again brings the games back.")
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -1212,7 +1212,7 @@ class LibrariesDialog(FramelessDialog):
 
     def _add(self) -> None:
         roots = self.store.library_roots()
-        folder = QFileDialog.getExistingDirectory(self, "Choose a folder that holds your games", roots[-1] if roots else "")
+        folder = QFileDialog.getExistingDirectory(self, "Choose games folder", roots[-1] if roots else "")
         if not folder:
             return
         if self.store.add_library_root(folder):
@@ -1228,14 +1228,14 @@ class LibrariesDialog(FramelessDialog):
     def _import_playnite(self) -> None:
         pick, _tick = msgbox.ask(self, "info", "Import from Playnite",
                                  "Playnite keeps its library in a database Distill can't open, so Distill reads a JSON file exported from it.",
-                                 [("Choose the file...", "accept"), ("Copy the export command", "action"), ("Cancel", "reject")], default=0, escape=2,
+                                 [("Choose file...", "accept"), ("Copy export command", "action"), ("Cancel", "reject")], default=0, escape=2,
                                  informative="Make the file with the export command (it goes in Playnite's SDK console), or choose a JSON export you already have.")
         if pick == 1:
             QApplication.clipboard().setText(gameimport.PLAYNITE_COMMAND)
             msgbox.information(self, "Import from Playnite", "The export command is on your clipboard. Paste it into Playnite's SDK console and run it; it writes "
                                "playnite-games.json to your desktop. Then come back here and choose that file.")
         elif pick == 0:
-            path, _f = QFileDialog.getOpenFileName(self, "Choose the Playnite export", "", "JSON files (*.json);;All files (*)")
+            path, _f = QFileDialog.getOpenFileName(self, "Choose Playnite export", "", "JSON files (*.json);;All files (*)")
             if path:
                 self._run_import("Playnite", lambda: gameimport.read_playnite(path))
 
@@ -1250,7 +1250,7 @@ class LibrariesDialog(FramelessDialog):
                                  "for RetroArch to pick its core (DETECT).")
         if pick == len(buttons) - 1 or pick < 0:
             return
-        folder = str(target) if (target is not None and pick == 0) else QFileDialog.getExistingDirectory(self, "Choose where to write the playlists", str(target or ""))
+        folder = str(target) if (target is not None and pick == 0) else QFileDialog.getExistingDirectory(self, "Choose playlist destination", str(target or ""))
         if not folder:
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -1309,7 +1309,7 @@ class LibrariesDialog(FramelessDialog):
 
     def _remove(self, root: str) -> None:
         n = sum(r[1] for r in self.store.root_breakdown().get(root, []))
-        answer = msgbox.question(self, "Take folder off the list", f"Take {root} off the list?\n\n{n} game{'s' if n != 1 else ''} found in it will leave your "
+        answer = msgbox.question(self, "Remove folder from list", f"Remove {root} from the list?\n\n{n} game{'s' if n != 1 else ''} found in it will leave your "
                                  "library. The files stay where they are, and adding the folder again brings the games back.")
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -1326,16 +1326,16 @@ class SourceDialog(FramelessDialog):
     ABOUT = {
         "links": "Games you already serve over plain web links. Give a folder listing (every file in it and below it is read), the address of a text file of "
                  "links, or type the links here, one per line: a file, or folder https://... for a whole listing; [ps2] before the lines sets their platform. "
-                 "A site that needs a login uses the one in Settings > API Keys > Downloads.",
+                 "A site that needs a login uses the one in Settings > API keys > Downloads.",
         "torrent": "Games inside torrents. Give a .torrent file (its path or web address) or a magnet link, or several one per line; [ps2] before the lines sets "
                    "their platform. Installing a game fetches only its own files, every piece checked, and shares nothing back. Torrents run through the VPN "
-                   "rules of Downloads > Torrent Privacy, and need the libtorrent package for magnet links and for the download itself.",
+                   "rules of Downloads > Torrent privacy, and need the libtorrent package for magnet links and for the download itself.",
         "romm": "A RomM server on your network or the web. Its games are listed beside your own and installed with a click. Use the server's address and an "
                 "API token from RomM (your profile > Client API tokens). A user:password pair or a session cookie (name=value) also work.",
     }
 
     def __init__(self, parent: QWidget, source: src.Source | None = None):
-        super().__init__(parent, "Add a source" if source is None else f"Change {source.name}", "link", (600, 580), (500, 480))
+        super().__init__(parent, "Add source" if source is None else f"Change {source.name}", "link", (600, 580), (500, 480))
         self.source = source
         self.saved: src.Source | None = None
         self._serial = 0

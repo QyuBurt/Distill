@@ -869,7 +869,7 @@ class ManualDialog(FramelessDialog):
         bar.addWidget(self.jump)
         bar.addStretch(1)
         # In the top right of the book itself: open the PDF elsewhere, and fill the screen with it (the full-screen square is the corner).
-        self.open_btn = IconButton("external", "Open in your PDF viewer", 34, 18, filled=True, scrim=True)
+        self.open_btn = IconButton("external", "Open in PDF viewer", 34, 18, filled=True, scrim=True)
         self.open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.pdf))))
         self.full_btn = IconButton("expand", "Full screen (F)", 34, 18, filled=True, scrim=True)
         self.full_btn.clicked.connect(self.toggle_full_screen)

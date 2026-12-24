@@ -50,7 +50,7 @@ def available() -> bool:
 def _run(args: list[str], run: Runner = subprocess.run, timeout: int = 90) -> str:
     exe = ytdlp.find_exe()
     if not exe:
-        raise LinkError("YouTube needs yt-dlp (Settings > Tools > Download Tools)")
+        raise LinkError("YouTube needs yt-dlp (Settings > Tools > Download tools)")
     try:
         done = run([str(exe), "--no-warnings", *args], capture_output=True, text=True, encoding="utf-8",
                    errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, creationflags=SUBPROCESS_FLAGS)

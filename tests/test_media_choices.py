@@ -268,16 +268,14 @@ LB_LOGO_PAGE = f"""
 class ClearLogoIsGoneTests(Base):
     """The clear logo was tried in place of the game's name and taken out again: the name is always text now."""
 
-    def test_launchbox_clear_logos_are_left_alone(self):
+    def test_launchbox_clear_logos_are_picked_up(self):
         got = mm.parse_launchbox_images(LB_LOGO_PAGE)
-        self.assertNotIn("logo", got)
+        self.assertEqual(len(got["logo"]), 1)
         self.assertEqual(len(got["screenshots"]), 1)  # (the clear logo is not mistaken for a screenshot, nor box art for anything)
         self.assertEqual(got["fanart"], [])
 
-    def test_there_is_no_logo_picture_to_keep_or_fetch(self):
-        self.assertNotIn("logo", mm.ART_EXT)
-        self.assertFalse(hasattr(mm, "fetch_logo"))
-        self.assertFalse(hasattr(mm, "cached_logo"))
+    def test_a_logo_is_kept_like_the_other_pictures(self):
+        self.assertEqual(mm.ART_EXT["logo"], "png")
 
 
 if __name__ == "__main__":

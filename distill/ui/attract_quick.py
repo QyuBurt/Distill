@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtCore import QEvent, QPointF, QSize, QSizeF, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QColor, QCursor, QImage, QPainter
 from PySide6.QtQuick import QQuickImageProvider, QQuickView, QQuickWindow
@@ -193,8 +194,10 @@ class QuickShow(QQuickView):
         self.releaseResources()
         self.deleteLater()
 
-    def _image(self, key, image, z, opacity=1., x=0., y=0., full=False, scale=1., rect=None):
+    def _image(self, key, image, z, opacity=1., x=0., y=0., full=False, scale=1., rect=None, angle=0.):
         self._used.add(key)
+        if not hasattr(self, "_clips"):
+            self._clips = {}
         item, previous = self._layers.get(key, (None, None))
         if item is None:
             item = self.root.newLayer()
@@ -212,6 +215,7 @@ class QuickShow(QQuickView):
         item.setPosition(QPointF(x, y))
         item.setOpacity(opacity)
         item.setScale(scale)
+        item.setRotation(angle)
         item.setZ(z)
 
     def _scene(self, scene, now, base, alpha, words):
@@ -221,6 +225,7 @@ class QuickShow(QQuickView):
         w, h = show.width(), show.height()
         back = scene.images and scene.images["back"]
         video = base == 100 and show._video_ready
+        level = show._video_level(now) if base == 100 else 0.
         frame = show._frame if base == 100 and scene.lay["panel"] else None
         if frame is not None:
             # Only used when the optional QML multimedia plugin is missing.
@@ -228,11 +233,23 @@ class QuickShow(QQuickView):
                 crop = show._crop_for(frame.width(), frame.height(), *scene.lay["panel"][2:])
                 self._crop = frame.copy(crop.toRect())
                 self._frame_key = frame.cacheKey()
-            self._image("video", self._crop, base + 3.5, alpha, rect=scene.lay["panel"])
-        elif back is not None and not video:
+            self._image("video", self._crop, base + 3.6, alpha * level, rect=scene.lay["panel"])
+        if back is not None and scene.lay["panel"] and level < 1.:
             fade = min(1., max(0., now - max(scene.images_at, scene.started)))
-            zoom = 1. if reduce else 1. + .04 * min(1., t / max(scene.seconds, 1.))
-            self._image((scene, "back"), back, base + 3.5, fade * alpha, rect=scene.lay["panel"])
+            zoom = 1. if reduce else 1. + .06 * min(1., t / max(scene.seconds, 1.))
+            self._image((scene, "back"), back, base + 3.5, fade * alpha, rect=scene.lay["panel"], scale=zoom)
+            px_, py_, pw_, ph_ = scene.lay["panel"]
+            clip = self._clips.get(base)
+            if clip is None:  # holds the zooming picture inside the panel
+                clip = self._clips[base] = QQuickItem()
+                clip.setParentItem(self.root)
+                clip.setClip(True)
+            clip.setPosition(QPointF(px_, py_))
+            clip.setSize(QSizeF(pw_, ph_))
+            clip.setZ(base + 3.5)
+            item = self._layers[(scene, "back")][0]
+            item.setParentItem(clip)
+            item.setPosition(QPointF(0, 0))
         small = QSize(max(160, w // WASH_SCALE), max(90, h // WASH_SCALE))
         wash = scene.wash.image(small, now - show._t0, reduce)
         self._image((scene, "wash"), wash, base + 2, alpha, full=True)
@@ -242,6 +259,10 @@ class QuickShow(QQuickView):
                 self._image((scene, "corner", n), patch, base + 3.8, alpha, point.x(), point.y())
         if words <= 0:
             return
+        if media := show._media(scene, max(0., t - scene.text_delay), now):
+            image, rect, angle, index = media
+            self._image((scene, "media"), image, base + 3.9, words * am.reveal(max(0., t - scene.text_delay), index, reduce),
+                        rect=(rect.x(), rect.y(), rect.width(), rect.height()), angle=angle)
         signature = (id(scene.images), id(scene.lay))
         if self._content.get(scene, (None,))[0] != signature:
             self._content[scene] = (signature, _Content(show, scene))
@@ -289,7 +310,7 @@ class QuickShow(QQuickView):
             dt = now - show._switched
             fade = min(1., dt / am.SCENE_FADE_S)
             self._scene(show._prev, now, 0, 1., max(0., 1. - dt / am.MIN_FADE_S))
-        self.root.setProperty("videoOpacity", fade if show._video_ready else 0.)
+        self.root.setProperty("videoOpacity", fade * show._video_level(show._now()) if show._video_ready else 0.)
         self._scene(show._cur, now, 100, fade, 1.)
         panel = show._cur.lay["panel"]
         if panel:

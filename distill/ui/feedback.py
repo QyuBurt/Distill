@@ -61,14 +61,14 @@ class FeedbackMixin:
 
     # ---- the log ---------------------------------------------------------------------------
     def _log_save(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save Log", "distill-log.txt", "Text files (*.txt);;All files (*)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save log", "distill-log.txt", "Text files (*.txt);;All files (*)")
         if not path:
             return
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(self.log.toPlainText())
         except OSError as exc:
-            self._error("Couldn't Save", f"{path}\n\n{exc}")
+            self._error("Couldn't save", f"{path}\n\n{exc}")
             return
         self._toast(f"Log saved to {path}", "ok")
 

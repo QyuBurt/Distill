@@ -96,7 +96,7 @@ class SwitchMixin:
         self._sw_scan_timer.timeout.connect(self._sw_rescan)
         self.sw_verify2 = ToggleCheckBox("Verify each .nup after packing (nup verify)")
         self.sw_verify2.setChecked(True)
-        self.sw_delete2 = ToggleCheckBox("Delete the original .nsp / .xci files after success (dump folders are never deleted)")
+        self.sw_delete2 = ToggleCheckBox("Delete original .nsp / .xci files after success (dump folders are never deleted)")
         self._sw_only: tuple[Path, ...] = ()  # files a drop picked out: the run is limited to them (while the source stays)
         self._sw_only_source = ""
         self._sw_links: dict[str, str] = {}  # file -> id chosen by hand in 'Review groups...'
@@ -151,7 +151,7 @@ class SwitchMixin:
         sr.setSpacing(10)
         self.sw_single_label = hint("", live=True)
         sr.addWidget(self.sw_single_label, 1)
-        clear = symbolize(QPushButton("Use the whole folder"), "close", "Use the whole folder", width=44)
+        clear = symbolize(QPushButton("Use whole folder"), "close", "Use whole folder", width=44)
         clear.setFlat(True)
         clear.clicked.connect(lambda *_: self._sw_clear_only())
         sr.addWidget(clear)
@@ -312,9 +312,9 @@ class SwitchMixin:
 
     def _sw_start_label(self) -> str:
         if not self._sw_is_s2():
-            return {"compress": "Start Switch Compression", "decompress": "Start Switch Decompression",
-                    "merge": "Start Switch Merge", "mergec": "Start Switch Merge + Compression"}.get(self.sw_action1.currentData(), "Start")
-        return "Start NUP Packing" if self.sw_action2.currentData() == "pack" else "Apply Changes to NUPs"
+            return {"compress": "Start Switch compression", "decompress": "Start Switch decompression",
+                    "merge": "Start Switch merge", "mergec": "Start Switch merge + compression"}.get(self.sw_action1.currentData(), "Start")
+        return "Start NUP packing" if self.sw_action2.currentData() == "pack" else "Apply changes to NUPs"
 
     def _sw_tool(self, key: str) -> str:
         text = self._clean(self._tool_text(key))

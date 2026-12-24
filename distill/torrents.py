@@ -117,7 +117,7 @@ def torrent_gate(settings: dict) -> tuple[str, str]:
         return "", "no VPN binding - peers can see your real IP"
     name = settings.get("adapter", "")
     if not name:
-        raise TorrentSafetyError("Choose your VPN adapter first (Torrent Privacy...).")
+        raise TorrentSafetyError("Choose your VPN adapter first (Torrent privacy...).")
     for adapter in list_adapters():
         if adapter["name"] == name and adapter["up"]:
             return adapter["ip"], f"{name} ({adapter['ip']})"

@@ -112,7 +112,7 @@ class ResonanceMixin:
         T.bind_css(title, lambda: f"color: {T.title.name()}; font-size: 13pt; font-weight: 700;")
         head.addWidget(title)
         head.addStretch(1)
-        close = IconButton("close", "Close the queue", 28, 15)
+        close = IconButton("close", "Close queue", 28, 15)
         close.clicked.connect(lambda: self._queue_toggle(False))
         head.addWidget(close)
         lay.addLayout(head)
@@ -140,7 +140,7 @@ class ResonanceMixin:
     def _queue_style_toggle(self) -> None:
         if hasattr(self, "q_toggle"):
             self.q_toggle.set_icon("list", "accent" if self._q_open else "soft")
-            self.q_toggle.setToolTip("Close the queue (Ctrl+Shift+Q)" if self._q_open else "Show the queue (Ctrl+Shift+Q)")
+            self.q_toggle.setToolTip("Close queue (Ctrl+Shift+Q)" if self._q_open else "Show queue (Ctrl+Shift+Q)")
 
     # ===================================================================================================
     # songs: playing, queueing and their menu (a song is an album of one track, played through yt-dlp)
@@ -278,7 +278,7 @@ class ResonanceMixin:
             menu.addAction("Add to queue").triggered.connect(lambda: self._rs_enqueue(album, False))
         store = self.media_store
         kept = store.in_library(album)
-        menu.addAction("Remove from your library" if kept else "Add to your library").triggered.connect(lambda: self._rs_toggle_kept(album))
+        menu.addAction("Remove from library" if kept else "Add to library").triggered.connect(lambda: self._rs_toggle_kept(album))
         sub = menu.addMenu("Add to playlist")
         for pid, name, _n in store.playlists():
             sub.addAction(name).triggered.connect(lambda _c=False, pid=pid: self._rs_add_to_playlist(album, pid))
@@ -314,7 +314,7 @@ class ResonanceMixin:
         self._toast(f"Added to {self.media_store.playlist_name(pid)}.", "ok", 2500)
 
     def _rs_add_to_new_playlist(self, album: st.Album) -> None:
-        if name := self._pl_ask_name("New Playlist", "Name:", album.title):
+        if name := self._pl_ask_name("New playlist", "Name:", album.title):
             self._rs_add_to_playlist(album, self.media_store.create_playlist(name))
 
     def _rs_fill_songs(self, box: QVBoxLayout, rows: list, songs: list[st.Album], limit: int | None = None) -> None:
@@ -1260,7 +1260,7 @@ class ResonanceMixin:
         self.lib_songs_col = QVBoxLayout(song_body)
         self.lib_songs_col.setContentsMargins(0, 4, 8, 0)
         self.lib_songs_col.setSpacing(0)
-        self.lib_songs_empty = EmptyState("heart", "No songs yet.\nPress the heart on a track, or choose Add to your library on a song.")
+        self.lib_songs_empty = EmptyState("heart", "No songs yet.\nPress the heart on a track, or choose Add to library on a song.")
         self.lib_songs_col.addWidget(self.lib_songs_empty)
         self.lib_songs_col.addStretch(1)
         song_scroll.setWidget(song_body)

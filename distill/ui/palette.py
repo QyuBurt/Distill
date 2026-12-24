@@ -12,7 +12,7 @@ class GoToDialog(QDialog):
 
     def __init__(self, entries: list[tuple[str, str]], parent: QWidget | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Go To")
+        self.setWindowTitle("Go to")
         self.setMinimumWidth(380)
         self._entries = entries
         lay = QVBoxLayout(self)

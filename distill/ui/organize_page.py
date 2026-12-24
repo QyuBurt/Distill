@@ -102,7 +102,7 @@ class OrganizeMixin:
         elif kind in ("folder", "file"):  # a "file" option: (name, "file", label, default, placeholder, dialog filter)
             row = (PathRow(label, label_width=LABEL_W, placeholder=str(extra[0]) if extra else "") if kind == "folder" else
                    PathRow(label, folder=False, label_width=LABEL_W, placeholder=str(extra[0]) if extra else "",
-                           file_filter=str(extra[1]) if len(extra) > 1 else "", file_title="Select File"))
+                           file_filter=str(extra[1]) if len(extra) > 1 else "", file_title="Select file"))
             row.setText(str(default))
             self._put(layout, row)
             st.opts[name] = lambda r=row: self._clean(r.text())
@@ -142,7 +142,8 @@ class OrganizeMixin:
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
 
-        folder = Expander("Games Folder", expanded=True)
+        folder = Expander("Games folder", expanded=True)
+        folder.setProperty("settings_id", "Games Folder")  # keeps the saved fold state from the old title
         source = PathRow("Source folder", label_width=LABEL_W)
         self._org_sources.append(source)
         if len(self._org_sources) > 1:
@@ -206,7 +207,7 @@ class OrganizeMixin:
             card.set_summary(lambda: options_summary(options, st.opts))
             lay.addWidget(card)
 
-        results = Card("Scan Results")
+        results = Card("Scan results")
         results.add(hint("Select the patches to apply; right-click a game or a patch to match them by hand."
                          if page_def.key == "patch" else "Click a row to select or deselect it. The arrow shows its details."))
         tools_bar = QHBoxLayout()
@@ -494,7 +495,7 @@ class OrganizeMixin:
             return
         result = undo_last(step)
         if result is None:
-            self._error("Undo Failed", "The undo record couldn't be read.")
+            self._error("Undo failed", "The undo record couldn't be read.")
             return
         count, problems = result
         text = f"Restored {count} item(s)."
@@ -515,7 +516,7 @@ class OrganizeMixin:
         st = self.org[key]
         if not st.findings:
             return
-        path, _filter = QFileDialog.getSaveFileName(self, "Save Preview", self._org_default_report_name(st.tool),
+        path, _filter = QFileDialog.getSaveFileName(self, "Save preview", self._org_default_report_name(st.tool),
                                                     "Text file (*.txt);;Spreadsheet (*.csv)")
         if not path:
             return
@@ -529,7 +530,7 @@ class OrganizeMixin:
                 rows = report_rows(st.tool.title, st.findings, st.checked)
             save_report(Path(path), rows)
         except OSError as exc:
-            self._error("Couldn't Save", f"{path}\n\n{exc}")
+            self._error("Couldn't save", f"{path}\n\n{exc}")
             return
         self._toast(f"Preview saved to {path}. Nothing has been changed.", "ok")
 
@@ -537,7 +538,7 @@ class OrganizeMixin:
         """The library report: save the ticked systems as a web page or a spreadsheet."""
         st = self.org[key]
         entries = [e for f in picks for e in f.data]
-        path, _filter = QFileDialog.getSaveFileName(self, "Save Library Report", self._org_default_report_name(st.tool),
+        path, _filter = QFileDialog.getSaveFileName(self, "Save library report", self._org_default_report_name(st.tool),
                                                     "Web page (*.html);;Spreadsheet (*.csv)")
         if not path:
             return
@@ -546,6 +547,6 @@ class OrganizeMixin:
         try:
             write_report(Path(path), entries)
         except OSError as exc:
-            self._error("Couldn't Save", f"{path}\n\n{exc}")
+            self._error("Couldn't save", f"{path}\n\n{exc}")
             return
         self._toast(f"Report saved: {len(entries)} game(s) in {path}.", "ok")

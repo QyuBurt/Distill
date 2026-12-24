@@ -1,4 +1,4 @@
-"""The Files & Torrents chips and the 'After downloads' line. No Qt."""
+"""The Files & torrents chips and the 'After downloads' line. No Qt."""
 from __future__ import annotations
 
 import unittest
@@ -52,7 +52,7 @@ class AfterLine(unittest.TestCase):
 
     def test_every_option_is_named(self):
         text, armed = after_summary("Unpack archives, then delete them", True, "sync.bat", "Shut down", True)
-        self.assertEqual(text, "Unpack archives, then delete them, open Sort by System, run a command, then shut down the computer, resume on startup")
+        self.assertEqual(text, "Unpack archives, then delete them, open Sort by system, run a command, then shut down the computer, resume on startup")
         self.assertTrue(armed)
 
     def test_only_a_sleep_or_shutdown_is_a_warning(self):

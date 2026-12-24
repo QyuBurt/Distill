@@ -1801,6 +1801,7 @@ LB_PLATFORM_NAMES = {
     "Dreamcast": "Sega Dreamcast", "PlayStation": "Sony Playstation", "PlayStation 2": "Sony Playstation 2", "PlayStation 3": "Sony Playstation 3",
     "PSP": "Sony PSP", "PC Engine": "NEC TurboGrafx-16", "PC Engine CD": "NEC TurboGrafx-CD", "Neo Geo Pocket": "SNK Neo Geo Pocket",
     "WonderSwan": "WonderSwan", "Atari 2600": "Atari 2600", "Atari 7800": "Atari 7800", "Atari Lynx": "Atari Lynx", "3DO": "3DO Interactive Multiplayer",
+    "PlayStation 4": "Sony Playstation 4", "PlayStation 5": "Sony Playstation 5", "Wii U": "Nintendo Wii U",
     "Xbox": "Microsoft Xbox", "Xbox 360": "Microsoft Xbox 360",
 }
 

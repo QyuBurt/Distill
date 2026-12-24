@@ -194,6 +194,7 @@ class MatchReview(FramelessDialog):
             jobs = [("cover", cover),
                     ("back", lambda: mm.fetch_backdrop(key, game.name, platform, sgdb, retry=True) is not None),
                     ("shots", lambda: bool(mm.fetch_screenshots(key, game.name, platform, retry=True)))]
+            jobs.append(("logo", lambda: mm.fetch_logo(key, game.name, platform, sgdb, retry=True) is not None))
             if media := mm.media_kind(game.system):
                 jobs.append(("disc", lambda: mm.fetch_media_art(key, media, game.name, platform, retry=True) is not None))
             for kind, fetch in jobs:

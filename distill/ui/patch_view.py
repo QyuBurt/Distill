@@ -201,13 +201,13 @@ class PatchViewMixin:
                     if group:
                         self._patch_rename_actions(key, menu, f.subject, *group)
                 menu.addSeparator()
-            sub = menu.addMenu("Match to game" if not matched else "Match to a different game")
+            sub = menu.addMenu("Match to game" if not matched else "Match to different game")
             games = [(n, g) for n, g in enumerate(st.findings) if self._patch_is_game(g) and g is not f][:40]
             for _n, g in games:
                 sub.addAction(g.title, lambda g=g: self._patch_match(key, c.patch, g.subject))
             if games:
                 sub.addSeparator()
-            sub.addAction("Choose a ROM file...", lambda: self._patch_match_browse(key, c.patch))
+            sub.addAction("Choose ROM file...", lambda: self._patch_match_browse(key, c.patch))
             if matched:
                 if len(f.data) > 1:
                     up = menu.addAction("Move up (applied earlier when stacking)", lambda: self._patch_move(key, i, j, -1))
@@ -224,11 +224,11 @@ class PatchViewMixin:
         k = org.name_key(rom, patches)
         menu.addAction(f"Name the patched ROM...   ({out.name})", lambda: self._patch_rename(key, k, rom, out))
         if k in st.patch_names:
-            menu.addAction("Use the automatic name", lambda: self._patch_set_name(key, k, ""))
+            menu.addAction("Use automatic name", lambda: self._patch_set_name(key, k, ""))
         menu.addSeparator()
 
     def _patch_rename(self, key: str, k: tuple[str, ...], rom: Path, out: Path) -> None:
-        text, ok = msgbox.get_text(self, "Name the Patched ROM", f"File name for the patched copy of {rom.name}:",
+        text, ok = msgbox.get_text(self, "Name patched ROM", f"File name for the patched copy of {rom.name}:",
                                         text=out.name)
         if not ok:
             return
@@ -256,13 +256,13 @@ class PatchViewMixin:
     def _patch_add_to_game(self, key: str, i: int) -> None:
         st = self.org[key]
         rom = st.findings[i].subject
-        files, _f = QFileDialog.getOpenFileNames(self, "Choose Patch File(s)", str(rom.parent), PATCH_FILTER)
+        files, _f = QFileDialog.getOpenFileNames(self, "Choose patch file(s)", str(rom.parent), PATCH_FILTER)
         if files:
             snap = self._patch_snapshot(key)
             self._patch_redraw(key, snap, {self._patch_pair(key, Path(p), rom) for p in files})
 
     def _patch_match_browse(self, key: str, patch: Path) -> None:
-        rom, _f = QFileDialog.getOpenFileName(self, "Choose the ROM This Patch Is For", str(patch.parent), ROM_FILTER)
+        rom, _f = QFileDialog.getOpenFileName(self, "Choose ROM for this patch", str(patch.parent), ROM_FILTER)
         if rom:
             self._patch_match(key, patch, Path(rom))
 

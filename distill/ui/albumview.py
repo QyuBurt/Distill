@@ -400,7 +400,7 @@ class TrackLine(QWidget):
         role(self.facts, "dim")
         self._facts_text = info.detail
         self._pressed = False
-        self.heart = IconButton("heart", "Add to your favourites", 30, 17)
+        self.heart = IconButton("heart", "Add to favourites", 30, 17)
         self.heart.clicked.connect(self.like)
         lay.addWidget(self.heart)
         self.savebtn = IconButton("download", "Save this track", 30, 17)
@@ -427,7 +427,7 @@ class TrackLine(QWidget):
     def _style_heart(self) -> None:
         liked = self._liked
         self.heart.set_icon("heart-filled" if liked else "heart", "pink" if liked else "soft")
-        self.heart.setToolTip("Liked. Click to remove it from your favourites." if liked else "Add to your favourites")
+        self.heart.setToolTip("Liked. Click to remove it from your favourites." if liked else "Add to favourites")
         self.heart.setAccessibleName(self.heart.toolTip())
 
     def set_liked(self, on: bool) -> None:
@@ -591,7 +591,7 @@ class AlbumView(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(14)
         buttons.addStretch(1)
-        self.lib_btn = IconButton("star-outline", "Add to your library (stream it later without downloading)", 40, 20)
+        self.lib_btn = IconButton("star-outline", "Add to library (stream it later without downloading)", 40, 20)
         self.lib_btn.clicked.connect(self.libraryToggled)
         self.save_btn = IconButton("download", "Save this album", 40, 20)
         self.save_btn.clicked.connect(self.saveAlbum)
@@ -710,7 +710,7 @@ class AlbumView(QWidget):
         self.cover.set_pixmap(pix)
 
     def set_in_library(self, on: bool) -> None:
-        tip = "In your library. Click to remove it." if on else "Add to your library (stream it later without downloading)"
+        tip = "In your library. Click to remove it." if on else "Add to library (stream it later without downloading)"
         self.lib_btn.set_icon("star" if on else "star-outline", "accent" if on else "soft")
         self.lib_btn.setToolTip(tip)
         self.lib_btn.setAccessibleName(tip)

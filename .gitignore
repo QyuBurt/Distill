@@ -8,9 +8,10 @@ __pycache__/
 .venv*/
 venv/
 
-# Build output
+# Build output and shared zips
 build/
 dist/
+/distill-project-*.zip
 
 # Editors / OS
 .idea/
@@ -25,16 +26,19 @@ keys/
 
 # Everything the app writes when run from a source checkout lives in this one folder (see distill/layout.py)
 /data/
-/media/
 
-# What older versions wrote loose beside the source, in case a checkout has not been migrated yet
+# Your own artwork (e.g. the Hardware Set for attract mode): keep the folder, not the pictures
+/media/*
+!/media/Hardware/
+/media/Hardware/*
+!/media/Hardware/README.txt
+
+# What older versions wrote loose beside the source
 /tools/
 /recomps/
-/changes/
 /icon_cache/
 /game_media/
 /disc_covers/
-/clean_for_sharing.bat/
 /pkg_logs/
 /distill_*
 /ps3_names.json
@@ -45,22 +49,12 @@ keys/
 *.part
 *.db-wal
 *.db-shm
+*.log
 
-# Dev-tool output
-/devtools/
-
-zip_project.bat
-
-distill-project-20261207-1015.zip
-
-devtools/emulator_audit_report.md
-
-devtools/emulator_audit.py
-
-clean_for_sharing.bat
-
-Launch-Accelerated.cmd
-
-Launch-Original.cmd
-
-RENDERING.md
+# Working notes, local scripts and dev-tool output
+/changes/
+/zip_project.bat
+/clean_for_sharing.bat
+/devtools/emulator_audit.py
+/devtools/emulator_audit_report.md
+/devtools/khinsider_probe_report.txt

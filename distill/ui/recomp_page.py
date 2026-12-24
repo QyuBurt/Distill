@@ -582,7 +582,7 @@ class RecompMixin:
         lay.setSpacing(10)
         self.rc_root_btn = QPushButton("Browse...")
         self.rc_root_btn.clicked.connect(self._rc_choose_root)
-        symbolize(self.rc_root_btn, "folder-open", "Choose the Recomps folder")
+        symbolize(self.rc_root_btn, "folder-open", "Choose Recomps folder")
         self.rc_scan_btn = QPushButton("Find installed")
         self.rc_scan_btn.setToolTip("Look in the Recomps folder for recomps you already have, and link them. Nothing is changed.")
         self.rc_scan_btn.clicked.connect(self._rc_scan_clicked)
@@ -688,7 +688,7 @@ class RecompMixin:
         T.bind(self.rc_filter_btn, self._rc_paint_filters)
         self._rc_filters_changed()
         self.rc_check_btn = symbolize(QPushButton("Check my library"), "check", "Check my library", width=44)
-        self.rc_check_btn.setToolTip("Compare the Games library (including games on your sources that aren't downloaded yet) and the last Library Report with "
+        self.rc_check_btn.setToolTip("Compare the Games library (including games on your sources that aren't downloaded yet) and the last Library report with "
                                      "what each project needs. Files are only read, never changed.")
         self.rc_check_btn.clicked.connect(self._rc_check_library)
         self.rc_updates_btn = QPushButton("Check for updates")
@@ -703,7 +703,7 @@ class RecompMixin:
         self.rc_add_btn = QPushButton("Add recomp...")
         self.rc_add_btn.setToolTip("Add a project that isn't listed yet: its address (GitHub, GitLab or a Forgejo server), the game it plays and what kind of project it is.")
         self.rc_add_btn.clicked.connect(lambda: self._rc_add_dialog())
-        symbolize(self.rc_add_btn, "plus", "Add a recomp: " + self.rc_add_btn.toolTip())
+        symbolize(self.rc_add_btn, "plus", "Add recomp: " + self.rc_add_btn.toolTip())
         actions.addWidget(self.rc_add_btn)
         self.rc_manage_btn = QPushButton("Installed recomps...")
         self.rc_manage_btn.setToolTip("How much room your installed recomps take, with a way to uninstall one or several at once.")
@@ -834,8 +834,8 @@ class RecompMixin:
         self.rcd_more.clicked.connect(self._rc_open_folder)
         self.rcd_locate = QPushButton("I already have it...")  # (an icon: the words are its tooltip)
         locate_menu = QMenu(self.rcd_locate)
-        locate_menu.addAction("Choose its folder...", self._rc_locate_folder)
-        locate_menu.addAction("Choose its program file...", self._rc_locate_file)
+        locate_menu.addAction("Choose folder...", self._rc_locate_folder)
+        locate_menu.addAction("Choose program file...", self._rc_locate_file)
         self.rcd_locate.setMenu(locate_menu)
         self.rcd_remove = QPushButton("Uninstall")
         self.rcd_remove.clicked.connect(self._rc_uninstall)
@@ -856,10 +856,10 @@ class RecompMixin:
                   self.rcd_unlist, self.rcd_remove):
             b.setMinimumHeight(40)
         symbolize(self.rcd_play, "play", "Play")
-        symbolize(self.rcd_more, "folder-open", "Open the project's folder")
+        symbolize(self.rcd_more, "folder-open", "Open project folder")
         symbolize(self.rcd_locate, "link", "I already have it: point Distill at a copy you already installed, so it can start and update it.")
         symbolize(self.rcd_setup, "check", "Mark as set up. Only a mark: nothing is copied or changed.")
-        symbolize(self.rcd_readme, "book", "Read the project's README")
+        symbolize(self.rcd_readme, "book", "Read project README")
         symbolize(self.rcd_rollback, "undo", "Roll back: undo the last update.")
         symbolize(self.rcd_source, "branch", "Install from a different repository.")
         symbolize(self.rcd_edit, "edit", "Edit this project: its name, game, which download to pick, or its repository.")
@@ -1087,18 +1087,18 @@ class RecompMixin:
         if chosen is search:
             key = self.rc_store.sgdb_key()
             if not key:
-                msgbox.information(self, "Search SteamGridDB", "Searching SteamGridDB needs a free API key. Add yours under Settings > API Keys > Games & artwork, then try again.")
+                msgbox.information(self, "Search SteamGridDB", "Searching SteamGridDB needs a free API key. Add yours under Settings > API keys > Games & artwork, then try again.")
                 return
             dlg = CoverSearchDialog(self, key, r.game or r.name)
             if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:
                 self._rc_apply_cover(r, dlg.chosen)
         elif chosen is upload:
-            path, _f = QFileDialog.getOpenFileName(self, "Choose a cover", "", "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;All files (*)")
+            path, _f = QFileDialog.getOpenFileName(self, "Choose cover", "", "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;All files (*)")
             if path:
                 try:
                     data = read_picture(path)
                 except rc.RecompError as exc:
-                    msgbox.warning(self, "Choose a cover", str(exc))
+                    msgbox.warning(self, "Choose cover", str(exc))
                     return
                 self._rc_apply_cover(r, data)
         elif chosen is remove:
@@ -1280,7 +1280,7 @@ class RecompMixin:
         else:
             msg = f"{shown} of {total} projects."
             if not self._rc_owned:
-                msg += " Run the Library Report and press Check my library to see which ones you can play."
+                msg += " Run the Library report and press Check my library to see which ones you can play."
         self.rc_status.setText(msg)
 
     # ---- covers ---------------------------------------------------------------------------------------------
@@ -2220,7 +2220,7 @@ class RecompMixin:
             games = []
         if not entries and not games:
             if not quiet:
-                self.rc_status.setText("Nothing to check yet: scan your games in Games, or run the Library Report (Organise Library > Library Report), then come back.")
+                self.rc_status.setText("Nothing to check yet: scan your games in Games, or run the Library report (Organise Library > Library report), then come back.")
             return
         self.rc_check_btn.setEnabled(False)
         self._rc_check_stop.clear()

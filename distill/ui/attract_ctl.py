@@ -230,6 +230,13 @@ class AttractMixin:
             if manual:
                 self._toast("Nothing to show yet: attract mode needs games with a cover or a backdrop.", "info", 5000)
 
+    def _attract_edit(self) -> None:
+        """The layout editor, showing a game of the player's own."""
+        from .attract_editor import AttractEditor
+        provider = Provider(self.gm_store, getattr(self, "_gm_details", {}), getattr(self, "media_store", None), self._attract_cfg(),
+                            group_of=getattr(self, "_gm_group_of", None))
+        AttractEditor(self, provider, preview=lambda: self._attract_start(manual=True)).exec()
+
     def _attract_done(self, action: str, gid: str, system: str) -> None:
         """The show ended: bring the window back and do what the player asked (Enter: the game's page; P: play it)."""
         if self._attract_provider is not None:

@@ -144,6 +144,11 @@ def svg_path(system: str, theme: str = "", folder: Path | None = None) -> Path:
     return custom_path(system, theme, folder).with_suffix(".svg")
 
 
+def repo_path(system: str, theme: str, folder: Path | None = None) -> Path:
+    """Where a downloaded logo (logofetch.py) is kept: apart from the user's own, which always win over it."""
+    return (folder or custom_dir()) / "repo" / f"{custom_stem(system)}.{theme}.png"
+
+
 def custom_logos(system: str, folder: Path | None = None) -> dict[str, Path]:
     """The logos the user added for a platform, by theme ('' = both): the file to draw, the vector copy where there is one."""
     found = {}
@@ -564,6 +569,9 @@ def find_logo(system: str, dark: bool, names: tuple[str, ...] = (), *, custom: P
     if "" in mine:
         return mine[""]
     if system:
+        for t in (theme, other):  # downloaded ones stand in front of the bundled set
+            if (path := repo_path(system, t, custom)).is_file():
+                return path
         for t in (theme, other):
             if (path := logo_set(t, bundled).find(system, names)) is not None:
                 return path

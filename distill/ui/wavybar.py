@@ -25,6 +25,7 @@ def _stroke(p, x0, end, cy, phase, height, scale, brush, ramp=True):
         path.moveTo(x, y) if x == x0 else path.lineTo(x, y)
         x += 1.5 * scale
     p.setPen(QPen(brush, 3.2 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)  # or a brush left on the painter fills the wave, with a straight line across it
     p.drawPath(path)
 
 
@@ -52,7 +53,7 @@ def _repeat_wave(p, x0, end, cy, phase, height, scale, gradient):
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
 
-def paint(p: QPainter, x0: float, x1: float, cy: float, frac: float, phase: float, amp: float, *, down: bool = False, scale: float = 1.0, isolated: bool = False) -> None:
+def paint(p: QPainter, x0: float, x1: float, cy: float, frac: float, phase: float, amp: float, *, down: bool = False, scale: float = 1.0, isolated: bool = False, bare: bool = False) -> None:
     """Draw the bar from x0 to x1 centred on cy. `frac` 0..1 is how far along it is, `phase` the ripple's position in radians, `amp` how
     high the wave stands (0 flat .. 1 full). `scale` grows every size together (the screensaver draws it larger on a big screen)."""
     p.save()
@@ -61,11 +62,11 @@ def paint(p: QPainter, x0: float, x1: float, cy: float, frac: float, phase: floa
     hx = x0 + frac * (x1 - x0)
     gap = (5.0 if down else 4.0) * scale  # clear space either side of the handle
     # the rest of the track: a flat, faint line
-    if hx + gap < x1:
+    if not bare and hx + gap < x1:
         p.setPen(QPen(T.seek_rest, 3.0 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.drawLine(QPointF(hx + gap, cy), QPointF(x1, cy))
     # the played part: the wave, in the brand gradient
-    end = hx - gap
+    end = hx if bare else hx - gap
     if end > x0:
         grad = QLinearGradient(x0, 0, x1, 0)
         for stop, col in zip((0.0, 0.5, 1.0), T.grad):
@@ -75,6 +76,9 @@ def paint(p: QPainter, x0: float, x1: float, cy: float, frac: float, phase: floa
             _repeat_wave(p, x0, end, cy, phase, height, scale, grad)
         else:
             _stroke(p, x0, end, cy, phase, height, scale, grad)
+    if bare:  # only the wave: no handle
+        p.restore()
+        return
     # the handle
     h = (20.0 if down else 18.0) * scale
     w = 5.0 * scale

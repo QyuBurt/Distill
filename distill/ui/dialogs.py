@@ -127,7 +127,7 @@ class LoginsDialog(FramelessDialog):
             box.add(grid)
             lay.addWidget(box)
         if debrid_keys:
-            box = Card("Debrid & Premium Link Services (optional)")
+            box = Card("Debrid & premium link services (optional)")
             box.add(hint("Add a key for any of these. Links from sites a service supports are unlocked into fast direct "
                          "links; other links download normally and are never sent to it. TorBox also serves cached "
                          "torrents (anything not cached uses the swarm)."))
@@ -137,7 +137,7 @@ class LoginsDialog(FramelessDialog):
             box.add(grid)
             lay.addWidget(box)
 
-        other = Card("Other Sites (Any File Host)")
+        other = Card("Other sites (any file host)")
         other.add(hint("As many as you need. A login for example.com also covers its sub-domains; the most specific "
                        "one is used. Cookie logins can be imported from your browser."))
         self._custom_grid = QGridLayout()
@@ -155,13 +155,13 @@ class LoginsDialog(FramelessDialog):
         add_row.clicked.connect(lambda _c=False: self._add_custom_row({}))
         import_btn = QPushButton("Import cookies...")
         menu = QMenu(import_btn)
-        menu.addAction("From a cookies.txt file...", self._import_cookie_file)
+        menu.addAction("From cookies.txt file...", self._import_cookie_file)
         menu.addAction("From Firefox...", self._import_firefox)
         import_btn.setMenu(menu)
         import_btn.setToolTip("Sign in with your browser, then bring the session over so protected downloads work. "
                               "Chrome, Edge and Brave lock their cookies: export a cookies.txt with a browser extension "
                               "instead.")
-        form_btn = QPushButton("Sign in with a web form...")
+        form_btn = QPushButton("Sign in with web form...")
         form_btn.clicked.connect(self._web_login)
         tools = QHBoxLayout()
         for b_ in (add_row, import_btn, form_btn):
@@ -256,7 +256,7 @@ class LoginsDialog(FramelessDialog):
 
     # ---- cookies and web-form sign-in ----------------------------------------------------------------------
     def _import_cookie_file(self) -> None:
-        path, _f = QFileDialog.getOpenFileName(self, "Choose a cookies.txt File", "", "Cookie files (*.txt);;All files (*)")
+        path, _f = QFileDialog.getOpenFileName(self, "Choose cookies.txt file", "", "Cookie files (*.txt);;All files (*)")
         if path:
             try:
                 found = cookiemod.parse_netscape(Path(path).read_text(encoding="utf-8", errors="replace"))
@@ -319,7 +319,7 @@ class CookiePickDialog(FramelessDialog):
     """Choose which sites' cookies to bring in: a browser holds hundreds of tracking domains you don't want."""
 
     def __init__(self, parent: QWidget, groups: dict):
-        super().__init__(parent, "Import Cookies", "file", (460, 480), (380, 360))
+        super().__init__(parent, "Import cookies", "file", (460, 480), (380, 360))
         self.setModal(True)
         self.chosen: set[str] = set()
         lay = self.body()
@@ -373,7 +373,7 @@ class WebLoginDialog(FramelessDialog):
     done = Signal(object, str)  # (host, cookie header) on success, '' + message on failure
 
     def __init__(self, parent: QWidget):
-        super().__init__(parent, "Sign In With a Web Form", "link", None, (520, 0))
+        super().__init__(parent, "Sign in with web form", "link", None, (520, 0))
         self.setModal(True)
         self.result_entry: dict | None = None
         lay = self.body()
@@ -439,7 +439,7 @@ class TorrentDialog(FramelessDialog):
     saved = Signal()
 
     def __init__(self, parent: QWidget, embedded: bool = False):
-        super().__init__(parent, "Torrent Privacy", "shield-check", None, (520, 0), chrome=not embedded)
+        super().__init__(parent, "Torrent privacy", "shield-check", None, (520, 0), chrome=not embedded)
         self._embedded = embedded  # True when it sits inside the Settings window (Downloads tab)
         self._first_show = True
         if embedded:
@@ -470,7 +470,7 @@ class TorrentDialog(FramelessDialog):
             self.require, self.dht = SwitchToggle(), SwitchToggle()
             self.require.setChecked(bool(self.cfg["require_vpn"]))
             self.dht.setChecked(bool(self.cfg["dht"]))
-            section = SettingsSection("Torrent Privacy", "shield-check", intro_text)
+            section = SettingsSection("Torrent privacy", "shield-check", intro_text)
             section.add(SettingRow("VPN adapter", "Connect your VPN first, then refresh and pick its adapter (usually marked [VPN]).",
                                    controls=(self.refresh_btn,), below=self.combo))
             section.add(SettingRow("Only allow torrents through this adapter",
@@ -585,14 +585,14 @@ class TorrentDialog(FramelessDialog):
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         if self.require.isChecked():
             if not chosen:
-                msgbox.critical(self, "Choose an Adapter", "Connect your VPN, press Refresh and pick its adapter.")
+                msgbox.critical(self, "Choose an adapter", "Connect your VPN, press Refresh and pick its adapter.")
                 return
             if not chosen["vpn"] and msgbox.warning(
                     self, "Not a VPN?", f"'{chosen['name']}' doesn't look like a VPN adapter. If it's your normal "
                     "connection, peers will see your real IP address.\n\nUse it anyway?", yes | no, no) != yes:
                 return
         elif msgbox.warning(
-                self, "No VPN Protection", "Without the VPN requirement, peers in the swarm can see your real IP "
+                self, "No VPN protection", "Without the VPN requirement, peers in the swarm can see your real IP "
                 "address.\n\nContinue without it?", yes | no, no) != yes:
             return
         save_torrent_settings({"adapter": chosen["name"] if chosen else "", "require_vpn": self.require.isChecked(),
@@ -608,7 +608,7 @@ class SummaryDialog(FramelessDialog):
     """End-of-batch report when something failed: what went wrong, per stage, with a one-click retry."""
 
     def __init__(self, parent: QWidget, summary: BatchSummary, report: str, on_retry: Callable[[frozenset], None]):
-        super().__init__(parent, "Batch Complete - Some Items Failed", "alert", (700, 540), (520, 400))
+        super().__init__(parent, "Batch complete - some items failed", "alert", (700, 540), (520, 400))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         failures = summary.failures
         failed_sources = {f.source for f in failures}
@@ -629,7 +629,7 @@ class SummaryDialog(FramelessDialog):
             rep.setWordWrap(True)
             rep.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             lay.addWidget(rep)
-        card = Card("What Went Wrong")
+        card = Card("What went wrong")
         details = QPlainTextEdit()
         details.setReadOnly(True)
         details.setObjectName("log")
@@ -651,7 +651,7 @@ class SummaryDialog(FramelessDialog):
                 extra = "" if f.retryable else "  [retrying won't help - change a setting first]"
                 cur.insertText(f"      {f.reason}{extra}\n", why_fmt)
         details.moveCursor(QTextCursor.MoveOperation.Start)
-        retry = accent_button(f"Retry Failed ({len(retry_paths)})")
+        retry = accent_button(f"Retry failed ({len(retry_paths)})")
         retry.setMinimumHeight(32)
         retry.setEnabled(bool(retry_paths))
         retry.clicked.connect(lambda: (self.close(), on_retry(retry_paths)))
@@ -672,7 +672,7 @@ class TorBoxDownloadsDialog(FramelessDialog):
     _DATA = Qt.ItemDataRole.UserRole
 
     def __init__(self, parent: QWidget):
-        super().__init__(parent, "TorBox Downloads", "download", (820, 580), (600, 420))
+        super().__init__(parent, "TorBox downloads", "download", (820, 580), (600, 420))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._items: list[AccountItem] = []
         self._notes: list[str] = []
@@ -900,4 +900,4 @@ class TorBoxDownloadsDialog(FramelessDialog):
         self.addFiles.emit(files)
         self._ticked.clear()
         self._fill()
-        self.status.setText(f"Added {len(files)} file(s) to Files & Torrents. They download from TorBox over HTTPS.")
+        self.status.setText(f"Added {len(files)} file(s) to Files & torrents. They download from TorBox over HTTPS.")

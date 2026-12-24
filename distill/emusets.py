@@ -31,11 +31,11 @@ from . import gamemedia as mm
 
 ART_ROOT = "/Official/Artwork"
 MANUAL_ROOT = "/Official/Game Manuals"
-SET_KINDS = {"boxes-2d": "cover", "disc": "disc", "discs": "disc", "cartridge": "cart", "cartridges": "cart", "cart": "cart", "carts": "cart"}  # the (Tag) in a zip's name -> what it holds
+SET_KINDS = {"boxes-2d": "cover", "disc": "disc", "discs": "disc", "cartridge": "cart", "cartridges": "cart", "cart": "cart", "carts": "cart", "logos": "logo", "logo": "logo", "clear logos": "logo", "game logos": "logo", "game logos-clear": "logo"}  # the (Tag) in a zip's name -> what it holds
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 MAX_IMAGE = 12 * 1024 * 1024  # a picture bigger than this inside a set is left alone
 CHUNK = 256 * 1024
-KIND_WORDS = {"cover": "boxes", "disc": "discs", "cart": "cartridges"}
+KIND_WORDS = {"cover": "boxes", "disc": "discs", "cart": "cartridges", "logo": "logos"}
 _TAG = re.compile(r"\(([^)]*)\)")
 
 
@@ -178,7 +178,7 @@ def download(path: str, dest: Path, size: int, progress: Callable[[int, int], No
 def store_art(key: str, stem: str, data: bytes) -> bool:
     """Keep a disc or cartridge picture for a game as a fetched one (not the player's own: it can be replaced by a later fetch). Never over a picture
     already there, or one the player turned off."""
-    if stem not in ("disc", "cart") or mm.art_state(key, stem) != "none":
+    if stem not in ("disc", "cart", "logo") or mm.art_state(key, stem) != "none":
         return False
     try:
         mm.check_image(data)
@@ -261,7 +261,7 @@ def fetch_art_sets(items: list[SetItem], keep: bool, stop: Callable[[], bool], s
             dest = cache_path(system, sf.name)
             words = f"{system} {KIND_WORDS.get(sf.kind, sf.kind)}" + (f" ({sf.region})" if sf.region else "")
 
-            shown = "cover" if sf.kind == "cover" else "disc"  # (a cartridge set is listed with the discs)
+            shown = sf.kind if sf.kind in ("cover", "logo") else "disc"  # (a cartridge set is listed with the discs)
 
             def progress(done: int, total: int, words=words, shown=shown) -> None:
                 on_phase(f"Downloading {words}: {done >> 20} of {total >> 20} MB" if total else f"Downloading {words}: {done >> 20} MB")
@@ -286,6 +286,19 @@ def fetch_art_sets(items: list[SetItem], keep: bool, stop: Callable[[], bool], s
                     forget(dest)
             done_zips.add(sf.name)
         on_phase("")
+
+
+def kept_logo(key: str, system: str, name: str) -> bool:
+    """Take a game's logo from a logo set kept on this computer. Nothing is downloaded."""
+    for sf, zp in cached_sets(system):
+        if sf.kind != "logo":
+            continue
+        try:
+            if import_zip(zp, [SetItem("logo", key, key, name, system)], lambda item, data: store_art(item.key, "logo", data), lambda: False):
+                return True
+        except (zipfile.BadZipFile, OSError):
+            continue
+    return False
 
 
 # ---- manuals ------------------------------------------------------------------------------------------------------------

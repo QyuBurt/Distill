@@ -57,11 +57,11 @@ _PERMANENT = ("permanent", "check", "Delete permanently instead of moving aside 
 
 ORG_TOOLS: dict[str, OrgTool] = {t.key: t for t in (
     OrgTool("cleanup", "Clean up", "Clean up leftovers",
-            "Find source files that already have a converted copy, plus partial downloads, stray tracks and empty folders.", ("Leftover", "Files"), "Clean Up Selected", "Nothing to clean up.",
+            "Find source files that already have a converted copy, plus partial downloads, stray tracks and empty folders.", ("Leftover", "Files"), "Clean up selected", "Nothing to clean up.",
             find_leftovers, (_PERMANENT,), _confirm_removal),
     OrgTool("dupes", "Duplicates", "Duplicate games",
             "Find the same game stored more than once and keep a single copy.",
-            ("Game", "Copies"), "Remove Selected Duplicates", "No duplicates found.", find_duplicates,
+            ("Game", "Copies"), "Remove selected duplicates", "No duplicates found.", find_duplicates,
             (("match", "choice", "Match by:", MATCH_MODES[0], MATCH_MODES),
              ("keep", "choice", "Keep:", DUPE_POLICIES[0], DUPE_POLICIES),
              ("other_files", "check", "Include ROMs & other game files (.gba, .nes, .zip), not just disc images",
@@ -70,18 +70,18 @@ ORG_TOOLS: dict[str, OrgTool] = {t.key: t for t in (
     OrgTool("onegr", "One game, one ROM", "One game, one ROM (1G1R)",
             "Keep one release of each game: best region first, then newest revision. Betas, prototypes and demos "
             "lose, and the rest are moved aside.", ("Game", "Releases"),
-            "Move Aside Selected", "Every title already has one release.", find_onegr,
+            "Move aside selected", "Every title already has one release.", find_onegr,
             (("regions", "text", "Region priority, best first:", ", ".join(DEFAULT_PRIORITY), "USA, Europe, Japan"),
              ("other_files", "check", "Include ROMs & other game files, not just disc images", True),
              _PERMANENT), _confirm_removal),
     OrgTool("discfix", "Repair discs", "Repair disc images",
             "Merge or split BIN/CUE tracks, or convert CloneCD images to BIN/CUE. Originals are moved aside.",
-            ("Disc", "Files"), "Repair Selected Discs", "No discs need repair for that action.", find_discfix,
+            ("Disc", "Files"), "Repair selected discs", "No discs need repair for that action.", find_discfix,
             (("action", "choice", "Action:", DISC_ACTIONS[0], DISC_ACTIONS),
-             ("replace", "check", "Replace the originals with the result (off keeps both, in a '(converted)' folder)", True))),
+             ("replace", "check", "Replace originals with results (off keeps both, in a '(converted)' folder)", True))),
     OrgTool("patch", "Apply patches", "Apply patches",
             "Match UPS and BPS patches to ROMs by checksum, and IPS and xdelta by name (check those). "
-            "The original ROM is never changed.", ("Game", "Patches"), "Apply Selected Patches",
+            "The original ROM is never changed.", ("Game", "Patches"), "Apply selected patches",
             "No games with patches found.", find_patch_games,
             (("stack", "switch", "Multiple patches", False, "Separate copies", "Stacked",
               "Separate copies:  one patched copy per selected patch, e.g. Game (Translation).gba and Game (Bugfix).gba\n\n"
@@ -89,36 +89,36 @@ ORG_TOOLS: dict[str, OrgTool] = {t.key: t for t in (
               "e.g. Game (Translation + Bugfix).gba"),
              ("show_all", "check", "Include games with no patch", False))),
     OrgTool("tidy", "Tidy filenames", "Tidy filenames",
-            "Fix disc markers, spacing and other filename quirks so games group and sort correctly. Playlists are updated to match.", ("File", "Files"), "Rename Selected Files",
+            "Fix disc markers, spacing and other filename quirks so games group and sort correctly. Playlists are updated to match.", ("File", "Files"), "Rename selected files",
             "All filenames already look tidy.", find_tidy_renames,
             (("discs", "check", "Standardise disc markers:  [CD2], (Disk 2), Disc 2  →  (Disc 2)", True),
              ("spaces", "check", "Tidy filename spacing & convert underscores to spaces", True),
-             ("articles", "check", "Move trailing articles to the front:  Legend of Zelda, The  →  The Legend of Zelda",
+             ("articles", "check", "Move trailing articles to front:  Legend of Zelda, The  →  The Legend of Zelda",
               False),
              ("tags", "check", "Remove dump tags such as [!] or [b1]", False),
              ("template", "text", "Rename to a pattern (blank = just tidy).  Parts: {title} {region} {tags} {disc} {system} {name}", ""))),
     OrgTool("multi", "Multi-disc games", "Multi-disc games",
             "Move each multi-disc game's discs into a folder of their own, with an .m3u playlist.",
-            ("Game  ->  folder", "Discs"), "Organise Selected Games",
+            ("Game  ->  folder", "Discs"), "Organise selected games",
             "No multi-disc games found that still need organizing.", find_multidisc,
             (("loose", "check", "Also pair discs with similar names (left deselected for you to check)", False),
              ("only_missing", "check", "Only list games with a missing disc (e.g. Disc 1 and Disc 3, no Disc 2)", False))),
     OrgTool("playlists", "Playlist repair", "Playlist repair",
             "Fix .m3u playlists that point to renamed, converted or moved discs.",
-            ("Playlist", "Entries"), "Repair Selected Playlists", "All playlists look fine.", find_playlist_fixes,
+            ("Playlist", "Entries"), "Repair selected playlists", "All playlists look fine.", find_playlist_fixes,
             (("add_missing", "check", "Add discs that are in the folder but missing from the playlist", True),)),
     OrgTool("bysystem", "Sort by system", "Sort by system",
             "Move each game into a folder for its console, identified from the file itself. Discs, tracks and "
             "playlists move together, and a game's own folder is kept.",
-            ("System", "Files"), "Sort Selected Systems", "Everything is already sorted.", find_by_system,
+            ("System", "Files"), "Sort selected systems", "Everything is already sorted.", find_by_system,
             (("preset", "choice", "Folder names for:", PRESET_NONE, PRESETS),
              ("dest", "folder", "Sort into", "", "Blank = inside the scanned folder"),
              ("unknown", "choice", "If the system is unknown:", UNKNOWN_CHOICES[0], UNKNOWN_CHOICES)),
             _confirm_sort),
-    OrgTool("datcheck", "Verify with DAT", "Verify against a DAT",
+    OrgTool("datcheck", "Verify with DAT", "Verify against DAT",
             "Check files against a No-Intro, Redump or TOSEC DAT and list what is bad, unknown or missing. Matches "
             "can be renamed to the official names. Nothing changes until you apply.",
-            ("Result", "Files"), "Rename Selected Files", "Nothing to report.", find_dat_verify,
+            ("Result", "Files"), "Rename selected files", "Nothing to report.", find_dat_verify,
             (("dat", "file", "DAT file", "", "Blank = skip this step",
               "DAT files (*.dat *.xml);;All files (*)"),)),
     OrgTool("bioscheck", "Check BIOS", "Check BIOS files",
@@ -130,7 +130,7 @@ ORG_TOOLS: dict[str, OrgTool] = {t.key: t for t in (
     OrgTool("report", "Library report", "Library report",
             "List every game with its system, format, region, size and folder, then save it as a web page or "
             "spreadsheet. Deselect a system to leave it out.",
-            ("System", "Files"), "Save Report...", "No games found.", find_library, export=True),
+            ("System", "Files"), "Save report...", "No games found.", find_library, export=True),
 )}
 
 
@@ -152,22 +152,22 @@ class OrgPage:
 
 
 ORG_PAGES: tuple[OrgPage, ...] = (
-    OrgPage("fix", "Fix Names & Discs", "Fix Names & Discs",
+    OrgPage("fix", "Fix names & discs", "Fix names & discs",
             "Use this first. One step at a time, in order: tidy filenames, group multi-disc games with a playlist, "
             "fix broken playlists, repair disc images.",
             (ORG_TOOLS["tidy"], ORG_TOOLS["multi"], ORG_TOOLS["playlists"], ORG_TOOLS["discfix"])),
-    OrgPage("extras", "Remove Extras & Junk", "Remove Extras & Junk",
+    OrgPage("extras", "Remove extras & junk", "Remove extras & junk",
             "Use this to free space. One step at a time, in order: leftovers, duplicate games, extra releases. "
             "Nothing is removed until you select it and confirm.",
             (ORG_TOOLS["cleanup"], ORG_TOOLS["dupes"], ORG_TOOLS["onegr"])),
     OrgPage("patch", "Patch ROMs", "Patch ROMs",
             ORG_TOOLS["patch"].blurb, (ORG_TOOLS["patch"],)),
-    OrgPage("bysystem", "Sort by System", "Sort by System",
+    OrgPage("bysystem", "Sort by system", "Sort by system",
             ORG_TOOLS["bysystem"].blurb + " Best done last.", (ORG_TOOLS["bysystem"],)),
-    OrgPage("report", "Library Report", "Library Report",
+    OrgPage("report", "Library report", "Library report",
             ORG_TOOLS["report"].blurb + " Changes nothing. Add a DAT or BIOS list to check against; "
             "with no path, that step is skipped.", (ORG_TOOLS["datcheck"], ORG_TOOLS["bioscheck"], ORG_TOOLS["report"]),
-            idle_label="Run Report"),  # (its first step renames files from a DAT: not what a report page should say before it has run)
+            idle_label="Run report"),  # (its first step renames files from a DAT: not what a report page should say before it has run)
 )
 
 PAGES_BY_KEY: dict[str, OrgPage] = {p.key: p for p in ORG_PAGES}

@@ -15,7 +15,7 @@ _CONVERT = {".iso": "convert", ".cue": "convert", ".gdi": "convert", ".bin": "co
 
 def route(path: Path) -> tuple[str, str]:
     if path.is_dir():
-        return "report", "Folder: open it in Library Report (or Sort by System)"
+        return "report", "Folder: open it in Library report (or Sort by system)"
     ext = path.suffix.lower()
     if ext in PATCH_EXTENSIONS:
         return "patch", "Patch file: apply it to a ROM"

@@ -31,10 +31,10 @@ from . import games as gm
 from . import lbdump
 from . import videofetch as vf
 
-KINDS = ("cover", "back", "disc", "shots")  # the pictures ('disc' stands for whichever of disc or cartridge the game's platform has)
+KINDS = ("cover", "back", "disc", "logo", "shots")  # the pictures ('disc' stands for whichever of disc or cartridge the game's platform has)
 DETAILS, VIDEO, MANUAL = "details", "video", "manual"
 ALL_KINDS = (DETAILS, *KINDS, VIDEO, MANUAL)  # in the order a game's wants are fetched: its LaunchBox entry first, as the pictures come from it
-LABELS = {"details": "details", "cover": "cover", "back": "background", "disc": "disc or cartridge", "shots": "screenshots", "video": "video", "manual": "manual"}
+LABELS = {"details": "details", "cover": "cover", "back": "background", "disc": "disc or cartridge", "logo": "logo", "shots": "screenshots", "video": "video", "manual": "manual"}
 WORKERS = 2  # games fetched at once: gentle on the sites asked
 PAUSE = 0.12  # seconds a worker waits between pictures
 LOCAL_WORKERS = 6  # ...with the local LaunchBox database the lookups cost nothing and only the picture servers are asked (they are paced by lbthrottle)
@@ -181,7 +181,7 @@ def build_jobs(entries: Iterable[tuple], kinds: Iterable[str], retry: bool = Fal
     for each game that lacks something of `kinds` (versions of a game share their pictures, so they make one job). The media folder is read
     once (pass an `index` to share one read between calls). Stops early, with what it has, when `cancelled`."""
     wanted = [k for k in ALL_KINDS if k in set(kinds)]
-    if index is None and any(k in ("back", "disc", "shots", VIDEO, MANUAL) for k in wanted):
+    if index is None and any(k in ("back", "disc", "logo", "shots", VIDEO, MANUAL) for k in wanted):
         index = MediaIndex.scan(cancelled)
     if index is not None and (VIDEO in wanted or MANUAL in wanted):
         index.video_ok = emumovies.credentials() is not None
@@ -230,6 +230,8 @@ def fetch_one(job: Job, kind: str, sgdb_key: str, retry: bool) -> bool:
     """Fetch one kind of picture for a game; True when it is there now."""
     if kind == "back":
         return mm.fetch_backdrop(job.key, job.name, job.platform, sgdb_key, retry=retry) is not None
+    if kind == "logo":
+        return mm.fetch_logo(job.key, job.name, job.platform, sgdb_key, retry=retry) is not None
     if kind == "disc":
         stem = mm.media_kind(job.system)
         return bool(stem) and mm.fetch_media_art(job.key, stem, job.name, job.platform, retry=retry) is not None
@@ -364,12 +366,14 @@ def scrape(jobs: list[Job], sgdb_key: str, retry: bool, on_progress: Callable[[P
                 tracker.set_phase("")
 
     def art_sets_phase() -> None:
-        """Covers and discs or cartridges from the EmuMovies sets, before the per-game work: what a set gives is done, and leaves the games' wants."""
+        """Covers, logos and discs or cartridges from the EmuMovies sets, before the per-game work: what a set gives is done, and leaves the games' wants."""
         items = []
         for job in jobs:
             region, stem = covers.video_meta(job.gid) if covers is not None and covers.video_meta is not None and job.gid else ("", "")
             if "cover" in job.wants and covers is not None and covers.cover_store is not None and job.gid:
                 items.append(emusets.SetItem("cover", job.key, job.gid, job.name, job.system, region, stem, job))
+            if "logo" in job.wants:
+                items.append(emusets.SetItem("logo", job.key, job.gid, job.name, job.system, region, stem, job))
             if "disc" in job.wants and (media := mm.media_kind(job.system)):
                 items.append(emusets.SetItem(media, job.key, job.gid, job.name, job.system, region, stem, job))
         if not items:
@@ -381,7 +385,7 @@ def scrape(jobs: list[Job], sgdb_key: str, retry: bool, on_progress: Callable[[P
             return emusets.store_art(item.key, item.kind, data)
 
         def found(item: emusets.SetItem) -> None:
-            kind = "cover" if item.kind == "cover" else "disc"
+            kind = item.kind if item.kind in ("cover", "logo") else "disc"
             if kind in item.job.wants:
                 item.job.wants.remove(kind)  # (the pool has not started: nothing else is reading it)
             count(kind, True)

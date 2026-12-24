@@ -154,7 +154,7 @@ class FakeYtdlp(unittest.TestCase):
 
     def test_no_ytdlp_says_where_to_get_it(self):
         with mock.patch.object(tr.ytdlp, "find_exe", return_value=None):
-            with self.assertRaisesRegex(tr.TrailerError, "Download Tools"):
+            with self.assertRaisesRegex(tr.TrailerError, "Download tools"):
                 tr.download("https://youtu.be/abc", self.dir)
 
     def test_a_cancel_stops_the_process(self):

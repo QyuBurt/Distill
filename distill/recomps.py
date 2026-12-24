@@ -435,7 +435,7 @@ def inspect_repo(text: str, store: Store | None = None) -> RepoReport:
         facts = json.loads(_get(f"https://api.github.com/repos/{repo}", store.token() if store else "", "application/vnd.github+json"))
     except urllib.error.HTTPError as exc:
         rep.error = ("That repository doesn't exist, or it is private." if exc.code == 404 else
-                     "GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API Keys > Updates."
+                     "GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API keys > Updates."
                      if exc.code in (403, 429) else f"GitHub answered {exc.code}.")
         return rep
     except (urllib.error.URLError, OSError, ValueError):
@@ -1618,7 +1618,7 @@ def repo_links(r: Recomp) -> list[tuple[str, str]]:
     if not r.repo:
         return []  # (a project remembered without an address: there is no page to link to)
     base, dash = repo_url(r), ("/-" if r.host and forge_kind(r.host) == "gitlab" else "")
-    return [(source_name(r), base), ("All releases", f"{base}{dash}/releases"), ("Report an issue", f"{base}{dash}/issues")]
+    return [(source_name(r), base), ("All releases", f"{base}{dash}/releases"), ("Report issue", f"{base}{dash}/issues")]
 
 
 def repo_key(r: Recomp) -> str:
@@ -1701,7 +1701,7 @@ def releases(repo: str, store: Store | None = None, force: bool = False) -> list
         if store and (stale := store.cache_stale(key)) is not None:
             return [_release_of(d) for d in stale]
         if exc.code in (403, 429):
-            raise RecompError("GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API Keys > Updates.") from exc
+            raise RecompError("GitHub is rate-limiting this PC. Try again later, or add a GitHub key under Settings > API keys > Updates.") from exc
         if exc.code == 404:
             raise RecompError(f"{repo} has no public releases.") from exc
         raise RecompError(f"GitHub answered {exc.code}.") from exc

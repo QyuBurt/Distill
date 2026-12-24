@@ -79,7 +79,7 @@ class RunMixin:
         row.addWidget(self.log_find)
         copy_btn, save_btn, clear_btn = QPushButton("Copy log"), QPushButton("Save log..."), QPushButton("Clear")
         self._log_btns = (self.log_find, copy_btn, save_btn, clear_btn)
-        for btn, symbol, tip in ((copy_btn, "copy", "Copy the log"), (save_btn, "save", "Save the log to a file"), (clear_btn, "trash", "Clear the log and the queue")):
+        for btn, symbol, tip in ((copy_btn, "copy", "Copy log"), (save_btn, "save", "Save log to file"), (clear_btn, "trash", "Clear log and queue")):
             btn.setFlat(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             symbolize(btn, symbol, tip, width=34)

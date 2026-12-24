@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QComboBox, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
     QVBoxLayout, QWidget,
 )
@@ -165,7 +165,8 @@ class SettingsMixin:
         self.ps5_anyps5.setChecked(True)
 
     def _build_perf_card(self) -> Expander:
-        card = Expander("Performance & CPU Budget")
+        card = Expander("Performance & CPU budget")
+        card.setProperty("settings_id", "Performance & CPU Budget")  # keeps the saved fold state from the old title
         lay = card.body_lay
 
         def row(label: str, widget: QWidget, note: str = "") -> None:
@@ -287,7 +288,7 @@ class SettingsMixin:
 
     def _tool_missing(self, text: str) -> None:
         """A needed tool isn't set up: say so, then open Settings on the Tools page."""
-        self._error("Executable Not Found", text + "\n\nTool paths are in Settings (the gear beside the sidebar search).")
+        self._error("Executable not found", text + "\n\nTool paths are in Settings (the gear beside the sidebar search).")
         self._open_settings(0)
 
     def _build_settings_dialog(self) -> None:
@@ -299,7 +300,7 @@ class SettingsMixin:
         nav = self.settings_list = QListWidget()
         nav.setFrameShape(QFrame.Shape.NoFrame)
         nav.setSpacing(2)
-        nav.addItems(["Tools", "Downloads", "API Keys", "General", "Games", "Sidebar"])  # the order the pages are built in below
+        nav.addItems(["Tools", "Downloads", "API keys", "General", "Games", "Sidebar"])  # the order the pages are built in below
         stack = self.settings_stack = QStackedWidget()
         nav.currentRowChanged.connect(stack.setCurrentIndex)
         left = QWidget()
@@ -340,7 +341,7 @@ class SettingsMixin:
         lay.addWidget(hint("Tools are found and updated automatically. Browse only to use a different copy.",
                            tip="Each tool is found and kept up to date automatically in the tools folder inside Distill's data folder. "
                                "Browse only if you want to use a different copy. The dots in the side panel show which "
-                               "conversion tools are ready; the dots at the bottom right of Files & Torrents show yt-dlp, "
+                               "conversion tools are ready; the dots at the bottom right of Files & torrents show yt-dlp, "
                                "ffmpeg and your default downloader."))
         self.tools_review = ReviewBar()  # how many tools are ready, busy or missing, at a glance
         self._toolinfos, self._tool_info_cache, self._tool_info_at = ToolInfos(), {}, 0.0  # each tool's version, and Update now
@@ -355,7 +356,7 @@ class SettingsMixin:
                 card.add(row)
             lay.addWidget(card)
         self._refresh_tool_chips()
-        keys = SettingsSection("Switch Keys")
+        keys = SettingsSection("Switch keys")
         keys.add(SettingRow(text_label=hint("Needed to open Switch 1 files (nscb_rust) and to decrypt them for NUP (hactoolnet). Dump them from your own "
                       "console with Lockpick_RCM. Distill only remembers where the files are; it never copies or uploads them.",
                       tip="prod.keys: required for NSZ / XCZ / merge and for decrypting NSP / XCI. title.keys: optional, for games "
@@ -406,7 +407,7 @@ class SettingsMixin:
         for box, title, words in ((self.dl_verify, "Verify checksums", "Check each finished file against its published checksum."),
                                   (self.dl_folders, "Folder per item", "Put each item's files in a folder of its own."),
                                   (self.dl_clip, "Watch clipboard for links", "Copied magnets and download links land in the link box."),
-                                  (self.dl_watch, "Watch a folder for link files", "Link files dropped in the Watch folder are listed for you.")):
+                                  (self.dl_watch, "Watch folder for link files", "Link files dropped in the Watch folder are listed for you.")):
             box.toggled.connect(lambda *_: self._dl_save_soon())
             card.add(_switch_row(title, words, box))
         lay.addWidget(card)
@@ -415,7 +416,7 @@ class SettingsMixin:
         lay.addWidget(YtdlpCard())
 
         if sys.platform == "win32":
-            card = SettingsSection("Magnet Links")
+            card = SettingsSection("Magnet links")
             self.magnet_box = SwitchToggle()
             self.magnet_box.setChecked(magnet.is_registered())
             self.magnet_box.toggled.connect(self._magnet_toggled)
@@ -423,7 +424,7 @@ class SettingsMixin:
             b = icon_button("external", "Open Windows default apps...", label="Open Windows default apps")
             b.clicked.connect(lambda _c=False: magnet.open_default_apps())
             card.add(SettingRow("Open magnet links with Distill",
-                                "Magnet links from your browser and other programs open in Files & Torrents. Per-user: no administrator rights.",
+                                "Magnet links from your browser and other programs open in Files & torrents. Per-user: no administrator rights.",
                                 controls=(b, self.magnet_box), below=self.magnet_status))
             lay.addWidget(card)
             self._magnet_refresh()
@@ -433,7 +434,7 @@ class SettingsMixin:
         lay.addStretch(1)
 
         # -- API keys: every key and login, in folders by what they are for (one encrypted file behind them: apikeys.py)
-        lay, _ = page("API Keys")
+        lay, _ = page("API keys")
         lay.addWidget(hint("Optional. Every key and login is kept in one file on this computer. Open only the folders you use."))
         self.logins_panel = LoginsDialog(self, [], self.dl_remember, embedded=True)  # one card per site, drawn by the panel
         self.logins_panel.saved.connect(self._logins_saved)
@@ -456,35 +457,42 @@ class SettingsMixin:
         self.attract_on = SwitchToggle()
         self.attract_on.setToolTip("When Distill has been left alone for a while, it shows your platforms and games full screen. Any key, click or pad button ends it; "
                                    "Enter opens the shown game's page and P plays it. Ctrl+Shift+A starts it at once. It never starts while a game, a conversion or a download is running.")
-        card.add(_switch_row("Show my library when idle", "A full-screen show of your platforms and games. Ctrl+Shift+A starts it now.", self.attract_on))
+        card.add(_switch_row("Show library when idle", "A full-screen show of your platforms and games. Ctrl+Shift+A starts it now.", self.attract_on))
         self.attract_minutes = QSpinBox()
         self.attract_minutes.setRange(1, 60)
         self.attract_minutes.setValue(5)
         self.attract_minutes.setSuffix(" min")
         card.add(SettingRow("Start after", "How long Distill is left alone before the show starts.", controls=(self.attract_minutes,)))
+        self.attract_edit = icon_button("layout", "Arrange what appears where")
+        self.attract_edit.clicked.connect(lambda: self._attract_edit())
+        self.attract_preview = icon_button("play", "Start show now")
+        self.attract_preview.clicked.connect(lambda: self._attract_start(manual=True))
+        card.add(SettingRow("Layout and preview", "Make the pages your own, or see the show now.", controls=(self.attract_edit, self.attract_preview)))
+        lay.addWidget(card)
+        card = SettingsSection("Attract mode: what it shows", "sliders")
         self.attract_scope = QComboBox()
         self.attract_scope.addItems(["Whole library", "Favourites only"])
-        card.add(SettingRow("Show", "Which games the show picks from.", controls=(self.attract_scope,)))
+        card.add(SettingRow("Include", "Which games the show picks from.", controls=(self.attract_scope,)))
         self.attract_hidden = QLineEdit()
-        self.attract_hidden.setPlaceholderText("Platforms to leave out, separated by commas")
+        self.attract_hidden.setPlaceholderText("Platforms to exclude, separated by commas")
         self.attract_hidden.setMinimumWidth(260)
-        card.add(SettingRow("Leave out", "Platforms the show never shows. To hide one game, give it the tag \"hide\".", controls=(self.attract_hidden,)))
-        for name, title, text, default in (("attract_clock", "Show the clock", "A small clock in the corner.", True),
+        card.add(SettingRow("Exclude", "Platforms the show never shows. To hide one game, give it the tag \"hide\".", controls=(self.attract_hidden,)))
+        for name, title, text, default in (("attract_clock", "Show clock", "A small clock in the corner.", True),
                                            ("attract_today", "\"On this day\"", "A game that came out on today's date, when your library knows one.", True),
                                            ("attract_recent", "\"Recently added\"", "A game added in the last 30 days.", True),
                                            ("attract_video", "Play videos", "A game's video, when it has one and the computer is plugged in.", True),
                                            ("attract_resonance", "Start over Resonance", "Allow the show to start while Distill Resonance is playing music.", False),
-                                           ("attract_awake", "Keep the screen awake", "While the show runs, stop Windows turning the screen off.", False),
-                                           ("attract_mouse", "Mouse movement ends the show", "Turn off to use it as a screensaver: moving the mouse or working on another screen leaves it running. A key or a click on the show still ends it.", True)):
+                                           ("attract_awake", "Keep screen awake", "While the show runs, stop Windows turning the screen off.", False),
+                                           ("attract_mouse", "Mouse movement ends show", "Turn off to use it as a screensaver: moving the mouse or working on another screen leaves it running. A key or a click on the show still ends it.", True)):
             box = SwitchToggle()
             box.setChecked(default)
             setattr(self, name, box)
+            if name == "attract_resonance":  # the rest are about the show while it is on
+                lay.addWidget(card)
+                card = SettingsSection("Attract mode: while it runs", "sliders")
             card.add(_switch_row(title, text, box))
-        self.attract_preview = QPushButton("Preview")
-        self.attract_preview.clicked.connect(lambda: self._attract_start(manual=True))
-        card.add(SettingRow("Preview", "Start the show now, as it will look.", controls=(self.attract_preview,)))
         lay.addWidget(card)
-        card = SettingsSection("Motion & Notifications", "sliders")
+        card = SettingsSection("Motion & notifications", "sliders")
         self.reduce_motion = SwitchToggle()
         self.reduce_motion.setToolTip("Stops the Start button's drifting gradient, folding and sliding, checkbox bounces, "
                                       "blinking status dots and the seek bar's wave. The Start button still glows while "
@@ -496,14 +504,14 @@ class SettingsMixin:
         self.discord_check.setToolTip("While Discord is open, your profile reads \"Listening to Distill\" with the track, artist, album and time, "
                                       "and friends can press Join to listen along (YouTube Music and khinsider tracks). Turn it off to stop all of it.")
         self.discord_status = hint("")
-        row = SettingRow("Show what I'm playing on Discord", text_label=self.discord_status, controls=(self.discord_check,))
+        row = SettingRow("Discord Rich Presence", text_label=self.discord_status, controls=(self.discord_check,))
         row.setToolTip(self.discord_check.toolTip())
         card.add(row)
         self.notify_check = SwitchToggle()
         self.notify_check.setChecked(True)
         self.notify_check.setToolTip("Flashes the taskbar button and shows a Windows notification. Runs under "
                                      "20 seconds never notify.")
-        card.add(_switch_row("Notify when a long run ends", "Tells you when a run that took over 20 seconds finishes in the background.", self.notify_check))
+        card.add(_switch_row("Notify when long run ends", "Tells you when a run that took over 20 seconds finishes in the background.", self.notify_check))
         lay.addWidget(card)
 
         lay.addStretch(1)
@@ -511,7 +519,7 @@ class SettingsMixin:
         # -- Games: how the library looks and where its downloads come from
         lay, _ = page("Games")
         lay.addWidget(hint("How your game library looks and where its downloads come from: cover art, languages and servers."))
-        card = SettingsSection("Cover Art")  # which region's box art wins when a game has several (LaunchBox): keeps a library looking alike
+        card = SettingsSection("Cover art")  # which region's box art wins when a game has several (LaunchBox): keeps a library looking alike
         regions = QWidget()
         grid = QGridLayout(regions)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -539,10 +547,10 @@ class SettingsMixin:
         card = SettingsSection("Videos")  # the video snap a game's page fetches by itself, like its disc and screenshots
         card.add(SettingRow("Video quality",
                             "Which EmuMovies video snap is fetched for a game that has none when you open it. It needs an EmuMovies login "
-                            "(Settings > API Keys). If a game has none in that quality, the closest one is used. Find in a game's Edit window "
+                            "(Settings > API keys). If a game has none in that quality, the closest one is used. Find in a game's Edit window "
                             "still lets you pick any quality.", below=self.video_quality))
         lay.addWidget(card)
-        card = SettingsSection("Game Servers", "gamepad")  # games linked on several servers (a web-links source lists every server a file is on)
+        card = SettingsSection("Game servers", "gamepad")  # games linked on several servers (a web-links source lists every server a file is on)
         card.add(SettingRow("Server order", "Which server of a game's several is asked first. Right-click a game > Server picks one for that game.",
                             below=self.server_order))
         card.add(_switch_row("Split big files", "Fetch a file that several servers hold from all of them at once.", self.split_downloads))
@@ -567,7 +575,7 @@ class SettingsMixin:
         unpin_all = icon_button("select-none", "Unpin every tool", label="Unpin all")
         for button, on in ((pin_all, True), (unpin_all, False)):
             button.clicked.connect(lambda _c=False, on=on: [box.setChecked(on) for box in self._pin_boxes.values()])
-        lay.addWidget(SettingsSection("Pinned Tools", "sidebar", "Switch on the tools you want listed in the sidebar.", tools=(pin_all, unpin_all)).hide_card())
+        lay.addWidget(SettingsSection("Pinned tools", "sidebar", "Switch on the tools you want listed in the sidebar.", tools=(pin_all, unpin_all)).hide_card())
         for group, items in NAV_GROUPS:
             card = SettingsSection(group.title())
             for key, text in items:
@@ -598,7 +606,7 @@ class SettingsMixin:
             self.magnet_box.blockSignals(True)
             self.magnet_box.setChecked(not on)
             self.magnet_box.blockSignals(False)
-            self._error("Magnet Links", f"Couldn't {'register' if on else 'remove'} the magnet handler: {exc}")
+            self._error("Magnet links", f"Couldn't {'register' if on else 'remove'} the magnet handler: {exc}")
         self._magnet_refresh()
 
     def _register_tool_row(self, key: str, row: ToolRow) -> None:

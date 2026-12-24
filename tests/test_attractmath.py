@@ -408,3 +408,16 @@ class Layout(unittest.TestCase):
         lay = am.layout(1920, 1080, "platform")
         self.assertEqual(len(lay["stats"]), 4)
         self.assertIsNotNone(lay["logo"])
+
+
+class PlayerFigures(unittest.TestCase):
+    def test_figures_are_not_squished_and_do_not_touch(self):
+        for players, count in ((1, 1), (2, 2), (4, 4), (5, 1), (8, 1)):
+            figures, label_x = am.player_figures(20.0, players)
+            self.assertEqual(len(figures), count)
+            self.assertEqual(label_x is None, players <= 4)
+            for head, shoulders in figures:
+                self.assertEqual(head[2], head[3])  # a round head
+                self.assertGreater(shoulders[2], shoulders[3] / 2)  # shoulders wider than they are tall
+            for a, b in zip(figures, figures[1:]):
+                self.assertGreater(b[1][0], a[1][0] + a[1][2])

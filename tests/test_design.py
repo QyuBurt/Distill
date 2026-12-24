@@ -14,12 +14,12 @@ class NavTests(unittest.TestCase):
         names = {group: [text for _key, text in items] for group, items in NAV_GROUPS}
         self.assertEqual(list(names), ["GAMES", "DOWNLOADS", "TOOLS", "ORGANISE LIBRARY"])
         self.assertEqual(names["TOOLS"], [
-            "All Tools", "CHD Compression", "CSO Compression", "PS3 ISO & Folder", "PS4 PKG Manager", "PS5 PKG Manager",
-            "RVZ Compression", "Switch NSZ / NUP", "Xbox ISO / XEX", "ZAR Compression"])
-        self.assertEqual(names["ORGANISE LIBRARY"], ["Fix Names & Discs", "Remove Extras & Junk", "Patch ROMs",
-                                                     "Sort by System", "Library Report"])
-        self.assertEqual(names["DOWNLOADS"], ["Files & Torrents"])
-        self.assertEqual(names["GAMES"], ["Games", "PC Recomps", "Emulators", "Distill Resonance"])
+            "All tools", "CHD compression", "CSO compression", "PS3 ISO & folder", "PS4 PKG manager", "PS5 PKG manager",
+            "RVZ compression", "Switch NSZ / NUP", "Xbox ISO / XEX", "ZAR compression"])
+        self.assertEqual(names["ORGANISE LIBRARY"], ["Fix names & discs", "Remove extras & junk", "Patch ROMs",
+                                                     "Sort by system", "Library report"])
+        self.assertEqual(names["DOWNLOADS"], ["Files & torrents"])
+        self.assertEqual(names["GAMES"], ["Games", "PC recomps", "Emulators", "Distill Resonance"])
 
     def test_a_sidebar_label_is_the_pages_own_title(self):
         for _group, items in NAV_GROUPS:
@@ -37,11 +37,11 @@ class NavTests(unittest.TestCase):
     def test_page_titles_are_consistent(self):
         titles = {key: info[0] for key, info in PAGE_INFO.items()}
         self.assertEqual(titles, {
-            "convert": "All Tools", "chd": "CHD Compression", "cso": "CSO Compression", "ps3": "PS3 ISO & Folder",
-            "pkg": "PS4 PKG Manager", "pkg5": "PS5 PKG Manager", "rvz": "RVZ Compression",
-            "switch": "Switch NSZ / NUP", "xbox": "Xbox ISO / XEX", "zar": "ZAR Compression", "fix": "Fix Names & Discs",
-            "extras": "Remove Extras & Junk", "patch": "Patch ROMs", "bysystem": "Sort by System", "report": "Library Report",
-            "dl": "Files & Torrents", "sound": "Distill Resonance", "games": "Games", "recomps": "PC Recomps", "emus": "Emulators"})
+            "convert": "All tools", "chd": "CHD compression", "cso": "CSO compression", "ps3": "PS3 ISO & folder",
+            "pkg": "PS4 PKG manager", "pkg5": "PS5 PKG manager", "rvz": "RVZ compression",
+            "switch": "Switch NSZ / NUP", "xbox": "Xbox ISO / XEX", "zar": "ZAR compression", "fix": "Fix names & discs",
+            "extras": "Remove extras & junk", "patch": "Patch ROMs", "bysystem": "Sort by system", "report": "Library report",
+            "dl": "Files & torrents", "sound": "Distill Resonance", "games": "Games", "recomps": "PC recomps", "emus": "Emulators"})
 
     def test_ps_pages_run_in_numerical_order(self):
         keys = [key for _g, items in NAV_GROUPS for key, _t in items]

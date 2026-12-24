@@ -166,7 +166,7 @@ class RulesPanel(QWidget):
         self._timer.setInterval(600)
         self._timer.timeout.connect(self._save)
 
-        card = SettingsSection("Speed Limit")
+        card = SettingsSection("Speed limit")
         self.overall = StepSwitch()
         stops = sorted({*_LADDER, *([RULES.global_kbps] if RULES.global_kbps > 0 else [])})  # a saved odd value keeps its own stop
         for kbps in (*stops, 0):
@@ -209,7 +209,7 @@ class RulesPanel(QWidget):
         card.add(SettingRow(text_label=self.now_label))
         lay.addWidget(card)
 
-        add = icon_button("plus", "Add a window")
+        add = icon_button("plus", "Add window")
         add.clicked.connect(lambda _c=False: (self._add_schedule(ScheduleRule((0, 1, 2, 3, 4, 5, 6), 2 * 60, 8 * 60, 0)), self._timer.start()))
         card = SettingsSection("Schedule", "clock", "Full speed overnight, slow by day, or nothing on weekends. The first matching window wins.",
                                note_tip="Outside every window the overall limit applies. A window that ends before it starts runs past midnight.",
@@ -223,9 +223,9 @@ class RulesPanel(QWidget):
         card.add(self._rows_holder(self._sched_box))
         lay.addWidget(card)
 
-        add = icon_button("plus", "Add a site")
+        add = icon_button("plus", "Add site")
         add.clicked.connect(lambda _c=False: self._add_host(HostRule("")))
-        card = SettingsSection("Per-Site Limits", "link", "Some sites ban or throttle too many connections. The most specific rule wins.",
+        card = SettingsSection("Per-site limits", "link", "Some sites ban or throttle too many connections. The most specific rule wins.",
                                note_tip="A rule for example.com also covers cdn.example.com.", tools=(add,))
         self._host_empty = hint("No site rules yet.")
         self._host_box = QVBoxLayout()

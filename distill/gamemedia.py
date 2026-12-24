@@ -104,6 +104,8 @@ def _kind_of(text: str) -> tuple[str, str, bool]:
     fan = bool(_FAN_WORDS.search(text))
     if "screenshot" in text:
         return "screenshots", "", False
+    if "clear logo" in text:
+        return "logo", "front", fan
     if re.search(r"background|wallpaper", text) or (fan and not _FAN_OTHER.search(text)):
         return "fanart", "", False
     kind = "disc" if _DISC_WORDS.search(text) else "cart" if _CART_WORDS.search(text) else ""
@@ -119,7 +121,7 @@ def parse_launchbox_images(page: str) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {"screenshots": [], "fanart": []}
     seen: set[str] = set()
     order = ("front", "front+fan", "other", "other+fan", "back", "back+fan")
-    media: dict[str, dict[str, list[str]]] = {k: {o: [] for o in order} for k in ("disc", "cart")}  # the game's own disc / cartridge
+    media: dict[str, dict[str, list[str]]] = {k: {o: [] for o in order} for k in ("disc", "cart", "logo")}  # the game's own disc / cartridge / clear logo
     for m in IMAGE_HOST.finditer(page):
         url = m.group(0)
         if url in seen:
@@ -380,14 +382,47 @@ def media_kind(system: str) -> str:
 
 
 def _sgdb_hero(title: str, sgdb_key: str, dest: Path) -> bool:
+    return _sgdb_picture("heroes", title, sgdb_key, dest)
+
+
+def _sgdb_picture(what: str, title: str, sgdb_key: str, dest: Path) -> bool:
     try:
         for hit in rc.sgdb_games(title, sgdb_key)[:2]:
-            for hero in rc._sgdb(f"/heroes/game/{hit['id']}?types=static&nsfw=false&humor=false", sgdb_key)[:3]:
+            for hero in rc._sgdb(f"/{what}/game/{hit['id']}?types=static&nsfw=false&humor=false", sgdb_key)[:3]:
                 if hero.get("url") and _download(str(hero["url"]), dest):
                     return True
     except (urllib.error.URLError, OSError, ValueError, rc.SgdbBusy):
         pass
     return False
+
+
+def cached_logo(game_id: str) -> Path | None:
+    p = _dir() / f"logo_{game_id}.png"
+    return p if p.is_file() else None
+
+
+def fetch_logo(game_id: str, title: str, lb_platform: str, sgdb_key: str = "", retry: bool = False) -> Path | None:
+    """The game's clear logo. EmuMovies first (from a logo set already kept on this computer: one game never starts a set's download), then
+    LaunchBox (the local index, else its page), then SteamGridDB. None when there is none (remembered for a week)."""
+    dest, miss = _dir() / f"logo_{game_id}.png", _dir() / f"logo_{game_id}.miss"
+    if _art_marker(game_id, "logo", "off").is_file():
+        return None
+    if dest.is_file():
+        return dest
+    from . import emusets, games as gm  # noqa: PLC0415 - both import this module
+    if emusets.kept_logo(game_id, gm.LB_TO_SYSTEM.get(lb_platform, lb_platform), title):
+        return dest
+    if not retry and _missed(miss):
+        return None
+    mark = lbthrottle.mark()
+    for url in launchbox_images(lb_game_id(title, lb_platform)).get("logo", [])[:3]:
+        if _download(url, dest):
+            return dest
+    if sgdb_key and _sgdb_picture("logos", title, sgdb_key, dest):
+        return dest
+    if not lbthrottle.troubled_since(mark):
+        miss.write_text(MISS_MARK, encoding="utf-8")
+    return None
 
 
 def cached_media_art(game_id: str, kind: str) -> Path | None:
@@ -435,7 +470,7 @@ def clear_media(game_id: str) -> None:
 # A background, a disc or cartridge and the screenshots are found online by themselves. The Edit window's Media tab lets the player choose
 # instead: a picture of their own (kept even when the game is renamed and looked up again), "none" (nothing is looked for), or "automatic"
 # again. Which of these a picture is, is told by a marker file beside it: <stem>_<game>.custom and <stem>_<game>.off.
-ART_EXT = {"back": "jpg", "disc": "png", "cart": "png"}  # the picture files kept for a game, by name stem
+ART_EXT = {"back": "jpg", "disc": "png", "cart": "png", "logo": "png"}  # the picture files kept for a game, by name stem
 CUSTOM_SHOT_FROM = 50  # screenshots the player added are numbered from here (the fetched ones use 0-7), so a refetch never touches them
 MAX_CUSTOM_SHOTS = 50
 
@@ -622,7 +657,7 @@ def art_candidates(kind: str, title: str, lb_platform: str, sgdb_key: str = "") 
     'disc' or 'cart' (LaunchBox) or 'shots' (LaunchBox screenshots). Network; can take
     a while."""
     out: list[tuple[str, str]] = []
-    sgdb_kind = {"back": "heroes"}.get(kind)
+    sgdb_kind = {"back": "heroes", "logo": "logos"}.get(kind)
     if sgdb_kind and sgdb_key:
         try:
             for hit in rc.sgdb_games(title, sgdb_key)[:2]:
@@ -973,7 +1008,7 @@ def ra_console_id(system: str) -> int:
 
 def _ra(endpoint: str, user: str, key: str, **params) -> object:
     if not user or not key:
-        raise MediaError("Add your RetroAchievements user name and Web API key in Settings > API Keys > Games & artwork.")
+        raise MediaError("Add your RetroAchievements user name and Web API key in Settings > API keys > Games & artwork.")
     query = urllib.parse.urlencode({"z": user, "y": key, **params})
     try:
         return json.loads(rc._get(f"{RA_API}{endpoint}?{query}", timeout=25))

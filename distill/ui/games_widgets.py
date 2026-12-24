@@ -293,6 +293,11 @@ LOGO_NAMES = {"PC Engine": "NEC PC Engine", "Mega Drive": "Sega Mega Drive", "Sw
 _logos: dict[tuple, QPixmap | None] = {}
 
 
+def logo_names(system: str) -> tuple[str, str]:
+    """The other names a platform's logo may be filed under."""
+    return LOGO_NAMES.get(system, ""), gm.LB_PLATFORM_NAMES.get(system, "")
+
+
 def platform_logo(system: str, dark: bool, dpr: float = 2.0, box: QSize = LOGO_BOX) -> QPixmap | None:
     """The logo for a platform, fitted to `box` (LOGO_BOX: the sidebar's): one the user added, else a bundled one (the light-coloured set
     on the dark theme, the dark-coloured set on the light one; platformlogos.find_logo says how a name finds its file). None when there
@@ -301,7 +306,7 @@ def platform_logo(system: str, dark: bool, dpr: float = 2.0, box: QSize = LOGO_B
     if key in _logos:
         return _logos[key]
     pix = None
-    path = pl.find_logo(system, dark, (LOGO_NAMES.get(system, ""), gm.LB_PLATFORM_NAMES.get(system, "")))
+    path = pl.find_logo(system, dark, logo_names(system))
     if path is not None and path.suffix.lower() == ".svg":  # a traced logo: drawn at the size it is shown, so its edges are as sharp as the screen can be
         pix = _svg_pixmap(path, int(box.width() * dpr), int(box.height() * dpr))
         if pix is not None:
